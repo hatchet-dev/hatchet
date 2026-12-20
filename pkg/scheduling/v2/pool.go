@@ -15,7 +15,6 @@ import (
 	"errors"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,43 +25,6 @@ import (
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
-
-type PoolOpts struct {
-	// OwnershipInterval is how often the process claims partitions, which also renews its lease,
-	// checkpoints and reconciles its namespace loops, and how often it places new tenants. The
-	// lease is three intervals.
-	OwnershipInterval time.Duration
-	// RollInterval is how often the roller looks at the owned partitions.
-	RollInterval time.Duration
-	Roll         repov2.RollPolicy
-	// AckTimeout is how long an assignment may go without any report from its worker before the
-	// scheduler doubts its delivery, and again before it requeues the task.
-	AckTimeout time.Duration
-	// HeartbeatTimeout is how long an UP worker may go without a heartbeat before the scheduler
-	// downs it.
-	HeartbeatTimeout time.Duration
-	// WaitHorizon is how far ahead the scheduler holds durable waits on sleeps alone in memory; a
-	// later one stays in the database until the horizon reaches it. Zero holds every wait.
-	WaitHorizon time.Duration
-	// MaxReassignments is how many times a task may be given up on short of a retry (an
-	// unacknowledged assignment, a dead worker) before it is failed; a task may set a lower limit.
-	MaxReassignments int32
-	// TailInterval is how often the tail of a live partition runs as the backstop of the wake-ups.
-	TailInterval time.Duration
-	// TailPage is how many rows one tail read returns at most.
-	TailPage int32
-	// WritePath is how passes are written; empty is repov2.WritePathPartition.
-	WritePath repov2.WritePath
-	// WorkerRetention is how long a worker row that went down is kept before the owner of its
-	// namespace's partition deletes it (the API's worker list stops showing a down worker after 24
-	// hours, so a shorter window hides rows the list would still show). Zero disables the sweep.
-	WorkerRetention time.Duration
-	// IdlePollMax caps the backstop poll interval of an idle namespace (one with nothing queued,
-	// assigned or waiting whose last polls returned nothing): the interval doubles from
-	// TailInterval up to it while the namespace stays idle, and any wake-up for the namespace
-	// resets it. Zero polls every namespace at TailInterval.
-	IdlePollMax time.Duration
-}
 
 func DefaultPoolOpts() PoolOpts {
 	return PoolOpts{
@@ -83,32 +45,6 @@ func DefaultPoolOpts() PoolOpts {
 	}
 }
 
-// SchedulingPool owns this process's share of the v2 partitions and runs one partitionManager per
-// owned partition. It is the v2 counterpart of v1's SchedulingPool of tenantManagers.
-type SchedulingPool struct {
-	repo      repov2.Repository
-	pubsub    msgqueue.PubSub
-	l         *zerolog.Logger
-	opts      PoolOpts
-	processID uuid.UUID
-
-	mu         sync.Mutex
-	owned      []repov2.Grant
-	onChange   func(owned []repov2.Grant)
-	partitions map[int16]*partitionManager
-
-	// registered is set once the process row exists; only then is there anything to clean up
-	registered atomic.Bool
-
-	// finalizedDay is the UTC day the finalized view's partitions were last ensured for
-	finalizedDay time.Time
-
-	// writes is what the partitions' writers wrote since the last report
-	writes writeStats
-	// writeSlots bounds the writes in flight across the partitions, under the slots write path
-	writeSlots chan struct{}
-}
-
 // NewSchedulingPool builds the pool. pubsub carries the partitions' wake-ups to it and its pushes
 // to the dispatchers.
 func NewSchedulingPool(repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts) *SchedulingPool {
@@ -119,7 +55,6 @@ func NewSchedulingPool(repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolo
 		opts:       opts,
 		processID:  uuid.New(),
 		partitions: make(map[int16]*partitionManager),
-		writeSlots: make(chan struct{}, max(repo.MaxConns(), 1)),
 	}
 
 	// a partition this process gives up is reported before it changes hands: its loops stop first
@@ -155,7 +90,7 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 
 	var wg sync.WaitGroup
 
-	wg.Add(6)
+	wg.Add(5)
 
 	go func() {
 		defer wg.Done()
@@ -183,11 +118,6 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 	go func() {
 		defer wg.Done()
 		p.loop(ctx, p.opts.RollInterval, p.roll)
-	}()
-
-	go func() {
-		defer wg.Done()
-		p.loop(ctx, 10*time.Second, p.reportWrites)
 	}()
 
 	return func() error {
@@ -229,28 +159,6 @@ func (p *SchedulingPool) loop(ctx context.Context, interval time.Duration, f fun
 		case <-ticker.C:
 		}
 	}
-}
-
-// reportWrites logs what the partitions' writers wrote since the last report: how many passes and
-// decisions one write carried, and how long a write took.
-func (p *SchedulingPool) reportWrites(context.Context) {
-	writes := p.writes.writes.Swap(0)
-	passes := p.writes.passes.Swap(0)
-	decisions := p.writes.decisions.Swap(0)
-	busy := time.Duration(p.writes.busy.Swap(0))
-
-	if writes == 0 {
-		return
-	}
-
-	p.l.Info().
-		Int64("writes", writes).
-		Int64("passes", passes).
-		Float64("passes_per_write", float64(passes)/float64(writes)).
-		Float64("decisions_per_write", float64(decisions)/float64(writes)).
-		Float64("decisions_per_pass", float64(decisions)/float64(max(passes, 1))).
-		Dur("avg_pass_write", busy/time.Duration(max(passes, 1))).
-		Msg("v2 scheduler: writes")
 }
 
 func (p *SchedulingPool) ttl() time.Duration {
@@ -356,7 +264,7 @@ func (p *SchedulingPool) startManagers(ctx context.Context, owned []repov2.Grant
 
 	for _, grant := range owned {
 		if _, ok := p.partitions[grant.PartitionID]; !ok {
-			pm := newPartitionManager(grant, p.processID, p.repo, p.pubsub, p.l, p.opts, &p.writes, p.writeSlots)
+			pm := newPartitionManager(grant, p.processID, p.repo, p.pubsub, p.l, p.opts)
 			p.partitions[grant.PartitionID] = pm
 			pm.start(ctx)
 		}
@@ -447,9 +355,6 @@ func (p *SchedulingPool) setOwned(owned []repov2.Grant) {
 		p.onChange(owned)
 	}
 }
-
-// partitionCount is the install-time number of partitions (see v2_partition).
-const partitionCount = 64
 
 // releaseExcess is the cooperative half of rebalancing: v2_claim_partitions never takes a
 // partition from a live owner, so a scheduler that owns more than its fair share (it started

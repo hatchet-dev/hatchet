@@ -4,44 +4,10 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 	"time"
 
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
-
-// nsState is one namespace's cursor bookkeeping under the safe rule of the event-sourced scheduler
-// design (3.3, rev 6), ported from the tail POC's cmd/nskey (nsState, validated in B3). There is no
-// dense fast path: a namespace's ids are sparse (its rows interleave with every other namespace's
-// on the partition sequence), so applied passes readPos only through the snapshot rule.
-//
-// Positions:
-//   - readPos: the largest id any read, or any wake-up, of the namespace has returned. New-row
-//     reads start here.
-//   - applied: every committed event of the namespace with id <= applied has been returned. It
-//     advances once a snapshot taken before a re-read of (applied, readPos] has xmin >= the xid the
-//     reader assigned itself after the read that produced readPos: every transaction that could
-//     hold an id in the window had a lower xid and has ended, so whatever it committed was visible
-//     to the re-read, and the rest of the window is rolled-back ids or other namespaces' rows.
-type nsState struct {
-	applied int64
-	readPos int64
-	seen    map[int64]struct{} // ids in (applied, readPos] that were returned
-	pending []pendingRead
-	// horizon is the snapshot's last_value while the namespace is catching up to it, zero once
-	// reached: the namespace's log can end below it (its last event is older, or in flight), and
-	// then the rest of the way is confirmed by the same rule
-	horizon int64
-
-	// The polling tier (review block 15). A live namespace is hot, polled every backstop tick,
-	// until idleAfter consecutive polls returned nothing new while its loop had nothing queued,
-	// assigned or waiting; it is then idle and polled on an exponential schedule from twice the
-	// tick up to its cap. A wake-up carrying anything but heartbeats makes it hot again at once.
-	emptyPolls int
-	idle       bool
-	backoff    time.Duration
-	nextPollAt time.Time
-}
 
 // idleAfter is how many consecutive polls of a quiet namespace return nothing before it is idle.
 const idleAfter = 4
@@ -69,13 +35,6 @@ func (st *nsState) rest(now time.Time, tick, cap time.Duration) {
 	st.idle = true
 	st.backoff = min(max(2*st.backoff, 2*tick), cap)
 	st.nextPollAt = now.Add(st.backoff)
-}
-
-// pendingRead is a read that moved readPos to m: the window below m clears once a clearing
-// snapshot's xmin reaches bound.
-type pendingRead struct {
-	m     int64
-	bound uint64
 }
 
 // live reports whether the namespace has confirmed every committed event up to its horizon.
@@ -124,31 +83,6 @@ func (st *nsState) advance(xmin uint64) {
 	if st.horizon > 0 && st.applied >= st.horizon {
 		st.horizon = 0
 	}
-}
-
-// reader is the owner's reader over the namespaces it serves on one partition (the POC's nsReader):
-// one batched poll for all of them, each with its own cursor. The rows a wake-up carries go through
-// observe: they count as read, so the backstop does not return them again, and a lost wake-up shows
-// as a window the next poll re-reads. The partition's input goroutine polls and observes; the
-// ownership tick adds namespaces placed since the claim and reads the positions, hence the lock.
-type reader struct {
-	mu sync.Mutex
-
-	page int32
-	// tick is the backstop interval, the unit of the idle tier's schedule; zero: no idle tier
-	tick time.Duration
-	// chunks are the chunk tables the next poll reads, from the previous poll
-	chunks []int64
-	// draining are chunks that left the partition's open/closing list while a namespace this
-	// reader serves had not been read with them listed since: chunk id -> the namespaces still
-	// owed such a read. A sealed chunk's rows are all committed, but a namespace that was idle or
-	// busy when it sealed may not have read them (its wake-up may have been lost), and once the
-	// chunk is off the list no poll reads it; so a chunk stays listed until every namespace has
-	// polled with it listed (retain).
-	draining map[int64]map[int64]struct{}
-	ns       map[int64]*nsState
-	// order is the namespaces in the order their reads are queued, the same every poll
-	order []int64
 }
 
 func newReader(page int32, chunks []int64) *reader {

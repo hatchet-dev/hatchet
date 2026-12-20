@@ -34,7 +34,7 @@ func waiting(horizon time.Duration) *scheduler {
 	s := newScheduler(uuid.Nil, "default", 1, PoolOpts{AckTimeout: ackTimeout, HeartbeatTimeout: 15 * time.Second, WaitHorizon: horizon, MaxReassignments: 10})
 
 	if horizon > 0 {
-		s.waitsUntil = t0.Add(horizon)
+		s.waits.until = t0.Add(horizon)
 	}
 
 	s.apply(workerUp(1, workerID(1), 1, "a"))
@@ -61,11 +61,11 @@ func TestSleepIsSatisfiedOnceItsDeadlinePasses(t *testing.T) {
 
 	s.apply(waitSatisfied(5, taskID(1), 1))
 	require.Len(t, s.unrouted, 1)
-	require.Nil(t, s.waitOf(waitKey{task: taskID(1), node: 1}))
+	require.Nil(t, s.waits.waitOf(waitKey{task: taskID(1), node: 1}))
 
 	// a late registration does not hold it again
 	s.apply(waitCreated(4, taskID(1), 1, sleep("sleep:1s-0", uuid.New(), time.Second)))
-	require.Nil(t, s.waitOf(waitKey{task: taskID(1), node: 1}))
+	require.Nil(t, s.waits.waitOf(waitKey{task: taskID(1), node: 1}))
 }
 
 func TestUnwrittenSatisfactionIsDecidedAgain(t *testing.T) {
@@ -97,25 +97,25 @@ func TestFinalTaskDropsItsWaits(t *testing.T) {
 	s.apply(completed(5, taskID(1)))
 
 	require.Empty(t, s.pass(t0.Add(time.Second)).Waits)
-	require.Empty(t, s.waits)
+	require.Empty(t, s.waits.byTask)
 }
 
 func TestSleepPastTheHorizonIsReadWhenTheHorizonReachesIt(t *testing.T) {
 	s := waiting(time.Hour)
 	s.apply(waitCreated(4, taskID(1), 1, sleep("k", uuid.New(), 2*time.Hour)))
-	require.Empty(t, s.waits)
+	require.Empty(t, s.waits.byTask)
 
-	_, _, due := s.waitsDue(t0.Add(29 * time.Minute))
+	_, _, due := s.waits.due(t0.Add(29 * time.Minute))
 	require.False(t, due)
 
-	from, until, due := s.waitsDue(t0.Add(time.Hour + 30*time.Minute))
+	from, until, due := s.waits.due(t0.Add(time.Hour + 30*time.Minute))
 	require.True(t, due)
 	require.Equal(t, t0.Add(time.Hour), from)
 	require.Equal(t, t0.Add(2*time.Hour+30*time.Minute), until)
 
 	until2 := t0.Add(2 * time.Hour)
-	s.extendWaits([]waitRow{{task: taskID(1), node: 1, kind: sqlcv2.V2WaitKindSLEEP, orGroupID: uuid.New(), key: "k", sleepUntil: &until2, registeredAt: t0}}, until)
-	require.NotNil(t, s.waitOf(waitKey{task: taskID(1), node: 1}))
+	s.waits.extend([]waitRow{{task: taskID(1), node: 1, kind: sqlcv2.V2WaitKindSLEEP, orGroupID: uuid.New(), key: "k", sleepUntil: &until2, registeredAt: t0}}, until)
+	require.NotNil(t, s.waits.waitOf(waitKey{task: taskID(1), node: 1}))
 
 	d := s.pass(t0.Add(2 * time.Hour))
 	require.Len(t, d.Waits, 1)
@@ -125,10 +125,10 @@ func TestSleepPastTheHorizonIsReadWhenTheHorizonReachesIt(t *testing.T) {
 func TestWaitRegisteredAndReadFromTheDatabaseIsHeldOnce(t *testing.T) {
 	s := waiting(time.Hour)
 	until := t0.Add(time.Minute)
-	s.loadWaits([]waitRow{{task: taskID(1), node: 1, kind: sqlcv2.V2WaitKindSLEEP, orGroupID: uuid.New(), key: "k", sleepUntil: &until, registeredAt: t0}})
+	s.waits.load([]waitRow{{task: taskID(1), node: 1, kind: sqlcv2.V2WaitKindSLEEP, orGroupID: uuid.New(), key: "k", sleepUntil: &until, registeredAt: t0}})
 	s.apply(waitCreated(4, taskID(1), 1, sleep("k", uuid.New(), time.Minute)))
 
-	require.Len(t, s.timers, 1)
+	require.Len(t, s.waits.timers, 1)
 	require.Len(t, s.pass(t0.Add(time.Minute)).Waits, 1)
 }
 
@@ -177,7 +177,7 @@ func TestNodeRegisteredAgainAfterItsSatisfactionIsHeld(t *testing.T) {
 
 	// a reset runs the node anew
 	s.apply(waitCreated(9, taskID(1), 1, sleep("k", uuid.New(), 2*time.Second)))
-	require.NotNil(t, s.waitOf(waitKey{task: taskID(1), node: 1}))
+	require.NotNil(t, s.waits.waitOf(waitKey{task: taskID(1), node: 1}))
 	require.Empty(t, s.pass(t0.Add(time.Second)).Waits)
 	require.Len(t, s.pass(t0.Add(2*time.Second)).Waits, 1)
 }
@@ -205,7 +205,7 @@ func TestMatchedOrGroupSurvivesATakeover(t *testing.T) {
 	// the successor resumes past event 5 and has only the rows, with the match the write recorded
 	m := d.Matches[0].Event
 	successor := waiting(0)
-	successor.loadWaits([]waitRow{
+	successor.waits.load([]waitRow{
 		{task: taskID(1), node: 1, kind: sqlcv2.V2WaitKindUSEREVENT, action: "CREATE", orGroupID: g1, key: "a", eventKey: "a", matched: &m, lastEventID: 4},
 		{task: taskID(1), node: 1, kind: sqlcv2.V2WaitKindUSEREVENT, action: "CREATE", orGroupID: g2, key: "b", eventKey: "b", lastEventID: 4},
 	})
@@ -235,5 +235,5 @@ func TestUnwrittenMatchIsDecidedAgainUntilReadBack(t *testing.T) {
 	s.apply(conditionMatched(7, taskID(1), 1, g1, 5))
 	s.releaseUnwritten()
 	require.Empty(t, s.pass(t0).Matches)
-	require.Empty(t, s.unrecorded)
+	require.Empty(t, s.waits.unrecorded)
 }

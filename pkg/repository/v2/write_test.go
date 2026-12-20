@@ -137,7 +137,7 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 			return ps.assign(ctx, Assignment{TaskID: id, WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID})
 		},
 		taskAssignmentLost: func(id uuid.UUID) *writeOp {
-			return ps.assignmentLost(ctx, Assignment{TaskID: id, WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID})
+			return ps.assignmentLostGuarded(ctx, Assignment{TaskID: id, WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID})
 		},
 		taskRequeueUnacked: func(id uuid.UUID) *writeOp {
 			return ps.requeue(ctx, Requeue{TaskID: id, Reason: RequeueUnacknowledged})
@@ -288,57 +288,51 @@ func TestWriteOfSeveralNamespaces(t *testing.T) {
 	require.Equal(t, "ASSIGNED", statusB)
 }
 
-// TestWritePathsSkipStaleDecisions writes the same pass under every write path: a task assigned twice
-// in one pass is assigned once, a lost assignment on a task that is not assigned writes nothing,
-// and the rest of the pass is written.
-func TestWritePathsSkipStaleDecisions(t *testing.T) {
-	for _, path := range []WritePath{WritePathNamespace, WritePathSQLGuard} {
-		t.Run(string(path), func(t *testing.T) {
-			ctx := context.Background()
-			e := newWriteEnv(t)
+// TestPassWriteSkipsStaleDecisions: a task assigned twice in one pass is assigned once, a lost
+// assignment on a task that is not assigned writes nothing, and the rest of the pass is written.
+func TestPassWriteSkipsStaleDecisions(t *testing.T) {
+	ctx := context.Background()
+	e := newWriteEnv(t)
 
-			processID := uuid.New()
-			grants, err := e.sched.ClaimPartitions(ctx, processID, time.Hour)
-			require.NoError(t, err)
+	processID := uuid.New()
+	grants, err := e.sched.ClaimPartitions(ctx, processID, time.Hour)
+	require.NoError(t, err)
 
-			var grant Grant
+	var grant Grant
 
-			for _, g := range grants {
-				if g.PartitionID == e.place.PartitionID {
-					grant = g
-				}
-			}
-
-			a, b, c := e.task(t, "QUEUED"), e.task(t, "QUEUED"), e.task(t, "ASSIGNED")
-
-			assignment := func(id uuid.UUID) Assignment {
-				return Assignment{TaskID: id, WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID}
-			}
-
-			pc := PassContext{Placement: e.place, Namespace: Namespace{TenantID: e.tenantID, Namespace: DefaultNamespace}, ProcessID: processID, Grant: grant, Now: time.Now()}
-			path.Configure(&pc)
-
-			written, err := e.sched.WriteDecisions(ctx, pc, Decisions{
-				Assignments: []Assignment{assignment(a), assignment(a), assignment(b)},
-				Lost:        []Assignment{assignment(c), assignment(b)},
-			})
-			require.NoError(t, err)
-
-			kinds := map[uuid.UUID][]EventKind{}
-
-			for _, row := range written.Events {
-				kinds[row.TopicID] = append(kinds[row.TopicID], row.Kind)
-			}
-
-			require.Equal(t, []EventKind{EventKindTaskAssigned}, kinds[a])
-			require.Equal(t, []EventKind{EventKindTaskAssigned}, kinds[b])
-			require.Equal(t, []EventKind{EventKindTaskAssignmentLost}, kinds[c])
-			require.Equal(t, 2, e.events(t, b), "TASK_CREATED and TASK_ASSIGNED")
-
-			statusA, _ := e.row(t, a)
-			require.Equal(t, "ASSIGNED", statusA)
-		})
+	for _, g := range grants {
+		if g.PartitionID == e.place.PartitionID {
+			grant = g
+		}
 	}
+
+	a, b, c := e.task(t, "QUEUED"), e.task(t, "QUEUED"), e.task(t, "ASSIGNED")
+
+	assignment := func(id uuid.UUID) Assignment {
+		return Assignment{TaskID: id, WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID}
+	}
+
+	pc := PassContext{Placement: e.place, Namespace: Namespace{TenantID: e.tenantID, Namespace: DefaultNamespace}, ProcessID: processID, Grant: grant, Now: time.Now()}
+
+	written, err := e.sched.WriteDecisions(ctx, pc, Decisions{
+		Assignments: []Assignment{assignment(a), assignment(a), assignment(b)},
+		Lost:        []Assignment{assignment(c), assignment(b)},
+	})
+	require.NoError(t, err)
+
+	kinds := map[uuid.UUID][]EventKind{}
+
+	for _, row := range written.Events {
+		kinds[row.TopicID] = append(kinds[row.TopicID], row.Kind)
+	}
+
+	require.Equal(t, []EventKind{EventKindTaskAssigned}, kinds[a])
+	require.Equal(t, []EventKind{EventKindTaskAssigned}, kinds[b])
+	require.Equal(t, []EventKind{EventKindTaskAssignmentLost}, kinds[c])
+	require.Equal(t, 2, e.events(t, b), "TASK_CREATED and TASK_ASSIGNED")
+
+	statusA, _ := e.row(t, a)
+	require.Equal(t, "ASSIGNED", statusA)
 }
 
 func TestLargePassWritesEveryAssignment(t *testing.T) {
@@ -364,7 +358,6 @@ func TestLargePassWritesEveryAssignment(t *testing.T) {
 	}
 
 	pc := PassContext{Placement: e.place, Namespace: Namespace{TenantID: e.tenantID, Namespace: DefaultNamespace}, ProcessID: processID, Grant: grant, Now: time.Now()}
-	WritePathPartition.Configure(&pc)
 
 	written, err := e.sched.WriteDecisions(ctx, pc, Decisions{Assignments: as})
 	require.NoError(t, err)

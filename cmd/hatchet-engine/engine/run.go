@@ -1125,7 +1125,6 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 				TailPage:          sc.Runtime.V2TailPage,
 				IdlePollMax:       sc.Runtime.V2IdlePollMax,
 				WorkerRetention:   sc.Runtime.V2WorkerRetention,
-				WritePath:         repov2.WritePath(sc.Runtime.V2SchedulerWriter),
 				Roll: repov2.RollPolicy{
 					MaxRows:   sc.Runtime.V2ChunkMaxRows,
 					MaxAge:    sc.Runtime.V2ChunkMaxAge,

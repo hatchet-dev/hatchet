@@ -10,9 +10,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// CancelReasonUser is the reason on the TASK_CANCELLED of a task cancelled through the API.
-const CancelReasonUser = "user"
-
 // CancelRuns cancels the tenant's runs that are live, and returns those it cancelled. A task is
 // finalized CANCELLED on whatever attempt it is on, and a worker running it is told to stop; its
 // report is refused from then on. A DAG run's live steps are cancelled with it, so they stop even

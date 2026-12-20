@@ -421,10 +421,6 @@ type ConfigFileRuntime struct {
 	// before deleting it (the API lists a down worker for 24 hours). Zero keeps every row.
 	V2WorkerRetention time.Duration `mapstructure:"v2WorkerRetention" json:"v2WorkerRetention,omitempty" default:"24h"`
 
-	// V2SchedulerWriter is how the v2 scheduler writes its passes: partition (the default), slots,
-	// sqlguard or namespace (repov2.WritePath).
-	V2SchedulerWriter string `mapstructure:"v2SchedulerWriter" json:"v2SchedulerWriter,omitempty" default:"partition"`
-
 	// V2IdleInTransactionTimeout is the idle_in_transaction_session_timeout of the v2 engine's
 	// database connections.
 	V2IdleInTransactionTimeout time.Duration `mapstructure:"v2IdleInTransactionTimeout" json:"v2IdleInTransactionTimeout,omitempty" default:"10s"`
@@ -1241,7 +1237,6 @@ func BindAllEnv(v *viper.Viper) {
 
 	_ = v.BindEnv("runtime.v2IdlePollMax", "SERVER_V2_IDLE_POLL_MAX")
 	_ = v.BindEnv("runtime.v2WorkerRetention", "SERVER_V2_WORKER_RETENTION")
-	_ = v.BindEnv("runtime.v2SchedulerWriter", "SERVER_V2_SCHEDULER_WRITER")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
 	_ = v.BindEnv("runtime.grpcOperatorMaxActionsPerOperator", "SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR")

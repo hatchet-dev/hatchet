@@ -5,41 +5,9 @@ import (
 	"cmp"
 	"context"
 	"slices"
-	"sync"
 
 	"github.com/google/uuid"
 )
-
-const (
-	// reportWriters is how many report writes run at once; past it, reports queue and the next
-	// write takes them together
-	reportWriters = 10
-	// maxReportBatch is how many reports one write takes at most
-	maxReportBatch = 40
-)
-
-// reportBatcher writes worker reports in batches: whoever submits a report while a writer slot is
-// free becomes a writer and writes everything queued, its own report included, in one transaction.
-// Under low load a batch is one report; under load, reports queued behind busy writers share a
-// transaction instead of each taking their own. No goroutine of its own runs, so nothing outlives
-// the callers.
-type reportBatcher struct {
-	vc      *viewController
-	writers chan struct{}
-
-	mu     sync.Mutex
-	queued []*reportRequest
-}
-
-type reportRequest struct {
-	tenantID uuid.UUID
-	place    Placement
-	op       *writeOp
-	// taken is set once a writer has the request; done is closed once its write has returned
-	taken bool
-	done  chan struct{}
-	err   error
-}
 
 func newReportBatcher(vc *viewController) *reportBatcher {
 	return &reportBatcher{vc: vc, writers: make(chan struct{}, reportWriters)}

@@ -12,17 +12,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 )
 
-// DAGStep is a step the DAG operator triggers, created as the entry NodeID of its run's log: to
-// run, or final already when Skipped or Cancelled.
-type DAGStep struct {
-	ID         uuid.UUID
-	ActionID   string
-	ChildIndex int32
-	NodeID     int64
-	Skipped    bool
-	Cancelled  bool
-}
-
 // DAGStepKey is the child key a step is spawned under.
 func DAGStepKey(actionID string) string {
 	return "dag-step:" + actionID
@@ -91,23 +80,6 @@ func (r *viewController) SpawnDAGSteps(ctx context.Context, tenantID uuid.UUID, 
 	}
 
 	return ids, nil
-}
-
-// dagRun is what spawning steps reads of a DAG run: its TASK_CREATED, its input, and the results of
-// its steps, by readable id.
-type dagRun struct {
-	created TaskCreatedHeader
-	input   []byte
-	steps   map[string]*DurableLogEntry
-	// earlier are the tasks each step last ran as before the run was last replayed, by readable id
-	earlier map[string]uuid.UUID
-}
-
-// earlierStep is a step's finalized task from before the run was last replayed, and where its
-// replay goes on from.
-type earlierStep struct {
-	id uuid.UUID
-	*replayOf
 }
 
 // earlierSteps are the finalized tasks among steps that the run ran before it was replayed, by

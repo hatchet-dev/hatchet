@@ -25,18 +25,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
-// UserEvent is an event pushed by a client. It is a topic of its own in the log.
-type UserEvent struct {
-	ID                 uuid.UUID
-	Key                string
-	Payload            []byte
-	AdditionalMetadata []byte
-	// TriggeringWebhookName is the incoming webhook that received the event, if one did
-	TriggeringWebhookName *string
-	// Scope is the event's filter scope, recorded on the event (phase 1 evaluates no filters)
-	Scope *string
-}
-
 // expressionKeys are the keys of the events that a wait has a condition with an expression on. It
 // is read ahead of the batch: a wait registered meanwhile gets the event without its payload, and
 // its expression does not match it.
@@ -60,83 +48,6 @@ func (r *viewController) expressionKeys(ctx context.Context, tenantID uuid.UUID,
 	}
 
 	return enumerables.ToSet(rows, func(k string) string { return k }), nil
-}
-
-// DurableSpawn is the durable task whose request spawns the children of a SpawnDurable batch.
-type DurableSpawn struct {
-	TaskID          uuid.UUID
-	InvocationCount int32
-	// StartedAt is set when the parent's start report has not been written yet (it is being
-	// held back, see the dispatcher's start linger): TASK_STARTED is appended to the parent's
-	// topic in this batch, which is also the worker's acknowledgement of the assignment.
-	StartedAt *time.Time
-	// Attempt is the attempt the parent's worker was given; with StartedAt.
-	Attempt *int32
-	// DAG: the parent is a DAG run and the children are its steps
-	DAG bool
-}
-
-type CreateTaskOpts struct {
-	ID                 uuid.UUID
-	Config             *TaskConfig
-	Input              []byte
-	RootTaskID         uuid.UUID
-	ParentTaskID       *uuid.UUID
-	ChildIndex         *int32
-	ChildKey           *string
-	TriggeringEventID  *uuid.UUID
-	AdditionalMetadata []byte
-	DesiredWorkerID    *uuid.UUID
-	// DesiredWorkerLabels is the JSON v1 stores for a run's labels ([]sqlcv1.GetDesiredLabelsRow).
-	DesiredWorkerLabels []byte
-	// Priority overrides the version's default when the trigger named one (1 to 3, as v1).
-	Priority *int32
-	// NodeID is the entry of the parent's durable log this task is, EntryKey its key
-	// (RunEntryKey); SpawnDurable only.
-	NodeID   int64
-	EntryKey string
-	// ChildSpawnKey is the child's identity under its parent for the trigger RPCs' dedupe
-	// (SpawnKey; v1's childSpawnKey): set for a spawn that named an index, nil otherwise.
-	// createTasks claims "<parent id>/<spawn key>" through v2_idempotency_key, in the same
-	// statement as the version's idempotency key; a task that loses the claim is not created and
-	// comes back as an IdempotencyCollision with ChildSpawn set, naming the child the parent has.
-	ChildSpawnKey *string
-	// idempotencyKey is the version's expression evaluated over the input, set by createTasks.
-	idempotencyKey *string
-	// childKey is the spawn key's claim key (childClaimKey), set by createTasks.
-	childKey *string
-	// Final creates the task already final, never queued: a DAG step the DAG operator skipped or
-	// cancelled. SpawnDurable only.
-	Final *CreatedFinal
-	// replay is set when the task is a finalized run being replayed under its own id
-	replay *replayOf
-}
-
-// CreatedFinal is the final status a task is created with. Skipped: a DAG step that did not run,
-// which completes.
-type CreatedFinal struct {
-	Status  TaskFinalStatus
-	Payload []byte
-	Error   *string
-	Skipped bool
-}
-
-// IdempotencyCollision is a task that was not created because another run holds its idempotency
-// key (v1's IdempotencyCollision, pkg/repository/idempotency.go).
-type IdempotencyCollision struct {
-	Key            string
-	TaskID         uuid.UUID
-	ExistingTaskID uuid.UUID
-	// ChildSpawn: the key was the task's spawn key under its parent (CreateTaskOpts.ChildSpawnKey),
-	// and ExistingTaskID is the child the parent already has. The trigger RPCs answer with it
-	// instead of failing.
-	ChildSpawn bool
-}
-
-// IdempotencyCollisionError is what SpawnDurable returns when a child's key is held: nothing was
-// written.
-type IdempotencyCollisionError struct {
-	Collisions []IdempotencyCollision
 }
 
 func (e *IdempotencyCollisionError) Error() string {
@@ -200,95 +111,6 @@ func (t *CreateTaskOpts) priority() int32 {
 	return t.Config.Priority
 }
 
-type FinalizeTaskOpts struct {
-	TaskID       uuid.UUID
-	Status       TaskFinalStatus
-	Payload      []byte
-	ErrorMessage *string
-	IsDurable    bool
-	// Waiter is the durable log entry waiting on the task, satisfied in the same batch.
-	Waiter *Waiter
-	// Attempt, when the worker named one, must be the task's current attempt.
-	Attempt *int32
-	// StartedAt is set when the worker's start report has not been written yet (it arrived just
-	// ahead of this one and was held back for it): TASK_STARTED is appended in this batch,
-	// ahead of the final event.
-	StartedAt *time.Time
-	// DeliveredBy is the caller's process when it holds the waiting task's durable stream and
-	// delivers the satisfied entry itself; nil hands the delivery to the scheduler to route.
-	DeliveredBy *uuid.UUID
-	// FromWorker is set for a worker's report, which applies only to a task that is assigned to a
-	// worker (workerStatuses). Without it the task is finalized in whatever status it is in.
-	FromWorker bool
-	// Reason is the final event's; empty for a worker's report
-	Reason string
-	// RetryAfter is the delay a failed attempt's worker asked for its retry (FailTask), in place of
-	// the version's backoff
-	RetryAfter *time.Duration
-	// StepErrors: a failed DAG run's (ReportHeader)
-	StepErrors map[string]string
-}
-
-// TaskInfo routes a worker's event for a task, and is what a child spawned through the trigger
-// RPCs takes from its parent.
-type TaskInfo struct {
-	Namespace          string
-	RootTaskID         uuid.UUID
-	AdditionalMetadata []byte
-	Attempt            int32
-	IsDurable          bool
-	// IsDAG: a DAG run, whose live steps are cancelled with it
-	IsDAG       bool
-	VersionName string
-	// ActionID names the task as the SDKs know it, with VersionName (TaskName)
-	ActionID string
-	Waiter   *Waiter
-	// durable tasks: the current invocation and the last node of its log
-	InvocationCount int32
-	LatestNodeID    int64
-	// WorkerID and WorkerProcessID are the assigned worker and the process holding its stream
-	WorkerID        *uuid.UUID
-	WorkerProcessID *uuid.UUID
-}
-
-// RunLookup is what a run subscription or GetRunDetails learns about a run: where its events are
-// (its namespace, hence its partition, and the chunks of its topic) and its state.
-type RunLookup struct {
-	ID          uuid.UUID
-	Namespace   string
-	DisplayName string
-	// ActionID names the task as the SDKs know it, with DisplayName (TaskName): the active row's
-	// snapshot while the run is live, empty once it is final (the finalized row does not copy it;
-	// read the TASK_CREATED header)
-	ActionID string
-	// Status is the row's status as the view spells it (v2_run_active_status while live, v2_run_final_status
-	// once final).
-	Status string
-	// CreatedEventID is the TASK_CREATED event, in the first of Chunks; its header carries the
-	// additional metadata and its body the input.
-	CreatedEventID int64
-	// Chunks are the chunks the run's topic was written to, in order. An event is read from them by
-	// primary key (ReadEvent), the ones it may be in tried in turn.
-	Chunks []int64
-	// RetryCount counts the attempts before the current one, retries and replays alike
-	RetryCount int32
-	// StartedAt is nil until the run starts, FinishedAt until it is final
-	StartedAt, FinishedAt *time.Time
-	// FirstStepStartedAt is a live DAG run's: nil until a step starts or ends
-	FirstStepStartedAt *time.Time
-	// Final is nil while the run is live.
-	Final *FinalRun
-}
-
-// FinalRun is a finalized run as its row has it. The body of the final event (a completed run's
-// output) is not on the row: ReadEvent reads it by primary key, in the last chunk or the one before
-// it (its writer may have held the previous chunk across a roll).
-type FinalRun struct {
-	Status       TaskFinalStatus
-	ErrorMessage *string
-	EventID      int64
-}
-
 // finalEventKinds is the lifecycle event that carries each final status.
 var finalEventKinds = map[TaskFinalStatus]EventKind{
 	TaskFinalStatusCompleted: EventKindTaskCompleted,
@@ -321,8 +143,6 @@ func (r *viewController) SpawnDurable(ctx context.Context, tenantID uuid.UUID, n
 
 	return err
 }
-
-const internalIdempotencyKeyPrefix = "hatchet_internal_"
 
 // eventMetadata is v1's TriggeredByEvent.ToMetadata (pkg/repository/trigger.go): the additional
 // metadata of a run an event triggered carries hatchet__event_id and hatchet__event_key; every
@@ -417,13 +237,6 @@ func expiresLater(a, b pgtype.Timestamptz) bool {
 
 	return a.Time.After(b.Time)
 }
-
-// childSpawnKeyTTL bounds a child's spawn key claim: the lost-response window of a spawn, in which
-// an SDK repeats a trigger it got no answer to (v1 found the child on the run tables for as long
-// as they kept it). A durable parent that spawns again days later is answered from its own log
-// (dispatcher/v2/durable.go), not from the key. Past the TTL a repeated indexed spawn under a
-// still-active parent creates a second child, as the run-views review accepted.
-const childSpawnKeyTTL = 24 * time.Hour
 
 // childClaimKey is the v2_idempotency_key row a child's spawn claims under its parent. It lives in
 // the reserved internal key space (internalIdempotencyKeyPrefix, which evalIdempotencyKey refuses to
@@ -828,14 +641,6 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 	}
 
 	return collisions, nil
-}
-
-// entryOf is the task whose durable log a created task is an entry of: a durable parent's spawn,
-// a DAG run's step among them.
-type entryOf struct {
-	TaskID          uuid.UUID
-	InvocationCount int32
-	DAG             bool
 }
 
 // queueTask queues a task's TASK_CREATED and its projections onto p.

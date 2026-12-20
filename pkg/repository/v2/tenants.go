@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,45 +14,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
-
-// tenantRefreshInterval bounds how often the set of v2 tenant ids is read again from the database.
-// A database without the v2 schema is asked again only once a minute, so the processes that poll
-// through Any do not fill the Postgres log of a v1-only deployment with undefined_table errors.
-const (
-	tenantRefreshInterval   = 5 * time.Second
-	noSchemaRefreshInterval = time.Minute
-)
-
-// TenantRepository answers which tenants the v2 engine serves. A tenant is on v2 when it has a
-// v2_tenant row; the row is created by OptIn and by nothing else.
-type TenantRepository interface {
-	// OptIn copies the tenant from the v0 tables into the v2 tables, once: Tenant, its
-	// TenantMembers, their Users and its APITokens. It is idempotent.
-	OptIn(ctx context.Context, tenantID uuid.UUID) error
-
-	// IsV2 reports whether the tenant has a v2_tenant row. It reads a cached set of ids that is
-	// re-read from the database once it is older than tenantRefreshInterval.
-	IsV2(ctx context.Context, tenantID uuid.UUID) bool
-
-	// Any reports whether any tenant is on v2, from the same cached set. The v2 process loops
-	// (heartbeat, ownership, roller, partition cache) do nothing while it is false: a deployment
-	// without v2 tenants, or without the v2 schema, reads nothing but this set and writes no v2 row.
-	Any(ctx context.Context) bool
-}
-
-type tenantRepository struct {
-	*sharedRepository
-
-	queriesV1 *sqlcv1.Queries
-
-	mu          sync.RWMutex
-	ids         map[uuid.UUID]struct{}
-	loaded      bool
-	lastRefresh time.Time
-	interval    time.Duration
-
-	refreshMu sync.Mutex
-}
 
 func newTenantRepository(shared *sharedRepository) TenantRepository {
 	return &tenantRepository{

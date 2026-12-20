@@ -1,30 +1,8 @@
 package v2
 
 import (
-	"sync"
-
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
-
-// wakeups holds the wake-up rows the partition's input loop has not handed on yet, by namespace.
-// A namespace's wake-ups merge up to limit rows; past it the namespace holds no rows, only the note
-// that its log must be read, and the wake-ups after that are absorbed: one read returns them all.
-// What is held is bounded by the namespaces, and under load reads replace wake-ups, not add to them.
-type wakeups struct {
-	limit int
-
-	mu   sync.Mutex
-	held map[int64]*heldWakeups
-
-	// ready holds a signal while something may be waiting to be taken
-	ready chan struct{}
-}
-
-type heldWakeups struct {
-	rows []repov2.EventRow
-	// read is set once the rows were let go: the log has them, and everything after them
-	read bool
-}
 
 func newWakeups(limit int) *wakeups {
 	return &wakeups{limit: limit, held: make(map[int64]*heldWakeups), ready: make(chan struct{}, 1)}

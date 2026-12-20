@@ -15,25 +15,6 @@ import (
 // ErrNoStreamTask: the task putting a chunk is not live.
 var ErrNoStreamTask = errors.New("task is not running")
 
-// StreamChunk is a chunk a task put on the stream of its run: the run its subscribers know, a DAG
-// step's DAG run or the task itself.
-type StreamChunk struct {
-	RunID     uuid.UUID `json:"run_id"`
-	TaskID    uuid.UUID `json:"task_id"`
-	Index     *int64    `json:"index,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	Payload   []byte    `json:"payload"`
-}
-
-type streamKey struct {
-	tenantID, taskID uuid.UUID
-}
-
-type streamTarget struct {
-	runID       uuid.UUID
-	partitionID int16
-}
-
 // streamTargets saves the two reads per chunk of a task that streams many: a task's run and
 // partition do not change while it runs.
 var streamTargets = expirable.NewLRU[streamKey, streamTarget](10000, nil, time.Minute)
