@@ -18,20 +18,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// replayOf is where a replayed run left off: the chunks its topic was written to, its last
-// invocation and durable log node, how many of its entries were satisfied, the attempt it goes on
-// with, and the point its new generation's log goes on from.
-type replayOf struct {
-	chunks          []int64
-	invocationCount int32
-	latestNode      int64
-	satisfied       int64
-	attempt         int32
-	// generation is how many TASK_CREATED the topic holds: the generation being replayed
-	generation int32
-	point      ReplayPoint
-}
-
 // ReplayRuns runs the tenant's finalized runs among ids again under their own ids, and returns
 // those it replayed. A run gets a new TASK_CREATED with its original input and is queued on its
 // next attempt; a DAG run starts over from its root steps. A DAG step is replayed as its DAG run.
@@ -350,13 +336,6 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 	return id, true, nil
 }
 
-// keptStep is a DAG step's entry, as a replay from another step carries it over.
-type keptStep struct {
-	entry     DurableEntryHeader
-	satisfied *DurableEntryHeader
-	body      []byte
-}
-
 // keptSteps are the steps a replay from fromStep keeps: those that completed and are neither
 // fromStep nor after it. The on-failure step runs again if the run fails again.
 func keptSteps(cfg *TaskConfig, fromStep string, steps map[int64]*keptStep) []*keptStep {
@@ -411,48 +390,6 @@ func (r *viewController) topicChunkEvents(ctx context.Context, place Placement, 
 	return out, nil
 }
 
-// DurableLogEntry is an entry of a durable task's log as a replaying invocation resolves it.
-type DurableLogEntry struct {
-	NodeID int64
-	Kind   string
-	// ChildID is a spawned run's id, Conditions a wait's
-	ChildID    uuid.UUID
-	Conditions []WaitCondition
-	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), empty for an entry written
-	// before entries had one; SpawnKey a spawn's child key; ChildIndex its index among the parent's
-	// spawns, when the SDK sent one
-	Key, SpawnKey string
-	ChildIndex    *int32
-	// DAG: a DAG run's step; Step is its readable id, Skipped: it was created skipped
-	DAG     bool
-	Step    string
-	Skipped bool
-	// Superseded: the entry is not in the current generation's log (ReplayPoint): it was written
-	// under an earlier generation and a replay since discarded it
-	Superseded bool
-	// InvocationCount is the invocation that wrote the entry, as the log row counted it (0 for one
-	// written before entries carried it; a DAG replay's kept re-appends keep their original one)
-	InvocationCount int32
-	Satisfied       bool
-	// SatisfiedSeq orders the satisfied entries as they were satisfied (the id of the
-	// DURABLE_ENTRY_SATISFIED event; ties, from settleFinalChildren, go by node): the order the
-	// worker saw their results in, which a replay delivers them in again. 0 while unsatisfied.
-	SatisfiedSeq int64
-	// Status and Payload are a satisfied entry's: the result the worker gets, or its error
-	Status  string
-	Payload []byte
-}
-
-// durableTopic is a durable task's topic folded by generation (ReplayPoint): its entries by node,
-// and for each generation the nodes its invocations replay and extend, in order.
-type durableTopic struct {
-	entries map[int64]*DurableLogEntry
-	// logs[g-1] is generation g's log, sorted by node
-	logs [][]int64
-	// latestNode is the highest node of any entry on the topic
-	latestNode int64
-}
-
 // generation is the current one: how many TASK_CREATED the topic holds.
 func (t *durableTopic) generation() int32 {
 	return int32(len(t.logs)) // nolint: gosec
@@ -465,15 +402,6 @@ func (t *durableTopic) current() []int64 {
 	}
 
 	return t.logs[len(t.logs)-1]
-}
-
-// generationLogs folds the TASK_CREATED and DURABLE_ENTRY_CREATED events of a topic, in order,
-// into the log of each generation: a generation's log is the nodes of the log it goes on from
-// below its replay point, plus the nodes written under it. A TASK_CREATED without a replay point
-// (written before replays carried one) keeps nothing, which is what the reader of that time made
-// of it: every entry before the latest TASK_CREATED was superseded.
-type generationLogs struct {
-	logs []map[int64]bool
 }
 
 func (g *generationLogs) taskCreated(h *TaskCreatedHeader) {

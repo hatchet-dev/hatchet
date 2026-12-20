@@ -9,54 +9,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// taskWrite is a write to a task's active row. Which ones are valid in which status, and what each
-// leaves the row in, is taskRules: every writer checks it on the locked row (write.go), and nothing
-// else decides whether a task's event may be appended.
-type taskWrite string
-
-const (
-	// the scheduler's decisions
-	taskAssign            taskWrite = "assign"
-	taskAssignmentLost    taskWrite = "assignment_lost"
-	taskRequeueUnacked    taskWrite = "requeue_unacked"
-	taskRequeueWorkerDown taskWrite = "requeue_worker_down"
-	// a worker's reports
-	taskStart          taskWrite = "start"
-	taskRefreshTimeout taskWrite = "refresh_timeout"
-	taskReport         taskWrite = "report"
-	// a failed attempt queued again on its next attempt, by its worker's report or the scheduler's timeout
-	taskRetry taskWrite = "retry"
-	// a final status that is not a worker's report: a cancel, a timeout, a schedule timeout
-	taskFinalize taskWrite = "finalize"
-	// a spawn carrying its parent's start report: the parent must still be with its worker, on the
-	// attempt; a DAG run, which the operator runs, in whatever status it is in
-	taskSpawnFromWorker taskWrite = "spawn_from_worker"
-	taskSpawnFrom       taskWrite = "spawn_from"
-	// a durable task's worker gives it up while it waits, and it is queued again once restored
-	taskEvict   taskWrite = "evict"
-	taskRestore taskWrite = "restore"
-)
-
-// taskTo is what a write leaves the active row in.
-type taskTo int
-
-const (
-	toSame taskTo = iota
-	toAssigned
-	toRunning
-	// queued on the next attempt
-	toQueuedNext
-	// removed from the active rows: finalized
-	toFinal
-	toEvicted
-)
-
-type taskRule struct {
-	// from is the statuses the write is valid in; nil is any active status
-	from []sqlcv2.V2RunActiveStatus
-	to   taskTo
-}
-
 var (
 	queued   = []sqlcv2.V2RunActiveStatus{sqlcv2.V2RunActiveStatusQUEUED}
 	assigned = []sqlcv2.V2RunActiveStatus{sqlcv2.V2RunActiveStatusASSIGNED}
@@ -82,26 +34,12 @@ var taskRules = map[taskWrite]taskRule{
 	taskRestore:           {from: evicted, to: toQueuedNext},
 }
 
-// guardError is a write that its guard refused: the row is not in a state the write is valid in.
-// The codes are the ones callers tell apart (IsTaskNotActive, IsStaleInvocation, ...).
-type guardError struct {
-	code string
-	msg  string
-}
-
 func (e *guardError) Error() string {
 	return fmt.Sprintf("%s (SQLSTATE %s)", e.msg, e.code)
 }
 
 func refused(code, format string, args ...any) error {
 	return &guardError{code: code, msg: fmt.Sprintf(format, args...)}
-}
-
-// lockedTask is an active row as the write's first round trip read it, moved on by the ops the
-// write has accepted so far.
-type lockedTask struct {
-	status  sqlcv2.V2RunActiveStatus
-	attempt int32
 }
 
 // task checks a write to the task against taskRules and, when it is valid, moves the row on. A
@@ -145,27 +83,6 @@ func (s *lockedRows) task(id uuid.UUID, write taskWrite, attempt *int32) error {
 	return nil
 }
 
-// durableWrite is a write to a durable task's log row.
-type durableWrite string
-
-const (
-	// the current invocation appends the entry after latestNode, the log's end
-	durableExtend durableWrite = "extend"
-	// the current invocation completes an entry of its log, wherever the log ends
-	durableComplete durableWrite = "complete"
-	// an assignment starts the task's next invocation
-	durableInvoke durableWrite = "invoke"
-	// an entry of the log is satisfied; a log that is gone (the task is final) takes nothing
-)
-
-// lockedDurable is a durable log row as the write read it, moved on by the ops accepted so far.
-type lockedDurable struct {
-	invocation int32
-	latestNode int64
-	// satisfiedOrder is the order of the log's last satisfied entry, moved on by the batch's own
-	satisfiedOrder int64
-}
-
 // nextSatisfiedOrder is the order the task's entry satisfied next is released to its worker in,
 // as UpdateDurableTaskEntrySatisfied counts it; zero with no durable log row locked.
 func (s *lockedRows) nextSatisfiedOrder(id uuid.UUID) int64 {
@@ -206,38 +123,6 @@ func (s *lockedRows) durable(id uuid.UUID, write durableWrite, invocation int32,
 		d.invocation++
 	default:
 		return fmt.Errorf("no rule for durable write %s", write)
-	}
-
-	return nil
-}
-
-// satisfyWait checks the scheduler's satisfaction of a wait: valid while the wait still has its
-// conditions, which the satisfaction deletes.
-func (s *lockedRows) satisfyWait(id uuid.UUID, node int64) error {
-	if _, ok := s.durables[id]; !ok {
-		return refused(codeTaskNotActive, "durable task %s is not active", id)
-	}
-
-	k := waitNode{taskID: id, nodeID: node}
-
-	if !s.waits[k] {
-		return refused(codeTaskNotActive, "durable task %s has no wait at node %d", id, node)
-	}
-
-	delete(s.waits, k)
-
-	return nil
-}
-
-// matchWait checks a WAIT_CONDITION_MATCHED: valid while the wait has conditions. Unlike
-// satisfyWait it leaves them, since a wait has one match per or-group.
-func (s *lockedRows) matchWait(id uuid.UUID, node int64) error {
-	if _, ok := s.durables[id]; !ok {
-		return refused(codeTaskNotActive, "durable task %s is not active", id)
-	}
-
-	if !s.waits[waitNode{taskID: id, nodeID: node}] {
-		return refused(codeTaskNotActive, "durable task %s has no wait at node %d", id, node)
 	}
 
 	return nil

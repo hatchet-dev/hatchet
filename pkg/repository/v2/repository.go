@@ -12,50 +12,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-type Repository interface {
-	Tenants() TenantRepository
-	Configs() ConfigRepository
-	Scheduler() SchedulerRepository
-	Partitions() *PartitionCache
-	Views() ViewController
-	Operators() OperatorRepository
-	// OLAP is the API's read model of v2 tenants and the writer that keeps it (05b-olap-core.md).
-	OLAP() OLAPRepository
-	// MaxConns is the size of the repository's connection pool.
-	MaxConns() int32
-}
-
-type sharedRepository struct {
-	pool      *pgxpool.Pool
-	queries   *sqlcv2.Queries
-	l         *zerolog.Logger
-	celParser *cel.CELParser
-	// configs is the task versions a write may need to read, a DAG's on every step that ends
-	configs *configRepository
-	// traces: the engine keeps traces (WithTraces); the ingest then names the engine's trace in a
-	// run's metadata when the caller named none
-	traces bool
-}
-
-type repositoryImpl struct {
-	tenants    TenantRepository
-	configs    ConfigRepository
-	scheduler  SchedulerRepository
-	partitions *PartitionCache
-	views      ViewController
-	operators  OperatorRepository
-	olap       OLAPRepository
-	pool       *pgxpool.Pool
-}
-
-// RepositoryOpt tunes the repository.
-type RepositoryOpt func(*repositoryOpts)
-
-type repositoryOpts struct {
-	olapChunkParallelism int
-	observers            olapObservers
-}
-
 // WithOLAPChunkParallelism is how many chunks of the log an OLAP read fans out to at once
 // (V2OLAPChunkParallelism); the default is defaultChunkParallelism.
 func WithOLAPChunkParallelism(n int) RepositoryOpt {
@@ -114,4 +70,3 @@ func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
 func (r *repositoryImpl) Views() ViewController          { return r.views }
 func (r *repositoryImpl) Operators() OperatorRepository  { return r.operators }
 func (r *repositoryImpl) OLAP() OLAPRepository           { return r.olap }
-func (r *repositoryImpl) MaxConns() int32                { return r.pool.Config().MaxConns }

@@ -1,7 +1,6 @@
 package grpc
 
 import (
-	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/klauspost/compress/gzip"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
@@ -319,7 +319,9 @@ var errDecompressedTooLarge = errors.New("decompressed message is larger than th
 // standard reader, but no more. connect drains an over-limit message to measure it, and with the
 // standard reader that drain inflates whatever a small compressed body expands to.
 type boundedGzipReader struct {
-	gzip.Reader
+	// a field, not embedded: klauspost's Reader has a WriteTo, which io.Copy would call past the
+	// bound
+	r         gzip.Reader
 	limit     int64
 	remaining int64
 }
@@ -331,7 +333,11 @@ func newBoundedGzipReader(limit int) *boundedGzipReader {
 func (b *boundedGzipReader) Reset(r io.Reader) error {
 	b.remaining = b.limit + 1
 
-	return b.Reader.Reset(r)
+	return b.r.Reset(r)
+}
+
+func (b *boundedGzipReader) Close() error {
+	return b.r.Close()
 }
 
 func (b *boundedGzipReader) Read(p []byte) (int, error) {
@@ -343,14 +349,16 @@ func (b *boundedGzipReader) Read(p []byte) (int, error) {
 		p = p[:b.remaining]
 	}
 
-	n, err := b.Reader.Read(p)
+	n, err := b.r.Read(p)
 	b.remaining -= int64(n)
 
 	return n, err
 }
 
 // withBoundedGzip replaces connect's default gzip support with a decompressor bounded by the
-// read limit. The compressor is the one connect uses by default.
+// read limit, on klauspost's gzip rather than the standard library's: connect resets a pooled
+// compressor for every message, and the standard library's reset clears 640 KiB of match tables
+// at the default level whatever the message's size. The bytes on the wire are the same gzip.
 func withBoundedGzip(readMaxBytes int) connect.HandlerOption {
 	return connect.WithCompression(
 		"gzip",

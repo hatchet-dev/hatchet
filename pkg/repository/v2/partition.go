@@ -3,52 +3,12 @@ package v2
 import (
 	"context"
 	"fmt"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
-
-// Placement is where a namespace's events go right now.
-type Placement struct {
-	PartitionID int16
-	// TenantNamespaceID is the namespace's surrogate (v2_tenant_namespace.id); every event carries it.
-	TenantNamespaceID int64
-	ChunkID           int64
-	EventSequence     string
-}
-
-type namespaceKey struct {
-	tenantID  uuid.UUID
-	namespace string
-}
-
-// namespacePlacement is what the cache keeps per namespace: its partition and its surrogate.
-type namespacePlacement struct {
-	partitionID       int16
-	tenantNamespaceID int64
-}
-
-// PartitionCache is a process's read-only copy of namespace placement and of each partition's
-// active chunk. Writers never decide placement and never roll a chunk; they only follow what the
-// scheduling layer wrote.
-type PartitionCache struct {
-	shared  *sharedRepository
-	tenants TenantRepository
-	running atomic.Bool
-
-	mu         sync.RWMutex
-	namespaces map[namespaceKey]namespacePlacement
-	// byID is the reverse of namespaces: the surrogate a run-side row carries to its key
-	byID   map[int64]namespaceKey
-	active map[int16]int64
-
-	refreshMu   sync.Mutex
-	lastRefresh time.Time
-}
 
 func newPartitionCache(shared *sharedRepository, tenants TenantRepository) *PartitionCache {
 	return &PartitionCache{

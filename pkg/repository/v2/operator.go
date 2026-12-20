@@ -12,28 +12,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// DAGOperatorName is the name of the one DAG operator row of a namespace.
-const DAGOperatorName = "default"
-
-// OperatorRepository is what hosting the DAG operator reads: its rows, which every process
-// hosts, and the DAGs whose runs it takes.
-type OperatorRepository interface {
-	GetOperator(ctx context.Context, id uuid.UUID) (*sqlcv2.V2Operator, error)
-	ListDAGOperators(ctx context.Context) ([]*sqlcv2.V2Operator, error)
-	// ListDAGOrchestrationActions is the action of every DAG of the namespace: a DAG run is a
-	// durable task of its DAG's action.
-	ListDAGOrchestrationActions(ctx context.Context, tenantID uuid.UUID, namespace string) ([]string, error)
-	// CountOperatorActions is the actions held across the operator's workers.
-	CountOperatorActions(ctx context.Context, tenantID, operatorID uuid.UUID) (int64, error)
-	// ReleaseDeadOperatorWorkers drops the actions of the operator's workers that are down, other
-	// than keep's, so they no longer count against the operator's budget.
-	ReleaseDeadOperatorWorkers(ctx context.Context, tenantID, operatorID, keep uuid.UUID) (int64, error)
-}
-
-type operatorRepository struct {
-	*sharedRepository
-}
-
 func newOperatorRepository(shared *sharedRepository) OperatorRepository {
 	return &operatorRepository{sharedRepository: shared}
 }
@@ -65,12 +43,6 @@ func (r *operatorRepository) CountOperatorActions(ctx context.Context, tenantID,
 
 func (r *operatorRepository) ReleaseDeadOperatorWorkers(ctx context.Context, tenantID, operatorID, keep uuid.UUID) (int64, error) {
 	return r.queries.ReleaseDeadOperatorWorkerActions(ctx, r.pool, sqlcv2.ReleaseDeadOperatorWorkerActionsParams{TenantID: tenantID, OperatorID: operatorID, KeepWorkerID: keep})
-}
-
-// ActionBudgetError is a delta that would leave the operator holding more actions than its limit.
-type ActionBudgetError struct {
-	Linked int64
-	Limit  int64
 }
 
 func (e *ActionBudgetError) Error() string {

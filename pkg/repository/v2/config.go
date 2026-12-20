@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,71 +19,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
-
-// DefaultNamespace is the namespace of every task until SDKs send one.
-const DefaultNamespace = "default"
-
-const (
-	SlotTypeDefault = "default"
-	SlotTypeDurable = "durable"
-)
-
-// TaskConfig is the part of a v2_task_version row the hot path uses.
-type TaskConfig struct {
-	ID      uuid.UUID
-	Name    string
-	Version string
-	// ActionID is the worker action the task runs as; a DAG's is its orchestrator's, which the
-	// namespace's DAG operator holds (repository.DAGOrchestratorActionId)
-	ActionID string
-	// Durable: the task keeps a durable log; DAGs are durable. Which slot it takes is Slots.
-	Durable         bool
-	Priority        int32
-	ScheduleTimeout time.Duration
-	// ExecutionTimeout is how long an assignment may run
-	ExecutionTimeout time.Duration
-	Sticky           sqlcv2.V2StickyStrategy
-	// Retries is how many times a failed attempt is retried; a retry waits RetryBackoffFactor^n
-	// seconds, at most RetryMaxBackoff, when there is a factor, else runs at once
-	Retries            int32
-	RetryBackoffFactor *float64
-	RetryMaxBackoff    *time.Duration
-	// MaxReassignments is how many times the task may be taken off a worker that died, nil for
-	// the server's limit
-	MaxReassignments *int32
-	// Idempotency is nil for a version without a key expression.
-	Idempotency *IdempotencyOpts
-	// Concurrency is in position order, shared strategies resolved
-	Concurrency []ConcurrencyConfig
-	RateLimits  []RateLimitOpts
-	// DesiredLabels are the labels the task wants of its worker, unless its trigger names others
-	DesiredLabels []DesiredLabel
-	// Conditions are a step's wait_for, skip_if and cancel_if conditions, in position order
-	Conditions []WaitConditionOpts
-
-	// DAG only (a version with a v2_dag_version row): the steps in registration order, the
-	// on-failure step apart. Each is the step's definition (its own v2_task_version row) with
-	// StepReadableID and Parents set from the DAG's v2_dag_step row.
-	Steps     []*TaskConfig
-	OnFailure *TaskConfig
-	// steps only: the step's name within its DAG, and the readable ids of the steps it waits for
-	StepReadableID string
-	Parents        []string
-	// Slots is what the task needs free on its worker to run: units by slot type, the version's
-	// v2_task_version_slot_request rows. Never empty for a registered version (DefaultSlots fills
-	// it when a client sends none).
-	Slots map[string]int32
-}
-
-// ConcurrencyConfig is one concurrency strategy of a version as a task is created under it.
-type ConcurrencyConfig struct {
-	// StrategyID names the strategy whose groups the task's key falls in: ConcurrencyStrategyID
-	StrategyID        string
-	Strategy          sqlcv2.V2ConcurrencyLimitStrategy
-	Expression        string
-	MaxRuns           int32
-	MaxRunsExpression *string
-}
 
 // ConcurrencyStrategyID names a strategy: a shared one by its name, so every version that
 // references it shares its groups, and any other by the version and position that declare it.
@@ -169,194 +103,9 @@ func effectiveSlotRequests(opts TaskConfigOpts) (map[string]int32, error) {
 	return opts.SlotRequests, nil
 }
 
-// ConcurrencyOpts is one v2_task_version_concurrency row. SharedStrategyName names a
-// v2_concurrency_strategy of the namespace instead of the limit fields.
-type ConcurrencyOpts struct {
-	Strategy           *sqlcv2.V2ConcurrencyLimitStrategy
-	Expression         string
-	MaxRuns            *int32
-	MaxRunsExpression  *string
-	SharedStrategyName *string
-}
-
-// SharedConcurrencyStrategyOpts is a v2_concurrency_strategy row, written by the registration that
-// declares it.
-type SharedConcurrencyStrategyOpts struct {
-	Name              string
-	Strategy          sqlcv2.V2ConcurrencyLimitStrategy
-	Expression        string
-	MaxRuns           int32
-	MaxRunsExpression *string
-}
-
-// RateLimitOpts is one v2_task_version_rate_limit row; the *Expression fields are CEL over the input.
-type RateLimitOpts struct {
-	Key                string
-	KeyExpression      *string
-	Units              int32
-	UnitsExpression    *string
-	LimitValue         *int32
-	LimitExpression    *string
-	Duration           *string
-	DurationExpression *string
-}
-
-// DesiredWorkerLabelOpts is one v2_task_version_desired_worker_label row; exactly one of StrValue and
-// IntValue is set.
-type DesiredWorkerLabelOpts struct {
-	Key        string
-	StrValue   *string
-	IntValue   *int32
-	Required   bool
-	Comparator sqlcv2.V2WorkerLabelComparator
-	Weight     int32
-}
-
-// BatchOpts are the batch_* columns of a row; nil means the task is not batched.
-type BatchOpts struct {
-	MaxSize         int32
-	MaxInterval     *time.Duration
-	GroupKey        *string
-	GroupMaxRuns    *int32
-	BroadcastOutput bool
-}
-
-// WaitConditionOpts is one v2_task_version_wait_condition row.
-type WaitConditionOpts struct {
-	Kind             sqlcv2.V2TaskVersionWaitKind
-	ReadableDataKey  string
-	Action           sqlcv2.V2WaitAction
-	OrGroupID        uuid.UUID
-	Expression       *string
-	SleepDuration    *time.Duration
-	EventKey         *string
-	ParentReadableID *string
-}
-
-// IdempotencyOpts are the idempotency_* columns of a root row.
-type IdempotencyOpts struct {
-	KeyExpression string
-	KeyTTL        *time.Duration
-	Method        sqlcv2.V2IdempotencyMethod
-}
-
-// TaskConfigOpts are the execution columns of one row and its policy child rows: a single task's, a
-// DAG step's, or the defaults a DAG carries. Concurrency and WaitConditions are in position order.
-type TaskConfigOpts struct {
-	ActionID            string // empty for a DAG, whose action is its orchestrator's
-	IsDurable           bool
-	ScheduleTimeout     time.Duration
-	ExecutionTimeout    time.Duration
-	Retries             int32
-	MaxReassignments    *int32
-	RetryBackoffFactor  *float64
-	RetryMaxBackoff     *time.Duration
-	Batch               *BatchOpts
-	Concurrency         []ConcurrencyOpts
-	RateLimits          []RateLimitOpts
-	DesiredWorkerLabels []DesiredWorkerLabelOpts
-	SlotRequests        map[string]int32 // slot_type -> units
-	WaitConditions      []WaitConditionOpts
-}
-
-// StepOpts is one step of a DAG; Parents are the readable ids of the steps it waits for. The step
-// is registered as a definition of its own, named "<dag>/<readable id>" under the DAG's version.
-type StepOpts struct {
-	ReadableID string
-	Parents    []string
-	TaskConfigOpts
-}
-
-type PutTaskConfigOpts struct {
-	Name string
-	// Version, normalized by NormalizeVersion, names the row to write; nil overwrites the latest.
-	Version         *string
-	Checksum        string
-	DefaultPriority int32
-	Sticky          sqlcv2.V2StickyStrategy
-	EventTriggers   []string
-	InputSchema     []byte
-	Idempotency     *IdempotencyOpts
-	// SharedStrategies are the shared concurrency strategies the registration declares.
-	SharedStrategies []SharedConcurrencyStrategyOpts
-	TaskConfigOpts
-	// Steps and OnFailure make the definition a DAG: they are registered as definitions of their
-	// own and the DAG's shape is written for the operator; empty for a single task.
-	Steps     []StepOpts
-	OnFailure *StepOpts
-}
-
 // IsDAG: the registration has steps, so the definition is run by the DAG operator.
 func (o *PutTaskConfigOpts) IsDAG() bool {
 	return len(o.Steps) > 0 || o.OnFailure != nil
-}
-
-type ConfigRepository interface {
-	// PutTaskConfig registers a version of a definition: the row of the named version, or of the
-	// latest one when no version is named, is overwritten in place; a version that does not exist
-	// yet is inserted and becomes the latest. A DAG's steps are written the same way as
-	// definitions named "<dag>/<readable id>", the ones gone from the DAG are tombstoned, and the
-	// DAG's shape rows are replaced; the policy rows of every row written are replaced. Nothing is
-	// written when the checksum is the row's current one.
-	PutTaskConfig(ctx context.Context, tenantID uuid.UUID, namespace string, opts PutTaskConfigOpts) (*TaskConfig, error)
-	GetLatest(ctx context.Context, tenantID uuid.UUID, namespace, name string) (*TaskConfig, error)
-	Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error)
-	// GetRow is a version's row as it is now, uncached; nil when no version has the id.
-	GetRow(ctx context.Context, id uuid.UUID) (*sqlcv2.V2TaskVersion, error)
-	SetDynamicDAG(ctx context.Context, versionID uuid.UUID, request []byte) error
-	DynamicDAG(ctx context.Context, versionID uuid.UUID) ([]byte, error)
-	NameTakenByOther(ctx context.Context, tenantID uuid.UUID, namespace, name string) (bool, error)
-	ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error)
-	// DescribeVersions is what the OLAP writer projects of the given versions, by id; a version
-	// that does not exist has no entry.
-	DescribeVersions(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*TaskVersionInfo, error)
-	// ListLatest is the API's workflow list: the tenant's root definitions as their latest version,
-	// newest first, name as a substring search, with the total before the page.
-	ListLatest(ctx context.Context, tenantID uuid.UUID, name string, limit, offset int64) ([]*sqlcv2.V2TaskVersion, int64, error)
-	// GetVersion is the version row by id alone (the populator learns the tenant from it), nil
-	// when there is none.
-	GetVersion(ctx context.Context, id uuid.UUID) (*sqlcv2.V2TaskVersion, error)
-}
-
-// TaskVersionInfo is the part of a v2_task_version row the OLAP projection needs.
-type TaskVersionInfo struct {
-	ID   uuid.UUID
-	Name string
-	// IsDAG: the version has a v2_dag_version row. IsStep: the version is a step definition of a
-	// DAG (a v2_dag_step row names it); a run's own step flag is its TASK_CREATED header's
-	// (TaskCreatedHeader.isStep), this is the fallback when the header is gone
-	IsDAG            bool
-	IsStep           bool
-	IsDurable        bool
-	ActionID         string
-	ScheduleTimeout  time.Duration
-	ExecutionTimeout time.Duration
-	// Steps is how many step versions a DAG has
-	Steps int32
-	// readAt is when the OLAP writer's cache read the row (olapRepository.describeVersions)
-	readAt time.Time
-}
-
-// configCacheTTL bounds how stale a cached task version can be on the hot path. A registration
-// on this process invalidates the cache at once; one on another process is seen within the TTL,
-// as in the prototype (whose note was that a registration message should refresh it instead).
-const configCacheTTL = 5 * time.Second
-
-type cachedConfigs struct {
-	at      time.Time
-	configs []*TaskConfig
-}
-
-type configRepository struct {
-	*sharedRepository
-
-	// the hot path's reads: the latest version by name (SpawnDurable) and the versions an event
-	// key triggers (push), keyed by tenant, namespace and name or key
-	mu      sync.RWMutex
-	byName  map[string]cachedConfigs
-	byEvent map[string]cachedConfigs
-	// byID is what a DAG's orchestration reads on every step that ends
-	byID map[string]cachedConfigs
 }
 
 func newConfigRepository(shared *sharedRepository) ConfigRepository {
@@ -399,8 +148,6 @@ func (r *configRepository) invalidate() {
 	r.byID = make(map[string]cachedConfigs)
 	r.mu.Unlock()
 }
-
-const defaultVersion = "v0"
 
 // versionPattern is semver with MINOR and PATCH optional: numeric identifiers without leading zeros,
 // dot-separated prerelease identifiers that are such numbers or alphanumeric.
@@ -460,15 +207,6 @@ func fromInterval(i pgtype.Interval) time.Duration {
 	return time.Duration(i.Microseconds)*time.Microsecond + time.Duration(i.Days)*24*time.Hour
 }
 
-// batchColumns are the batch_* columns of a row as the queries take them.
-type batchColumns struct {
-	MaxSize         pgtype.Int4
-	MaxInterval     pgtype.Interval
-	GroupKey        pgtype.Text
-	GroupMaxRuns    pgtype.Int4
-	BroadcastOutput bool
-}
-
 func batchOf(b *BatchOpts) batchColumns {
 	if b == nil {
 		return batchColumns{}
@@ -483,13 +221,6 @@ func batchOf(b *BatchOpts) batchColumns {
 	}
 }
 
-// idempotencyColumns are the idempotency_* columns of a root row as the queries take them.
-type idempotencyColumns struct {
-	KeyExpression pgtype.Text
-	KeyTTL        pgtype.Interval
-	Method        sqlcv2.NullV2IdempotencyMethod
-}
-
 func idempotencyOf(i *IdempotencyOpts) idempotencyColumns {
 	if i == nil {
 		return idempotencyColumns{}
@@ -500,12 +231,6 @@ func idempotencyOf(i *IdempotencyOpts) idempotencyColumns {
 		KeyTTL:        nullInterval(i.KeyTTL),
 		Method:        sqlcv2.NullV2IdempotencyMethod{V2IdempotencyMethod: i.Method, Valid: true},
 	}
-}
-
-// batchResults is what every :batchexec query returns.
-type batchResults interface {
-	Exec(func(int, error))
-	Close() error
 }
 
 // execBatch runs a pipelined batch to the end and returns its first failure.
@@ -798,19 +523,6 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 	r.invalidate()
 
 	return r.load(ctx, r.pool, row)
-}
-
-// versionColumns are the columns of one v2_task_version row a registration writes: a single
-// task's, a DAG's, or a DAG step's (whose triggers, idempotency and schema are empty).
-type versionColumns struct {
-	Name            string
-	Checksum        string
-	DefaultPriority int32
-	Sticky          sqlcv2.V2StickyStrategy
-	EventTriggers   []string
-	InputSchema     []byte
-	Idempotency     *IdempotencyOpts
-	TaskConfigOpts
 }
 
 // writeVersion overwrites existing in place when there is one, else clears the name's latest flag

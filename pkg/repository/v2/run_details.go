@@ -16,42 +16,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// RunDetails is a run and its tasks as the API shows them.
-type RunDetails struct {
-	TenantID uuid.UUID
-	Run      *RunTask
-	// Tasks are a DAG run's steps in the order they were created, or the run itself
-	Tasks []*RunTask
-}
-
-// RunTask is one task of a run. Status is v1's task status: QUEUED, RUNNING, COMPLETED, FAILED or
-// CANCELLED.
-type RunTask struct {
-	ID       uuid.UUID
-	ParentID *uuid.UUID
-	// RootID is the run the task belongs to: a DAG step's DAG run, else the task itself
-	RootID        uuid.UUID
-	TaskVersionID uuid.UUID
-	// Name is the task's name as the SDKs know it; empty for a DAG run
-	Name string
-	// IsEvicted: a durable task its worker evicted while it waits
-	IsEvicted bool
-	// WorkflowName is the name of the task's version: the DAG's for a DAG run, the task's for a
-	// standalone task
-	WorkflowName       string
-	DisplayName        string
-	IsDAG              bool
-	Status             string
-	Input              []byte
-	Output             []byte
-	Error              *string
-	AdditionalMetadata []byte
-	CreatedAt          time.Time
-	StartedAt          *time.Time
-	FinishedAt         *time.Time
-	RetryCount         int32
-}
-
 func (r *viewController) GetRunDetails(ctx context.Context, runID uuid.UUID) (*RunDetails, error) {
 	tenantID, err := r.queries.GetRunTenant(ctx, r.pool, runID)
 

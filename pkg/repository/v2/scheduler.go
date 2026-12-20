@@ -25,52 +25,6 @@ import (
 // batched cursor read of its namespaces' logs and the per-namespace checkpoint (event-sourced
 // scheduler design 3.3, 4.4; from the prototype's LoadNamespace). Decisions are written by pass.go.
 
-// NamespaceWorker is an UP worker as the scheduler rebuilds it from the views: ID is its public
-// handle, TopicID its topic in the log (its events arrive under it).
-type NamespaceWorker struct {
-	ID               uuid.UUID
-	TopicID          uuid.UUID
-	ProcessID        uuid.UUID
-	DurableProcessID *uuid.UUID
-	Actions          []string
-	Slots            map[string]int32
-	Labels           []WorkerLabel
-	LastEventID      int64
-	// ProcessLive: the process holding the worker's action stream had a live lease at the snapshot.
-	// A worker whose process is gone is stranded UP (nothing wrote its WORKER_DOWN) and the
-	// scheduler downs it on its first pass.
-	ProcessLive bool
-}
-
-// NamespaceSnapshot is everything a namespace's scheduler holds in memory, read from the views.
-type NamespaceSnapshot struct {
-	Runs    []*sqlcv2.ListActiveRunsByNamespaceRow
-	Workers []*NamespaceWorker
-	Waits   []*sqlcv2.ListWaitConditionsByNamespaceRow
-	// WaitsUntil: every wait with a sleep due before it, or with an event condition, is in Waits
-	WaitsUntil time.Time
-	// Concurrency holds the runs' concurrency keys, by run then position
-	Concurrency []*sqlcv2.ListActiveRunConcurrencyRow
-	RateLimits  []*sqlcv2.ListRateLimitsByNamespaceRow
-	// PausedVersions are the namespace's paused definitions
-	PausedVersions []PausedTaskVersion
-}
-
-// PartitionSnapshot is one repeatable-read snapshot of a partition's namespaces, with the positions
-// their cursors start from: Horizon is the partition sequence's last_value inside the snapshot, so
-// every committed event with id <= Horizon is either in the views or in flight; Starts holds, by
-// namespace, the position a predecessor's OWNER row left for it (absent when none: the cursor then
-// starts a bounded distance below the horizon).
-type PartitionSnapshot struct {
-	Horizon int64
-	Starts  map[int64]int64
-	// Oldest is the position below which the partition's log is no longer in Postgres (the OLAP
-	// writer's start for a namespace with no checkpoint); not read by the scheduler
-	Oldest int64
-	// Namespaces by v2_tenant_namespace.id
-	Namespaces map[int64]*NamespaceSnapshot
-}
-
 // LoadSnapshot reads the horizon, each namespace's checkpoint and the views of the given namespaces
 // of the partition in one REPEATABLE READ transaction (design 4.4, steps 1 to 4).
 func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int16, namespaces []Namespace, waitsUntil time.Time) (*PartitionSnapshot, error) {
@@ -260,31 +214,6 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 	return state, nil
 }
 
-// NamespaceCursor is one namespace's positions going into a poll: Applied and ReadPos bound the
-// window (Applied, ReadPos] that is re-read when it is not empty; the new-row read starts at ReadPos.
-type NamespaceCursor struct {
-	TenantNamespaceID int64
-	Applied, ReadPos  int64
-}
-
-// NamespaceRows is what one poll returned for one namespace: Range is the re-read of its window,
-// New the rows above its read position, one page at most; each merged by id over the chunks read.
-type NamespaceRows struct {
-	Range, New []EventRow
-}
-
-// PollResult is what one poll returned, in the order the statements ran.
-type PollResult struct {
-	// Xmin of the clearing snapshot, taken before any read
-	Xmin uint64
-	// Rows by namespace; a namespace that returned nothing has no entry
-	Rows map[int64]*NamespaceRows
-	// Bound is the reader's own xid, taken after the reads
-	Bound uint64
-	// Chunks is the list for the next poll
-	Chunks []int64
-}
-
 // PollNamespaces runs one poll of a partition owner's reader as one batch (design 3.3, rev 6; the
 // tail POC's cmd/nskey, nsReader.Poll): the clearing snapshot, then per namespace the re-read of
 // its window and the read of its new rows on every tail chunk, then the xid bound, then the chunk
@@ -460,15 +389,6 @@ func eventRowOf(id int64, tenantNamespaceID int64, topicID uuid.UUID, kind int16
 	return EventRow{ID: id, TenantNamespaceID: tenantNamespaceID, TopicID: topicID, Kind: EventKind(kind), InsertedAt: insertedAt, Header: header, ChunkID: chunkID}
 }
 
-func (r *schedulerRepository) ListWaitsDue(ctx context.Context, ns Namespace, from, until time.Time) ([]*sqlcv2.ListWaitsDueRow, error) {
-	return r.queries.ListWaitsDue(ctx, r.pool, sqlcv2.ListWaitsDueParams{
-		TenantID:          ns.TenantID,
-		TenantNamespaceID: ns.ID,
-		DueFrom:           pgtype.Timestamptz{Time: from, Valid: true},
-		DueUntil:          pgtype.Timestamptz{Time: until, Valid: true},
-	})
-}
-
 func (r *schedulerRepository) RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID, role sqlcv2.V2ConsumerRole) error {
 	var err error
 
@@ -484,14 +404,6 @@ func (r *schedulerRepository) RegisterConsumer(ctx context.Context, ns Namespace
 	}
 
 	return err
-}
-
-// NamespacePosition is a namespace's applied position, what its consumer row is checkpointed to.
-// New: the process has no row for the namespace yet.
-type NamespacePosition struct {
-	Namespace Namespace
-	Applied   int64
-	New       bool
 }
 
 func (r *schedulerRepository) Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error {
@@ -707,7 +619,7 @@ func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubS
 		return
 	}
 
-	payloads, err := packDispatch(msgs)
+	payloads, err := packJSON(msgs)
 
 	if err != nil {
 		r.l.Error().Err(err).Msg("v2: could not encode dispatch message")

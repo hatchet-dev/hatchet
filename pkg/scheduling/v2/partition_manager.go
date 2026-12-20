@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,57 +15,9 @@ import (
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
-// catchUpWindow is how far below the horizon a namespace with no checkpoint starts its cursor: the
-// most a partition allocates inside the ingest statement timeout at the reference load, with
-// margin (design 4.4, step 5).
-const catchUpWindow = 1 << 17
-
-// partitionManager is the input side of one owned partition (design 4.4, 5.1, rev 6): the snapshot
-// its namespaces start from, the reader that polls every namespace's cursor in one batch, the
-// subscription to the partition's wake-ups, and the routing of every row to its namespace's loop by
-// tenant_namespace_id. It runs from the claim of the partition until its release.
-type partitionManager struct {
-	id int16
-	// grant is the claim this manager runs under; a partition that changed hands and came back
-	// gets a new manager under its new generation
-	grant     repov2.Grant
-	processID uuid.UUID
-	repo      repov2.Repository
-	pubsub    msgqueue.PubSub
-	l         *zerolog.Logger
-	opts      PoolOpts
-	// writer writes the passes of the partition's namespaces, under the partition write path
-	writer *passWriter
-	stats  *writeStats
-
-	// tendMu keeps an upkeep pass and stop apart: stop deletes the process's consumer rows, which a
-	// checkpoint finishing after it would write back
-	tendMu  sync.Mutex
-	stopped bool
-
-	mu    sync.Mutex
-	loops map[int64]*namespaceManager // by v2_tenant_namespace.id
-	// reader is the partition's reader once its snapshot is taken (ready)
-	reader *reader
-
-	// ready is set once the partition's own snapshot is taken: only then can a namespace placed
-	// later get a snapshot of its own and a cursor in the reader
-	ready atomic.Bool
-
-	wake *wakeups
-	kick chan struct{}
-
-	// nextSweepAt is when the partition's worker rows are next swept (tend)
-	nextSweepAt time.Time
-
-	cancel context.CancelFunc
-	done   chan struct{}
-}
-
-func newPartitionManager(grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts, stats *writeStats, slots chan struct{}) *partitionManager {
+func newPartitionManager(grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts) *partitionManager {
 	return &partitionManager{
-		writer:    newPassWriterFor(opts.WritePath, repo, stats, slots),
-		stats:     stats,
+		writer:    newPassWriter(repo),
 		id:        grant.PartitionID,
 		grant:     grant,
 		processID: processID,
@@ -85,9 +35,7 @@ func newPartitionManager(grant repov2.Grant, processID uuid.UUID, repo repov2.Re
 func (p *partitionManager) start(ctx context.Context) {
 	ctx, p.cancel = context.WithCancel(ctx)
 
-	if p.writer != nil {
-		go p.writer.run(ctx)
-	}
+	go p.writer.run(ctx)
 
 	go func() {
 		defer close(p.done)
@@ -169,7 +117,7 @@ func (p *partitionManager) tail(ctx context.Context) error {
 	loops := p.register(namespaces)
 	snapshotStart := time.Now()
 
-	snap, err := p.repo.Scheduler().LoadSnapshot(ctx, p.id, namespaces, p.waitsUntil())
+	snap, err := p.repo.Scheduler().LoadSnapshot(ctx, p.id, namespaces, waitsLoadUntil(time.Now(), p.opts.WaitHorizon))
 
 	if err != nil {
 		p.unregister(loops)
@@ -413,7 +361,6 @@ func (p *partitionManager) register(namespaces []repov2.Namespace) []*namespaceM
 		}
 
 		m := newNamespaceManager(ns, p.grant, p.processID, p.repo, p.l, p.opts, p.writer, p.wake.signal)
-		m.stats = p.stats
 		p.loops[ns.ID] = m
 		created = append(created, m)
 	}
@@ -564,7 +511,7 @@ func (p *partitionManager) addNamespaces(ctx context.Context, namespaces []repov
 		added[i] = m.ns
 	}
 
-	snap, err := p.repo.Scheduler().LoadSnapshot(ctx, p.id, added, p.waitsUntil())
+	snap, err := p.repo.Scheduler().LoadSnapshot(ctx, p.id, added, waitsLoadUntil(time.Now(), p.opts.WaitHorizon))
 
 	if err != nil {
 		p.l.Error().Err(err).Int16("partition_id", p.id).Msg("v2 scheduler: could not load new namespaces")
@@ -623,13 +570,4 @@ func (p *partitionManager) checkpoint(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// waitsUntil is the horizon of the waits a snapshot loads.
-func (p *partitionManager) waitsUntil() time.Time {
-	if p.opts.WaitHorizon <= 0 {
-		return time.Unix(1<<62, 0)
-	}
-
-	return time.Now().Add(p.opts.WaitHorizon)
 }

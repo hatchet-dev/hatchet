@@ -22,23 +22,6 @@ import (
 // So only events that took effect are in the log, the views are written in the same transaction,
 // and a topic's ids are handed out in commit order (its row is locked before any of them is taken).
 
-// waitNode is a durable task's wait, by the node of its log entry.
-type waitNode struct {
-	taskID uuid.UUID
-	nodeID int64
-}
-
-// locks is the rows an op needs locked, and read, before its guard runs.
-type locks struct {
-	workers []uuid.UUID
-	tasks   []uuid.UUID
-	// dagSteps are DAG steps whose start may write their run's row
-	dagSteps []uuid.UUID
-	finals   []uuid.UUID
-	durables []uuid.UUID
-	waits    []waitNode
-}
-
 func (l *locks) add(o locks) {
 	l.workers = append(l.workers, o.workers...)
 	l.tasks = append(l.tasks, o.tasks...)
@@ -48,45 +31,11 @@ func (l *locks) add(o locks) {
 	l.waits = append(l.waits, o.waits...)
 }
 
-// lockedRows is what the first round trip read, as the ops accepted so far left it.
-type lockedRows struct {
-	workers  map[uuid.UUID]*sqlcv2.LockWorkersForWriteRow
-	tasks    map[uuid.UUID]*lockedTask
-	finals   map[uuid.UUID]bool
-	durables map[uuid.UUID]*lockedDurable
-	waits    map[waitNode]bool
-}
-
 // hasDurable reports whether the task's durable log row exists: whether the task is durable and
 // not final.
 func (s *lockedRows) hasDurable(id uuid.UUID) bool {
 	_, ok := s.durables[id]
 	return ok
-}
-
-// writeOp is one write of a batch.
-type writeOp struct {
-	locks locks
-	// prepare runs after the locks and before any guard, inside the transaction, for an op that has
-	// to read or claim more before it can decide (a round trip of its own). An error fails the write.
-	// What it writes commits with the batch even if the op's guard then refuses it, so an op that
-	// claims here is written on its own.
-	prepare func(ctx context.Context, db sqlcv2.DBTX, s *lockedRows) error
-	// guard checks the op against the locked rows and moves them on (transitions.go); an error
-	// refuses the op, which then queues nothing. nil always holds.
-	guard func(s *lockedRows) error
-	// queue queues the op's statements and events; it may read the locked rows
-	queue func(s *lockedRows, p *Pipeline, w *wakeup) error
-	// read reads the op's own results once the batch has run. Its statements must come after the
-	// op's last event: the events are read first.
-	read func() error
-	// quiet leaves the op's events out of the wake-up: the scheduler's own decisions, which it
-	// applies from the write's result, and which no run subscription waits on
-	quiet bool
-
-	// err is the guard's verdict, once write has run
-	err    error
-	events []*AppendedEvent
 }
 
 // applied reports whether the op's guard held and its statements committed.
@@ -103,26 +52,6 @@ func (op *writeOp) rows() []EventRow {
 	}
 
 	return rows
-}
-
-// writeFence is the partition claim a scheduler's write is fenced on.
-type writeFence struct {
-	grant     Grant
-	processID uuid.UUID
-
-	// oneTrip sends the write in one round trip, locks and statements together, when none of its
-	// ops guards in Go: their statements guard themselves (assignAllGuarded)
-	oneTrip bool
-}
-
-// writeGroup is the ops of one namespace in a write: they share its tenant, its placement and the
-// wake-up it publishes.
-type writeGroup struct {
-	tenantID uuid.UUID
-	place    Placement
-	ops      []*writeOp
-
-	locked *lockedRows
 }
 
 // write runs the ops as one transaction (see above). Its error is the batch's own (the fence, the
@@ -154,10 +83,11 @@ func (r *viewController) writeGroups(ctx context.Context, fence *writeFence, gro
 
 	p := NewPipeline()
 
-	// finishLocks reads the locks' results of a write sent in one round trip
+	// a scheduler's write whose ops all guard themselves in SQL goes in one round trip, locks and
+	// statements together; finishLocks reads the locks' results then
 	var finishLocks func() error
 
-	if fence != nil && fence.oneTrip && guardsInSQL(groups) {
+	if fence != nil && guardsInSQL(groups) {
 		if finishLocks, err = r.queueLocks(ctx, p, fence, groups); err != nil {
 			return err
 		}
@@ -280,7 +210,7 @@ func (r *viewController) writeGroups(ctx context.Context, fence *writeFence, gro
 		}
 
 		wakeups[i].events = published
-		wakeups[i].publish(ctx)
+		wakeups[i].publish()
 	}
 
 	return nil
