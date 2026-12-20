@@ -653,8 +653,7 @@ type entryOf struct {
 // Event kinds.
 
 // EventKind is the kind column of a log event. The canonical list lives here (event-sourced
-// scheduler design, 7.9); the comment on v2_stream_event in sql/schema/v2.sql is the reference
-// copy. Unused numbers: 2 (QUEUED is a row status), 9 (retry scheduled), 11 to 17 (timeouts, rate
+// scheduler design, 7.9); the schema leaves the kind to the application. Unused numbers: 2 (QUEUED is a row status), 9 (retry scheduled), 11 to 17 (timeouts, rate
 // limited, concurrency held and released, paused and resumed: row projections or final-event
 // reasons), 23 and 24 (sleeps: WAIT_* entries), 33 and 34 (durable kinds the prototype reserved;
 // an invocation starts with TASK_ASSIGNED, which carries the invocation count).
@@ -1545,8 +1544,6 @@ type streamTarget struct {
 	runID       uuid.UUID
 	partitionID int16
 }
-
-// Task events (task_events.go).
 
 // Tenants (tenants.go).
 
