@@ -127,6 +127,14 @@ from examples.conditions.worker import (
 )
 from examples.cron.cron_input import cron_input_example_send_greeting
 from examples.dag.worker import dag_workflow
+from examples.dag_builder.worker import (
+    check_crm,
+    look_up_company,
+    notify_sales,
+    send_follow_up_email,
+    send_welcome_email,
+    update_crm,
+)
 from examples.dataclasses.worker import say_hello
 from examples.dedupe.worker import dedupe_child_wf, dedupe_parent_wf
 from examples.dependency_injection.worker import (
@@ -189,6 +197,11 @@ from examples.durable_eviction.worker import (
 from examples.durable_streams.worker import (
     durable_streams_progress,
     durable_streams_retrying_progress,
+)
+from examples.dynamic_dag.worker import (
+    dynamic_dag_greet,
+    dynamic_dag_shout,
+    dynamic_dag_skipped,
 )
 from examples.events.worker import event_workflow
 from examples.fanout.worker import child_wf, parent_wf
@@ -343,6 +356,15 @@ def main() -> None:
             failing_task_with_transaction_entered_before_exception_swallowing_dependency,
             say_hello,
             say_hello_unsafely,
+            dynamic_dag_greet,
+            dynamic_dag_shout,
+            dynamic_dag_skipped,
+            look_up_company,
+            check_crm,
+            notify_sales,
+            send_welcome_email,
+            send_follow_up_email,
+            update_crm,
             serde_workflow,
             durable_spawn_dag,
             dag_child_workflow,

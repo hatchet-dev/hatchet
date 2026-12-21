@@ -109,7 +109,35 @@ class DispatcherClient:
         before_sleep=tenacity_before_sleep,
         retry=tenacity.retry_if_exception(tenacity_should_retry),
     )
-    async def get_version(self) -> str | None:
+    def get_version(self) -> str | None:
+        """Call GetVersion RPC. Returns the engine semantic version string,
+        or ``None`` if the engine is too old to support GetVersion.
+
+        Retries transient gRPC errors up to 3 times with exponential backoff.
+        """
+        client = self._get_or_create_client()
+
+        try:
+            response = client.GetVersion(
+                GetVersionRequest(),
+                timeout=DEFAULT_REGISTER_TIMEOUT,
+                metadata=create_authorization_header(self.token),
+            )
+        except grpc.RpcError as e:
+            if e.code() == grpc.StatusCode.UNIMPLEMENTED:
+                return None
+            raise
+
+        return response.version
+
+    @tenacity.retry(
+        reraise=True,
+        wait=tenacity.wait_exponential_jitter(initial=0.5, max=5),
+        stop=tenacity.stop_after_attempt(3),
+        before_sleep=tenacity_before_sleep,
+        retry=tenacity.retry_if_exception(tenacity_should_retry),
+    )
+    async def aio_get_version(self) -> str | None:
         """Call GetVersion RPC. Returns the engine semantic version string,
         or ``None`` if the engine is too old to support GetVersion.
 

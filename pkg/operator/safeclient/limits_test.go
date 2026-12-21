@@ -16,27 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/doyensec/safeurl"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// effectiveTransport is the transport the Sender actually sends through: safeurl clones
-// the one it is given.
-func effectiveTransport(t *testing.T, s *Sender) *http.Transport {
-	t.Helper()
-
-	switch c := s.client.(type) {
-	case *safeurl.WrappedClient:
-		return c.Client.Transport.(*http.Transport)
-	case *http.Client:
-		return c.Transport.(*http.Transport)
-	default:
-		t.Fatalf("unexpected client %T", s.client)
-		return nil
-	}
-}
 
 // TestIdleConnectionsAreBounded is the correctness F19 / performance F7 regression: the
 // transport must have a global idle connection limit and an idle timeout, in both policy
@@ -76,8 +59,7 @@ func TestIdleConnectionsAreBounded(t *testing.T) {
 	s, err := New(Config{
 		AllowEmptyInfraCIDRs: true,
 		allowedPortsOverride: ports,
-		testDisableBlocklist: true,
-		testAllowedIPs:       []string{"127.0.0.1", "::1"},
+		BlocklistExceptions:  loopbackCIDRs,
 		testInsecureTLS:      true,
 	}, &l)
 	require.NoError(t, err)
@@ -91,7 +73,7 @@ func TestIdleConnectionsAreBounded(t *testing.T) {
 
 	require.Eventually(t, func() bool { return idle.Load() == 10 }, 5*time.Second, time.Millisecond)
 
-	transport := effectiveTransport(t, s)
+	transport := s.transport
 	assert.Positive(t, transport.MaxIdleConns, "no global idle connection limit")
 	assert.Positive(t, transport.MaxIdleConnsPerHost, "no per-host idle connection limit")
 	assert.Positive(t, transport.IdleConnTimeout, "no idle connection timeout")
@@ -102,7 +84,7 @@ func TestIdleConnectionsAreBounded(t *testing.T) {
 	insecure, err := New(Config{InsecureDestinations: true}, &l)
 	require.NoError(t, err)
 
-	transport = effectiveTransport(t, insecure)
+	transport = insecure.transport
 	assert.Positive(t, transport.MaxIdleConns)
 	assert.Positive(t, transport.MaxIdleConnsPerHost)
 	assert.Positive(t, transport.IdleConnTimeout)
@@ -120,7 +102,7 @@ func TestIdleConnectionLimitsAreConfigurable(t *testing.T) {
 	}, &l)
 	require.NoError(t, err)
 
-	transport := effectiveTransport(t, s)
+	transport := s.transport
 	assert.Equal(t, 7, transport.MaxIdleConns)
 	assert.Equal(t, 3, transport.MaxIdleConnsPerHost)
 	assert.Equal(t, 11*time.Second, transport.IdleConnTimeout)
@@ -138,11 +120,11 @@ func (r *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-type stubDoer struct {
+type stubTransport struct {
 	body io.ReadCloser
 }
 
-func (d stubDoer) Do(*http.Request) (*http.Response, error) {
+func (d stubTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Body: d.body}, nil
 }
 
@@ -154,7 +136,7 @@ func TestDeliver_StopsReadingAtTheResponseCap(t *testing.T) {
 	s, err := New(Config{InsecureDestinations: true, MaxResponseBytes: 8}, nil)
 	require.NoError(t, err)
 
-	s.client = stubDoer{body: io.NopCloser(body)}
+	s.client.Transport = stubTransport{body: io.NopCloser(body)}
 
 	_, err = s.Deliver(context.Background(), http.MethodGet, "http://endpoint.test", nil, nil)
 	require.ErrorIs(t, err, ErrResponseTooLarge)
@@ -257,7 +239,7 @@ func TestTransportErrorsAreRedacted(t *testing.T) {
 		s, err := New(Config{
 			AllowEmptyInfraCIDRs: true,
 			allowedPortsOverride: []int{p},
-			testDisableBlocklist: true,
+			BlocklistExceptions:  loopbackCIDRs,
 		}, &l)
 		require.NoError(t, err)
 

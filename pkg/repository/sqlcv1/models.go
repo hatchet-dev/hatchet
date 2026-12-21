@@ -1306,73 +1306,6 @@ func AllV1EventTypeValues() []V1EventType {
 	}
 }
 
-type V1MatchConditionAction string
-
-const (
-	V1MatchConditionActionCREATE      V1MatchConditionAction = "CREATE"
-	V1MatchConditionActionQUEUE       V1MatchConditionAction = "QUEUE"
-	V1MatchConditionActionCANCEL      V1MatchConditionAction = "CANCEL"
-	V1MatchConditionActionSKIP        V1MatchConditionAction = "SKIP"
-	V1MatchConditionActionCREATEMATCH V1MatchConditionAction = "CREATE_MATCH"
-)
-
-func (e *V1MatchConditionAction) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V1MatchConditionAction(s)
-	case string:
-		*e = V1MatchConditionAction(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V1MatchConditionAction: %T", src)
-	}
-	return nil
-}
-
-type NullV1MatchConditionAction struct {
-	V1MatchConditionAction V1MatchConditionAction `json:"v1_match_condition_action"`
-	Valid                  bool                   `json:"valid"` // Valid is true if V1MatchConditionAction is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV1MatchConditionAction) Scan(value interface{}) error {
-	if value == nil {
-		ns.V1MatchConditionAction, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V1MatchConditionAction.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV1MatchConditionAction) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V1MatchConditionAction), nil
-}
-
-func (e V1MatchConditionAction) Valid() bool {
-	switch e {
-	case V1MatchConditionActionCREATE,
-		V1MatchConditionActionQUEUE,
-		V1MatchConditionActionCANCEL,
-		V1MatchConditionActionSKIP,
-		V1MatchConditionActionCREATEMATCH:
-		return true
-	}
-	return false
-}
-
-func AllV1MatchConditionActionValues() []V1MatchConditionAction {
-	return []V1MatchConditionAction{
-		V1MatchConditionActionCREATE,
-		V1MatchConditionActionQUEUE,
-		V1MatchConditionActionCANCEL,
-		V1MatchConditionActionSKIP,
-		V1MatchConditionActionCREATEMATCH,
-	}
-}
-
 type V1MatchKind string
 
 const (
@@ -1797,67 +1730,6 @@ func AllV1StatusKindValues() []V1StatusKind {
 	}
 }
 
-type V1StepMatchConditionKind string
-
-const (
-	V1StepMatchConditionKindPARENTOVERRIDE V1StepMatchConditionKind = "PARENT_OVERRIDE"
-	V1StepMatchConditionKindUSEREVENT      V1StepMatchConditionKind = "USER_EVENT"
-	V1StepMatchConditionKindSLEEP          V1StepMatchConditionKind = "SLEEP"
-)
-
-func (e *V1StepMatchConditionKind) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V1StepMatchConditionKind(s)
-	case string:
-		*e = V1StepMatchConditionKind(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V1StepMatchConditionKind: %T", src)
-	}
-	return nil
-}
-
-type NullV1StepMatchConditionKind struct {
-	V1StepMatchConditionKind V1StepMatchConditionKind `json:"v1_step_match_condition_kind"`
-	Valid                    bool                     `json:"valid"` // Valid is true if V1StepMatchConditionKind is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV1StepMatchConditionKind) Scan(value interface{}) error {
-	if value == nil {
-		ns.V1StepMatchConditionKind, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V1StepMatchConditionKind.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV1StepMatchConditionKind) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V1StepMatchConditionKind), nil
-}
-
-func (e V1StepMatchConditionKind) Valid() bool {
-	switch e {
-	case V1StepMatchConditionKindPARENTOVERRIDE,
-		V1StepMatchConditionKindUSEREVENT,
-		V1StepMatchConditionKindSLEEP:
-		return true
-	}
-	return false
-}
-
-func AllV1StepMatchConditionKindValues() []V1StepMatchConditionKind {
-	return []V1StepMatchConditionKind{
-		V1StepMatchConditionKindPARENTOVERRIDE,
-		V1StepMatchConditionKindUSEREVENT,
-		V1StepMatchConditionKindSLEEP,
-	}
-}
-
 type V1StickyStrategy string
 
 const (
@@ -2108,6 +1980,67 @@ func AllV1TaskInitialStateValues() []V1TaskInitialState {
 		V1TaskInitialStateCANCELLED,
 		V1TaskInitialStateSKIPPED,
 		V1TaskInitialStateFAILED,
+	}
+}
+
+type V1UserTheme string
+
+const (
+	V1UserThemeLight  V1UserTheme = "light"
+	V1UserThemeDark   V1UserTheme = "dark"
+	V1UserThemeSystem V1UserTheme = "system"
+)
+
+func (e *V1UserTheme) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V1UserTheme(s)
+	case string:
+		*e = V1UserTheme(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V1UserTheme: %T", src)
+	}
+	return nil
+}
+
+type NullV1UserTheme struct {
+	V1UserTheme V1UserTheme `json:"v1_user_theme"`
+	Valid       bool        `json:"valid"` // Valid is true if V1UserTheme is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV1UserTheme) Scan(value interface{}) error {
+	if value == nil {
+		ns.V1UserTheme, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V1UserTheme.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV1UserTheme) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V1UserTheme), nil
+}
+
+func (e V1UserTheme) Valid() bool {
+	switch e {
+	case V1UserThemeLight,
+		V1UserThemeDark,
+		V1UserThemeSystem:
+		return true
+	}
+	return false
+}
+
+func AllV1UserThemeValues() []V1UserTheme {
+	return []V1UserTheme{
+		V1UserThemeLight,
+		V1UserThemeDark,
+		V1UserThemeSystem,
 	}
 }
 
@@ -2516,6 +2449,7 @@ type APIToken struct {
 	RevokedAt    pgtype.Timestamptz `json:"revokedAt"`
 	RunContext   []byte             `json:"runContext"`
 	SpawnCount   int32              `json:"spawnCount"`
+	Ephemeral    bool               `json:"ephemeral"`
 }
 
 type Action struct {
@@ -2859,6 +2793,12 @@ type Service struct {
 type ServiceToWorker struct {
 	A uuid.UUID `json:"A"`
 	B uuid.UUID `json:"B"`
+}
+
+type ShardStreamCredential struct {
+	ID        bool   `json:"id"`
+	TokenEnc  string `json:"token_enc"`
+	StreamUrl string `json:"stream_url"`
 }
 
 type SlackAppWebhook struct {
@@ -3463,6 +3403,7 @@ type V1DurableEventLogEntry struct {
 	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
 	UserMessage                         pgtype.Text                 `json:"user_message"`
 	WaitData                            []byte                      `json:"wait_data"`
+	SatisfiedKeys                       []string                    `json:"satisfied_keys"`
 	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
 	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
 }
@@ -3640,19 +3581,19 @@ type V1Match struct {
 }
 
 type V1MatchCondition struct {
-	V1MatchID         int64                  `json:"v1_match_id"`
-	ID                int64                  `json:"id"`
-	TenantID          uuid.UUID              `json:"tenant_id"`
-	RegisteredAt      pgtype.Timestamptz     `json:"registered_at"`
-	EventType         V1EventType            `json:"event_type"`
-	EventKey          string                 `json:"event_key"`
-	EventResourceHint pgtype.Text            `json:"event_resource_hint"`
-	ReadableDataKey   string                 `json:"readable_data_key"`
-	IsSatisfied       bool                   `json:"is_satisfied"`
-	Action            V1MatchConditionAction `json:"action"`
-	OrGroupID         uuid.UUID              `json:"or_group_id"`
-	Expression        pgtype.Text            `json:"expression"`
-	Data              []byte                 `json:"data"`
+	V1MatchID         int64                        `json:"v1_match_id"`
+	ID                int64                        `json:"id"`
+	TenantID          uuid.UUID                    `json:"tenant_id"`
+	RegisteredAt      pgtype.Timestamptz           `json:"registered_at"`
+	EventType         V1EventType                  `json:"event_type"`
+	EventKey          string                       `json:"event_key"`
+	EventResourceHint pgtype.Text                  `json:"event_resource_hint"`
+	ReadableDataKey   string                       `json:"readable_data_key"`
+	IsSatisfied       bool                         `json:"is_satisfied"`
+	Action            enums.V1MatchConditionAction `json:"action"`
+	OrGroupID         uuid.UUID                    `json:"or_group_id"`
+	Expression        pgtype.Text                  `json:"expression"`
+	Data              []byte                       `json:"data"`
 }
 
 type V1OperationIntervalSettings struct {
@@ -4026,17 +3967,17 @@ type V1StepConcurrency struct {
 }
 
 type V1StepMatchCondition struct {
-	ID               int64                    `json:"id"`
-	TenantID         uuid.UUID                `json:"tenant_id"`
-	StepID           uuid.UUID                `json:"step_id"`
-	ReadableDataKey  string                   `json:"readable_data_key"`
-	Action           V1MatchConditionAction   `json:"action"`
-	OrGroupID        uuid.UUID                `json:"or_group_id"`
-	Expression       pgtype.Text              `json:"expression"`
-	Kind             V1StepMatchConditionKind `json:"kind"`
-	SleepDuration    pgtype.Text              `json:"sleep_duration"`
-	EventKey         pgtype.Text              `json:"event_key"`
-	ParentReadableID pgtype.Text              `json:"parent_readable_id"`
+	ID               int64                          `json:"id"`
+	TenantID         uuid.UUID                      `json:"tenant_id"`
+	StepID           uuid.UUID                      `json:"step_id"`
+	ReadableDataKey  string                         `json:"readable_data_key"`
+	Action           enums.V1MatchConditionAction   `json:"action"`
+	OrGroupID        uuid.UUID                      `json:"or_group_id"`
+	Expression       pgtype.Text                    `json:"expression"`
+	Kind             enums.V1StepMatchConditionKind `json:"kind"`
+	SleepDuration    pgtype.Text                    `json:"sleep_duration"`
+	EventKey         pgtype.Text                    `json:"event_key"`
+	ParentReadableID pgtype.Text                    `json:"parent_readable_id"`
 }
 
 type V1StepSlotRequest struct {
@@ -4279,6 +4220,14 @@ type V1TenantConcurrency struct {
 	Expression        string                      `json:"expression"`
 	MaxConcurrency    int32                       `json:"max_concurrency"`
 	MaxRunsExpression pgtype.Text                 `json:"max_runs_expression"`
+}
+
+type V1UserPreference struct {
+	UserID    uuid.UUID          `json:"user_id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	Theme     V1UserTheme        `json:"theme"`
+	Timezone  string             `json:"timezone"`
 }
 
 type V1WorkerSlotConfig struct {
@@ -4554,4 +4503,5 @@ type WorkflowVersion struct {
 	IsUsingDagOperator        bool                  `json:"isUsingDagOperator"`
 	DagShape                  []byte                `json:"dagShape"`
 	RequiresAuth              bool                  `json:"requiresAuth"`
+	IsDynamicDag              bool                  `json:"isDynamicDag"`
 }

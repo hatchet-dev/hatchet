@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
-	"strings"
 	"sync"
 	"time"
 
@@ -1169,8 +1168,7 @@ func (tc *OLAPControllerImpl) handleCreateMonitoringEvent(ctx context.Context, t
 				event.Output = []byte(eventPayloads[i])
 			}
 		case enums.V1EventTypeOlapFAILED:
-			errorMsg := strings.ReplaceAll(eventPayloads[i], "\x00", "")
-			event.ErrorMessage = sqlchelpers.TextFromStr(errorMsg)
+			event.ErrorMessage = sqlchelpers.TextFromStr(v1.StripNullCharacters(eventPayloads[i]))
 		case enums.V1EventTypeOlapCANCELLED:
 			event.AdditionalEventMessage = sqlchelpers.TextFromStr(eventMessages[i])
 		case enums.V1EventTypeOlapRETRYING,

@@ -1,5 +1,4 @@
 import type {
-  FeatureFlagEvaluationResult,
   Tenant,
   TenantMember,
   TenantResourcePolicy,
@@ -59,11 +58,25 @@ const WORKFLOW_NAMES = [
   'resize-image',
 ];
 
-const workflows: Workflow[] = WORKFLOW_NAMES.map((name, i) => ({
-  metadata: meta(`00000000-0000-4000-8000-0000000001${i}0`, epoch),
-  name,
-  tenantId: STORY_TENANT_ID,
-}));
+export const LONG_WORKFLOW_NAMES = [
+  'billing-reconcile-stripe-invoices-with-ledger-entries',
+  'ingest-customer-support-tickets-from-zendesk-and-classify',
+  'ml-pipeline-generate-embeddings-for-knowledge-base-documents',
+  'nightly-report',
+  'onboarding-provision-tenant-resources-and-send-welcome-email',
+  'sync-inventory',
+  'video-transcode-upload-to-cdn-and-invalidate-cache',
+];
+
+const makeWorkflows = (names: string[]): Workflow[] =>
+  names.map((name, i) => ({
+    metadata: meta(
+      `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      epoch,
+    ),
+    name,
+    tenantId: STORY_TENANT_ID,
+  }));
 
 // Weighted so the table and counts look like a real tenant: mostly
 // successes, a few failures, a handful in flight.
@@ -86,7 +99,7 @@ const iso = (t: number) => new Date(t).toISOString();
 
 // Dates are relative to load time so runs always fall inside the default
 // 1-day window and the relative times stay readable.
-function buildRuns(count: number): V1TaskSummary[] {
+function buildRuns(count: number, workflows: Workflow[]): V1TaskSummary[] {
   const now = Date.now();
 
   return Array.from({ length: count }, (_, i) => {
@@ -191,7 +204,7 @@ function filterRuns(runs: V1TaskSummary[], url: URL) {
 const base = '*/api/v1';
 const tenantPath = `${base}/stable/tenants/:tenant`;
 
-function sessionHandlers() {
+function sessionHandlers(workflows: Workflow[]) {
   return [
     // A 404 is how the app detects a self-hosted install, which keeps
     // requests on the same origin instead of exchanging tokens for a shard.
@@ -202,12 +215,6 @@ function sessionHandlers() {
     http.get(`${base}/users/memberships`, () =>
       HttpResponse.json({ rows: [membership] }),
     ),
-    // The stories show the table as it looks with the filter sidebar flag on.
-    http.get(`${base}/tenants/:tenant/feature-flags`, () =>
-      HttpResponse.json({
-        isEnabled: true,
-      } satisfies FeatureFlagEvaluationResult),
-    ),
     http.get(`${base}/tenants/:tenant/resource-policy`, () =>
       HttpResponse.json({ limits: [] } satisfies TenantResourcePolicy),
     ),
@@ -217,11 +224,15 @@ function sessionHandlers() {
   ];
 }
 
-export function runsHandlers(runCount: number) {
-  const runs = buildRuns(runCount);
+export function runsHandlers(
+  runCount: number,
+  workflowNames: string[] = WORKFLOW_NAMES,
+) {
+  const workflows = makeWorkflows(workflowNames);
+  const runs = buildRuns(runCount, workflows);
 
   return [
-    ...sessionHandlers(),
+    ...sessionHandlers(workflows),
     http.get(`${tenantPath}/workflow-runs`, ({ request }) => {
       const url = new URL(request.url);
       const filtered = filterRuns(runs, url);
@@ -252,7 +263,7 @@ export function runsHandlers(runCount: number) {
 
 export function loadingHandlers() {
   return [
-    ...sessionHandlers(),
+    ...sessionHandlers(makeWorkflows(WORKFLOW_NAMES)),
     http.get(`${tenantPath}/*`, async () => {
       await delay('infinite');
       return HttpResponse.json({});

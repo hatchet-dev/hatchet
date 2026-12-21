@@ -202,11 +202,12 @@ export function TenantForbidden() {
       const tenantId = membership.tenant?.metadata.id || '';
       const org = getOrganizationForTenant(tenantId);
       if (org) {
-        const orgId = org.metadata.id;
-        if (!orgMap.has(orgId)) {
-          orgMap.set(orgId, []);
+        const memberships = orgMap.get(org.metadata.id);
+        if (memberships) {
+          memberships.push(membership);
+        } else {
+          orgMap.set(org.metadata.id, [membership]);
         }
-        orgMap.get(orgId)!.push(membership);
       } else {
         standalone.push(membership);
       }

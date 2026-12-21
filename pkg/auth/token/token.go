@@ -54,13 +54,22 @@ func NewJWTManager(encryptionSvc encryption.EncryptionService, tokenRepo v1.APIT
 }
 
 type generateOpts struct {
+	tokenID         *uuid.UUID
 	capabilities    []string
 	hasCapabilities bool
 	runContext      *authz.RunContext
+	ephemeral       bool
 }
 
 // GenerateOption is variadic so callers in other repos keep compiling when options are added.
 type GenerateOption func(*generateOpts)
+
+// WithTokenID reserves the identity for a create request so its caller can
+// revoke an undelivered token even when the create response is lost. The
+// insert must still succeed; this never reissues an existing token.
+func WithTokenID(id uuid.UUID) GenerateOption {
+	return func(o *generateOpts) { o.tokenID = &id }
+}
 
 func WithCapabilities(capabilities []string) GenerateOption {
 	return func(o *generateOpts) {
@@ -72,6 +81,12 @@ func WithCapabilities(capabilities []string) GenerateOption {
 func WithRunContext(rc authz.RunContext) GenerateOption {
 	return func(o *generateOpts) {
 		o.runContext = &rc
+	}
+}
+
+func WithEphemeral() GenerateOption {
+	return func(o *generateOpts) {
+		o.ephemeral = true
 	}
 }
 
@@ -163,6 +178,7 @@ func (j *jwtManagerImpl) GenerateTenantToken(ctx context.Context, tenantId uuid.
 
 		runContext = encoded
 		internal = true
+		o.ephemeral = true
 		o.capabilities = []string{authz.RunTokenCapability}
 	// An explicit empty list is a caller mistake, not a request for every capability.
 	case o.hasCapabilities:
@@ -176,7 +192,7 @@ func (j *jwtManagerImpl) GenerateTenantToken(ctx context.Context, tenantId uuid.
 		o.capabilities = []string{authz.AllCapabilities}
 	}
 
-	token, err := j.createToken(ctx, tenantId, name, nil, expires)
+	token, err := j.createToken(ctx, tenantId, name, o.tokenID, expires)
 	if err != nil {
 		return nil, err
 	}
@@ -191,6 +207,7 @@ func (j *jwtManagerImpl) GenerateTenantToken(ctx context.Context, tenantId uuid.
 		ReadOnly:     readOnly,
 		Capabilities: o.capabilities,
 		RunContext:   runContext,
+		Ephemeral:    o.ephemeral,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to write token to database: %v", err)

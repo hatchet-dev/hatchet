@@ -264,6 +264,11 @@ tasks:
   generate-proto:
     cmds:
       - bash ./hack/proto/proto.sh
+  generate-shardstream-proto:
+    desc: Regenerate the shard stream Go bindings
+    dir: pkg/shardstream
+    cmds:
+      - PATH="$PATH:$(go env GOPATH)/bin" protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. stream.proto
   generate-serverless-proto:
     desc: Regenerate the TypeScript bindings for the serverless wire contract
     dir: sdks/typescript-serverless
@@ -287,6 +292,25 @@ tasks:
     cmds:
       - go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.29.0 generate --file pkg/repository/sqlcv1/sqlc.yaml
       - go run ./hack/sqlc/extract-enums.go
+      - go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.29.0 generate --file pkg/repository/sqlcv2/sqlc.yaml
+  fmt-v2-schema:
+    desc: Align the column definitions and trailing comments of the v2 schema files (sql/schema/v2.sql and sql/migrations/v2/*.sql) in place.
+    cmds:
+      - python3 hack/v2-schema/format.py sql/schema/v2.sql
+      - sh -c 'ls sql/migrations/v2/*.sql >/dev/null 2>&1 && python3 hack/v2-schema/format.py sql/migrations/v2/*.sql || true'
+  lint-v2-schema:
+    desc: Fail if a v2 schema file is not formatted (what CI and the pre-commit hook run).
+    cmds:
+      - python3 hack/v2-schema/format.py --check sql/schema/v2.sql
+      - sh -c 'ls sql/migrations/v2/*.sql >/dev/null 2>&1 && python3 hack/v2-schema/format.py --check sql/migrations/v2/*.sql || true'
+  v2-schema-apply:
+    desc: Load the v2 schema (sql/schema/v2.sql) into a fresh database at DATABASE_URL and bootstrap its partitions. Not a migration; see the file's header.
+    cmds:
+      - go run ./hack/v2-schema
+  v2-schema-reset:
+    desc: Drop every v2_* object from the database at DATABASE_URL, then load the v2 schema again.
+    cmds:
+      - go run ./hack/v2-schema --reset
   generate-hatchet-oss-model:
     desc: Generate a standalone HTML view of the hatchet-oss database model
     cmd: python3 hack/db/generate-oss-db-model.py {{.CLI_ARGS}}

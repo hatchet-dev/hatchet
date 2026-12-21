@@ -1,4 +1,5 @@
 import { config } from './config';
+import { cliAuthorizeSearchSchema } from './pages/cli/authorize/search';
 import { NotFound } from './pages/error/components/not-found';
 import ErrorBoundary from './pages/error/index.tsx';
 import { concurrencySearchSchema } from './pages/main/v1/concurrency/search';
@@ -93,10 +94,7 @@ const onboardingVerifyRoute = createRoute({
   loader: async () => {
     const mod = await import('./pages/onboarding/verify-email');
     if (mod.loader) {
-      return mod.loader({
-        request: new Request(window.location.href),
-        params: {},
-      } as never);
+      return mod.loader({ request: new Request(window.location.href) });
     }
     return null;
   },
@@ -414,13 +412,23 @@ const onboardingNoTenantsRoute = createRoute({
   ),
 });
 
+export const cliAuthorizeRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: 'cli/authorize',
+  component: lazyRouteComponent(
+    () => import('./pages/cli/authorize'),
+    'default',
+  ),
+  validateSearch: cliAuthorizeSearchSchema,
+});
+
 const onboardingInvitesRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: 'onboarding/invites',
   loader: async () => {
     const mod = await import('./pages/onboarding/invites');
     if (mod.loader) {
-      return mod.loader({} as never);
+      return mod.loader({ request: new Request(window.location.href) });
     }
     return null;
   },
@@ -475,6 +483,7 @@ const tenantRoute = createRoute({
     );
 
     if (!hasAccess) {
+      // oxlint-disable-next-line typescript/only-throw-error -- the error page reads status and statusText from a thrown Response
       throw new Response('Forbidden', { status: 403, statusText: 'Forbidden' });
     }
 
@@ -1054,18 +1063,27 @@ const tenantTasksWorkflowRedirectRoute = createRoute({
 });
 
 // redirects for alerting - redirect old non-tenanted routes to tenanted routes
-// super janky using `any` since this breaks the types otherwise, since the routes
-// that might be landed on don't actually exist anymore in the route tree
+const legacyTenantSearchSchema = z
+  .object({
+    tenantId: z.string().optional().catch(undefined),
+    tenant: z.string().optional().catch(undefined),
+  })
+  .catch({});
+
+function tenantIdFromSearch(search: unknown): string | undefined {
+  const { tenantId, tenant } = legacyTenantSearchSchema.parse(search);
+  return tenantId || tenant || undefined;
+}
+
 const workflowRunRedirectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: 'workflow-runs/$run',
   loader: ({ location, params }) => {
-    const tenantId: string | null | undefined =
-      (location.search as any)?.tenantId || (location.search as any)?.tenant;
+    const tenantId = tenantIdFromSearch(location.search);
 
-    const run: string | null | undefined = (params as any)?.run;
+    const { run } = params;
 
-    if (!tenantId || !run || !validate(run)) {
+    if (!tenantId || !validate(run)) {
       throw redirect({ to: appRoutes.authenticatedRoute.to });
     }
 
@@ -1080,8 +1098,7 @@ const tenantSettingsRedirect = createRoute({
   getParentRoute: () => rootRoute,
   path: 'tenant-settings',
   loader: ({ location }) => {
-    const tenantId: string | null | undefined =
-      (location.search as any)?.tenantId || (location.search as any)?.tenant;
+    const tenantId = tenantIdFromSearch(location.search);
 
     if (!tenantId) {
       throw redirect({ to: appRoutes.authenticatedRoute.to });
@@ -1098,30 +1115,26 @@ const tenantSettingsSubpathRedirect = createRoute({
   getParentRoute: () => rootRoute,
   path: 'tenant-settings/$',
   loader: ({ params, location }) => {
-    const tenantId: string | null | undefined =
-      (location.search as any)?.tenantId || (location.search as any)?.tenant;
+    const tenantId = tenantIdFromSearch(location.search);
 
-    const subpath: string | null | undefined = (params as any)?._splat || '';
-    const allowedSubpaths = [
-      tenantSettingsAlertingRoute.path,
-      tenantSettingsApiTokensRoute.path,
-      tenantSettingsBillingRoute.path,
-      tenantSettingsGithubRoute.path,
-      tenantSettingsIngestorsRoute.path,
-      tenantSettingsIntegrationsRoute.path,
-      tenantSettingsMembersRoute.path,
-      tenantSettingsOrganizationRoute.path,
-      tenantSettingsOverviewRoute.path,
-      tenantSettingsLabsRoute.path,
-    ].map((p) => p.split('/').pop());
+    const target = [
+      tenantSettingsAlertingRoute,
+      tenantSettingsApiTokensRoute,
+      tenantSettingsBillingRoute,
+      tenantSettingsGithubRoute,
+      tenantSettingsIngestorsRoute,
+      tenantSettingsIntegrationsRoute,
+      tenantSettingsMembersRoute,
+      tenantSettingsOrganizationRoute,
+      tenantSettingsOverviewRoute,
+      tenantSettingsLabsRoute,
+    ].find((route) => route.path.split('/').pop() === params._splat);
 
-    if (!tenantId || !subpath || !allowedSubpaths.includes(subpath)) {
+    if (!tenantId || !target) {
       throw redirect({ to: appRoutes.authenticatedRoute.to });
     }
 
-    throw redirect({
-      to: `/tenants/${tenantId}/settings/${subpath}`,
-    } as any);
+    throw redirect({ to: target.to, params: { tenant: tenantId } });
   },
 });
 
@@ -1190,6 +1203,7 @@ const routeTree = rootRoute.addChildren([
     onboardingCreateOrganizationRoute,
     onboardingNoTenantsRoute,
     onboardingInvitesRoute,
+    cliAuthorizeRoute,
     organizationsRoute.addChildren([
       organizationSettingsLayoutRoute.addChildren([
         organizationsIndexRoute,
@@ -1282,6 +1296,7 @@ export const appRoutes = {
   onboardingCreateOrganizationRoute,
   onboardingNoTenantsRoute,
   onboardingInvitesRoute,
+  cliAuthorizeRoute,
   tenantRoute,
   tenantEventsRoute,
   tenantLogsRoute,

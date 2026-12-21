@@ -39,7 +39,12 @@ func (o *OLAPControllerImpl) processTenantAlerts(ctx context.Context, tenantId s
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
 
-	isActive, lastAlerted, err := o.repo.Ticker().IsTenantAlertActive(ctx, uuid.MustParse(tenantId))
+	tenantIdUUID, err := uuid.Parse(tenantId)
+	if err != nil {
+		return false, fmt.Errorf("invalid tenant id %s: %w", tenantId, err)
+	}
+
+	isActive, lastAlerted, err := o.repo.Ticker().IsTenantAlertActive(ctx, tenantIdUUID)
 
 	if err != nil {
 		return false, fmt.Errorf("could not check if tenant is active: %w", err)
@@ -59,13 +64,13 @@ func (o *OLAPControllerImpl) processTenantAlerts(ctx context.Context, tenantId s
 		lastAlerted = now.Add(-24 * time.Hour)
 	}
 
-	failedRuns, err := o.repo.OLAP().ListFailedWorkflowRunsByFinishedAt(ctx, uuid.MustParse(tenantId), lastAlerted.Add(-lag), now.Add(-lag), 1000)
+	failedRuns, err := o.repo.OLAP().ListFailedWorkflowRunsByFinishedAt(ctx, tenantIdUUID, lastAlerted.Add(-lag), now.Add(-lag), 1000)
 
 	if err != nil {
 		return false, fmt.Errorf("could not list workflow runs: %w", err)
 	}
 
-	err = o.ta.SendWorkflowRunAlertV1(uuid.MustParse(tenantId), failedRuns, now)
+	err = o.ta.SendWorkflowRunAlertV1(tenantIdUUID, failedRuns, now)
 
 	if err != nil {
 		return false, fmt.Errorf("could not send alert: %w", err)

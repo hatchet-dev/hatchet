@@ -1,12 +1,11 @@
 import { parseLogQuery } from './parser';
-import type { ParsedLogQuery } from './types';
-import type {
-  V1TaskSummary,
-  V1LogLineList,
-  V1LogLine,
+import type { LogLevel, ParsedLogQuery } from './types';
+import type { V1TaskSummary, V1LogLineList, V1LogLine } from '@/lib/api';
+import {
   V1LogLineLevel,
+  V1TaskStatus,
+  V1LogLineOrderByDirection,
 } from '@/lib/api';
-import { V1TaskStatus, V1LogLineOrderByDirection } from '@/lib/api';
 import api from '@/lib/api/api';
 import type { V1LogLineListQuery } from '@/lib/api/queries';
 import type { InfiniteData } from '@tanstack/react-query';
@@ -27,6 +26,13 @@ const LOGS_PER_PAGE = 100;
 
 const getLogLineKey = (log: V1LogLine): string => {
   return `${log.createdAt}-${log.message}`;
+};
+
+const LOG_LINE_LEVELS: Record<LogLevel, V1LogLineLevel> = {
+  error: V1LogLineLevel.ERROR,
+  warn: V1LogLineLevel.WARN,
+  info: V1LogLineLevel.INFO,
+  debug: V1LogLineLevel.DEBUG,
 };
 
 export type V1LogLineLevelIncludingEvictionNotice =
@@ -119,7 +125,7 @@ export function useLogs({
         limit: LOGS_PER_PAGE,
         ...(pageParam && { since: pageParam.since, until: pageParam.until }),
         ...(parsedQuery.level && {
-          levels: [parsedQuery.level.toUpperCase() as V1LogLineLevel],
+          levels: [LOG_LINE_LEVELS[parsedQuery.level]],
         }),
         ...(parsedQuery.search && { search: parsedQuery.search }),
         ...(parsedQuery.attempt && { attempt: parsedQuery.attempt }),
@@ -184,7 +190,7 @@ export function useLogs({
             since: lastPageTimestampRef.current,
           }),
           ...(parsedQuery.level && {
-            levels: [parsedQuery.level.toUpperCase() as V1LogLineLevel],
+            levels: [LOG_LINE_LEVELS[parsedQuery.level]],
           }),
           ...(parsedQuery.search && { search: parsedQuery.search }),
           ...(parsedQuery.attempt && { attempt: parsedQuery.attempt }),
@@ -236,11 +242,11 @@ export function useLogs({
       } finally {
         isPollingRef.current = false;
         // Schedule next poll using setTimeout chaining
-        timeoutIdRef.current = setTimeout(pollForNewLogs, 1000);
+        timeoutIdRef.current = setTimeout(() => void pollForNewLogs(), 1000);
       }
     };
 
-    pollForNewLogs();
+    void pollForNewLogs();
 
     return () => {
       if (timeoutIdRef.current) {
@@ -276,7 +282,7 @@ export function useLogs({
             line: row.message,
             instance: taskRun?.displayName,
             level: row.level,
-            metadata: row.metadata as Record<string, unknown> | undefined,
+            metadata: { ...row.metadata },
             attempt: row.attempt,
           });
         }
@@ -294,7 +300,7 @@ export function useLogs({
 
   const fetchOlderLogs = useCallback(() => {
     if (!getLogsQuery.isFetchingNextPage && getLogsQuery.hasNextPage) {
-      getLogsQuery.fetchNextPage();
+      void getLogsQuery.fetchNextPage();
     }
   }, [getLogsQuery]);
 

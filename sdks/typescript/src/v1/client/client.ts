@@ -44,13 +44,16 @@ import {
   CreateBatchTaskWorkflowOpts,
 } from '../declaration';
 import { BatchTaskFn } from '../task';
+import { DynamicDagDeclaration, DynamicDagTask, dynamicDagFromTasks } from '../dynamic-dag';
 import type { LegacyWorkflow } from '../../legacy/legacy-transformer';
 import { getWorkflowName } from '../../legacy/legacy-transformer';
 import { IHatchetClient } from './client.interface';
 import { CreateWorkerOpts, Worker } from './worker/worker';
+import { fetchEngineVersion } from './worker/deprecated/legacy-worker';
 import {
   CELClient,
   CronClient,
+  DynamicDagsClient,
   FiltersClient,
   LogsClient,
   MetricsClient,
@@ -454,6 +457,22 @@ export class HatchetClient<
   }
 
   /**
+   * Defines a DAG of standalone tasks that workers have already registered. Call `create` on the
+   * result to register it, then save the created DAG's `workflowId` to fetch it later with
+   * `hatchet.dynamicDags.get`, or its `toJson` to rebuild it later with `hatchet.dynamicDags.fromJson`.
+   * @template I The input type of the DAG. Every task must take this input, since each run's input is passed to every task.
+   * @param options.name The name of the DAG.
+   * @param options.tasks The standalone tasks in the DAG, each with its parents and conditions.
+   * @returns The DynamicDagDeclaration, which can be created, run, scheduled, and so on.
+   */
+  dynamicDag<I extends InputType>(options: {
+    name: string;
+    tasks: DynamicDagTask<I>[];
+  }): DynamicDagDeclaration<I> {
+    return dynamicDagFromTasks(options.name, options.tasks, this);
+  }
+
+  /**
    * Triggers a workflow run without waiting for completion.
    * @template I - The input type for the workflow
    * @template O - The return type of the workflow
@@ -538,6 +557,19 @@ export class HatchetClient<
     return this._crons;
   }
 
+  private _dynamicDags: DynamicDagsClient | undefined;
+
+  /**
+   * Get the dynamic DAGs client for fetching dynamic DAGs or rebuilding them from saved JSON
+   * @returns A dynamic DAGs client instance
+   */
+  get dynamicDags() {
+    if (!this._dynamicDags) {
+      this._dynamicDags = new DynamicDagsClient(this);
+    }
+    return this._dynamicDags;
+  }
+
   /**
    * Get the cron client for creating and managing cron workflow runs
    * @returns A cron client instance
@@ -594,6 +626,20 @@ export class HatchetClient<
       );
     }
     return this._dispatcher;
+  }
+
+  private _engineVersion: string | undefined;
+
+  /**
+   * Fetches the engine version the first time it is needed and reuses it afterwards.
+   * @returns The engine version, or undefined if the engine is too old to report it.
+   * @internal
+   */
+  async getEngineVersion(): Promise<string | undefined> {
+    if (!this._engineVersion) {
+      this._engineVersion = await fetchEngineVersion(this);
+    }
+    return this._engineVersion;
   }
 
   private _event: EventClient | undefined;

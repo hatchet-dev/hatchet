@@ -1,12 +1,14 @@
 import { Condition, Action } from './base';
 import { CreateWorkflowTaskOpts } from '../task';
+import type { TaskWorkflowDeclaration } from '../declaration';
 
 export interface Parent {
   /**
    * The parent workflow task this condition is associated with.
    * This establishes a relationship between this condition and a specific workflow task.
+   * A standalone task refers to that task in a dynamic DAG.
    */
-  parent: CreateWorkflowTaskOpts<any, any>;
+  parent: CreateWorkflowTaskOpts<any, any> | TaskWorkflowDeclaration<any, any, any, any, any, any>;
 
   /**
    * Optional CEL expression to evaluate against the parent task's data.
@@ -31,17 +33,18 @@ export interface Parent {
  */
 export class ParentCondition extends Condition {
   /** The parent workflow task this condition is associated with */
-  parent: CreateWorkflowTaskOpts<any, any>;
+  parent: CreateWorkflowTaskOpts<any, any> | TaskWorkflowDeclaration<any, any, any, any, any, any>;
 
   /**
    * Creates a new condition that is triggered based on a parent workflow task.
    *
-   * @param parent The parent workflow task this condition is associated with
+   * @param parent The parent workflow task this condition is associated with. A standalone task refers to that task in a dynamic DAG.
    * @param expression Optional CEL expression to evaluate against the parent task's data
    * @param action Optional action to execute when the condition is met
    */
   constructor(
-    parent: CreateWorkflowTaskOpts<any, any>,
+    parent:
+      CreateWorkflowTaskOpts<any, any> | TaskWorkflowDeclaration<any, any, any, any, any, any>,
     expression?: string,
     readableDataKey?: string,
     action?: Action

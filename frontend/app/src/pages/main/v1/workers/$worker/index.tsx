@@ -127,12 +127,12 @@ export default function WorkerDetail() {
   const healthy = isHealthy(worker);
 
   const updateWorker = useMutation({
-    mutationKey: ['worker:update', worker?.metadata.id],
+    mutationKey: ['worker:update', params.worker],
     mutationFn: async (data: UpdateWorkerRequest) =>
-      (await api.workerUpdate(worker!.metadata.id, data)).data,
+      (await api.workerUpdate(params.worker, data)).data,
     onSuccess: async () => {
       await queryClient.invalidateQueries({
-        queryKey: queries.workers.get(worker!.metadata.id).queryKey,
+        queryKey: queries.workers.get(params.worker).queryKey,
       });
     },
     onError: handleApiError,

@@ -1,6 +1,7 @@
 import { RunsProvider } from '../hooks/runs-provider';
 import { RunsTable } from './runs-table';
 import {
+  LONG_WORKFLOW_NAMES,
   loadingHandlers,
   runsHandlers,
   STORY_TENANT_ID,
@@ -46,11 +47,7 @@ function RunsPageHarness({
         <UserUniverseProvider>
           <AppContextProvider>
             <SidePanelProvider>
-              <RefetchIntervalProvider>
-                <div className="h-[860px]" style={{ width }}>
-                  {children}
-                </div>
-              </RefetchIntervalProvider>
+              <RefetchIntervalProvider>{children}</RefetchIntervalProvider>
             </SidePanelProvider>
           </AppContextProvider>
         </UserUniverseProvider>
@@ -67,16 +64,21 @@ function RunsPageHarness({
 
   return (
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <div className="h-[860px]" style={{ width }}>
+        <RouterProvider router={router} />
+      </div>
     </QueryClientProvider>
   );
 }
 
-const withRunsPage: Decorator = (Story, context) => (
-  <RunsPageHarness width={context.parameters.harnessWidth}>
-    <Story />
-  </RunsPageHarness>
-);
+const withRunsPage: Decorator = (Story, context) => {
+  const width: unknown = context.args.width;
+  return (
+    <RunsPageHarness width={typeof width === 'number' ? width : undefined}>
+      <Story />
+    </RunsPageHarness>
+  );
+};
 
 const meta = {
   title: 'Pages/Runs/RunsTable',
@@ -87,6 +89,9 @@ const meta = {
       <RunsTable />
     </RunsProvider>
   ),
+  argTypes: {
+    leftLabel: { table: { disable: true } },
+  },
   parameters: {
     msw: { handlers: runsHandlers(60) },
   },
@@ -109,9 +114,17 @@ export const Loading: Story = {
   },
 };
 
-// Below the 900px container breakpoint the sidebar stacks above the table.
-export const NarrowWidth: Story = {
+// Below the 900px container breakpoint the filters collapse into a rail.
+export const NarrowWidth: StoryObj<{ width: number }> = {
+  args: { width: 760 },
+  argTypes: {
+    width: { control: { type: 'range', min: 320, max: 1400, step: 10 } },
+  },
+};
+
+export const LongWorkflowNames: Story = {
+  tags: ['!test'],
   parameters: {
-    harnessWidth: 760,
+    msw: { handlers: runsHandlers(60, LONG_WORKFLOW_NAMES) },
   },
 };

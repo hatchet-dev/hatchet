@@ -15,11 +15,15 @@ function byCreatedAtAsc(a: OtelSpanTree, b: OtelSpanTree): number {
 }
 
 function getMatchesFilter(span: OtelSpanTree): boolean {
-  return (span as { matchesFilter?: boolean }).matchesFilter ?? true;
+  return 'matchesFilter' in span && typeof span.matchesFilter === 'boolean'
+    ? span.matchesFilter
+    : true;
 }
 
 function getIsContextOnly(span: OtelSpanTree): boolean {
-  return (span as { isContextOnly?: boolean }).isContextOnly ?? false;
+  return 'isContextOnly' in span && typeof span.isContextOnly === 'boolean'
+    ? span.isContextOnly
+    : false;
 }
 
 export const ROW_HEIGHT = 40;
@@ -84,11 +88,12 @@ export function groupSiblings(
 
   const byName = new Map<string, OtelSpanTree[]>();
   for (const child of children) {
-    const name = child.spanName;
-    if (!byName.has(name)) {
-      byName.set(name, []);
+    const siblings = byName.get(child.spanName);
+    if (siblings) {
+      siblings.push(child);
+    } else {
+      byName.set(child.spanName, [child]);
     }
-    byName.get(name)!.push(child);
   }
 
   const result: (
@@ -99,7 +104,7 @@ export function groupSiblings(
 
   for (const child of children) {
     const name = child.spanName;
-    const siblings = byName.get(name)!;
+    const siblings = byName.get(name) ?? [];
 
     if (siblings.length <= GROUP_THRESHOLD) {
       result.push({ kind: 'span' as const, span: child });
@@ -269,10 +274,12 @@ export function rowHighlightClass({
   return '';
 }
 
-export function computeTimeTicks(totalDurationMs: number): {
+interface TimeTicks {
   ticks: number[];
   maxTick: number;
-} {
+}
+
+export function computeTimeTicks(totalDurationMs: number): TimeTicks {
   if (totalDurationMs <= 0) {
     return { ticks: [0], maxTick: 0 };
   }

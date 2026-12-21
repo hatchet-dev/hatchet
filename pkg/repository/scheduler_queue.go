@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -129,6 +130,8 @@ func (b *batchQueueFactoryRepository) NewBatchQueue(tenantId uuid.UUID) BatchQue
 	}
 }
 
+const updateMinIdAfterEmptyListInterval = time.Second
+
 type queueRepository struct {
 	*sharedRepository
 
@@ -137,6 +140,8 @@ type queueRepository struct {
 
 	gtId   pgtype.Int8
 	gtIdMu sync.RWMutex
+
+	lastUpdatedMinIdAfterEmptyListAt atomic.Int64
 
 	updateMinIdMu sync.Mutex
 
@@ -184,10 +189,12 @@ func (d *queueRepository) ListQueueItems(ctx context.Context, limit int) ([]*sql
 	start := time.Now()
 	checkpoint := start
 
+	minId := d.getMinId()
+
 	qis, err := d.queries.ListQueueItemsForQueue(ctx, d.pool.ForTenant(d.tenantId), sqlcv1.ListQueueItemsForQueueParams{
 		Tenantid: d.tenantId,
 		Queue:    d.queueName,
-		GtId:     d.getMinId(),
+		GtId:     minId,
 		Limit: pgtype.Int4{
 			Int32: int32(limit), // nolint: gosec
 			Valid: true,
@@ -199,6 +206,19 @@ func (d *queueRepository) ListQueueItems(ctx context.Context, limit int) ([]*sql
 	}
 
 	if len(qis) == 0 {
+		// Queue item ids are allocated at insert but become visible at commit, so an item can
+		// commit with an id below a bound that updateMinId computed without seeing it. The bound
+		// is otherwise only recomputed after an assignment, which never comes on an idle queue.
+		// Recomputing walks the index entries of assigned items, so a queue that is emptied many
+		// times a second only does it once per interval.
+		if minId.Valid && time.Since(time.Unix(0, d.lastUpdatedMinIdAfterEmptyListAt.Load())) >= updateMinIdAfterEmptyListInterval {
+			d.lastUpdatedMinIdAfterEmptyListAt.Store(time.Now().UnixNano())
+
+			go func() { // #nosec G118 -- updateMinId sets its own timeout so it outlives a cancelled poll
+				d.updateMinId()
+			}()
+		}
+
 		return nil, nil
 	}
 
@@ -1308,8 +1328,13 @@ func (b *batchQueueRepository) applyBatchMetadataTx(ctx context.Context, tx pgx.
 			batchIndexes[i] = int32(i) // nolint: gosec
 		}
 
+		batchUUID, err := uuid.Parse(batchID)
+		if err != nil {
+			return fmt.Errorf("invalid batch id %s: %w", batchID, err)
+		}
+
 		if err := b.queries.UpdateTaskBatchMetadata(ctx, tx, sqlcv1.UpdateTaskBatchMetadataParams{
-			Batchid:              uuid.MustParse(batchID),
+			Batchid:              batchUUID,
 			Batchsize:            int32(len(group)), // nolint: gosec
 			Workerid:             group[0].WorkerID,
 			Batchkey:             group[0].BatchKey,
@@ -1340,6 +1365,11 @@ func (b *batchQueueRepository) ReserveAndCommitBatchRun(
 		return true, succeeded, err
 	}
 
+	batchUUID, err := uuid.Parse(batchId)
+	if err != nil {
+		return false, nil, fmt.Errorf("invalid batch id %s: %w", batchId, err)
+	}
+
 	ctx, span := telemetry.NewSpan(ctx, "reserve-and-commit-batch-run")
 	defer span.End()
 
@@ -1364,7 +1394,7 @@ func (b *batchQueueRepository) ReserveAndCommitBatchRun(
 		Stepid:   stepId,
 		Batchkey: batchKey,
 		Actionid: actionId,
-		Batchid:  uuid.MustParse(batchId),
+		Batchid:  batchUUID,
 		Maxruns:  int32(maxRuns), // nolint: gosec
 	})
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	transformers "github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v1"
+	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
@@ -68,6 +69,13 @@ func (s *V1SandboxService) V1SandboxProviderCreate(ctx echo.Context, request gen
 		}
 		return nil, fmt.Errorf("failed to create sandbox provider: %w", err)
 	}
+
+	s.config.Analytics.Enqueue(
+		ctx.Request().Context(),
+		analytics.SandboxProvider, analytics.Create,
+		provider.ID.String(),
+		analytics.Props("kind", string(provider.Kind)),
+	)
 
 	return gen.V1SandboxProviderCreate200JSONResponse(transformers.ToV1SandboxProvider(provider)), nil
 }

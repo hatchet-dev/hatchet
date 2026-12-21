@@ -16,6 +16,11 @@ unavailable:
     - TenantInviteReject
     - MetadataListIntegrations
 
+# unavailable operations a token may still call on its own row, so the CLI can revoke its token on logout
+self:
+  rest:
+    - ApiTokenUpdateRevoke
+
 capabilities:
   all:
     bundle: true
@@ -198,6 +203,10 @@ capabilities:
       - V1ConcurrencyStrategyList
       - V1ConcurrencyKeyList
       - V1ConcurrencyTotalsGet
+      - V1DynamicDagGet
+    grpc:
+      - /v1.AdminService/GetDynamicDag
+      - /Dispatcher/GetVersion
 
   workflows:write:
     group: "Workflows"
@@ -205,9 +214,12 @@ capabilities:
     rest:
       - WorkflowUpdate
       - WorkflowDelete
+      - V1DynamicDagCreate
     grpc:
       - /WorkflowService/PutWorkflow
       - /v1.AdminService/PutWorkflow
+      - /v1.AdminService/CreateDynamicDag
+      - /Dispatcher/GetVersion
 
   events:read:
     group: "Events"

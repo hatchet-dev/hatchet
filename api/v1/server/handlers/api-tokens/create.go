@@ -63,6 +63,10 @@ func (a *APITokenService) ApiTokenCreate(ctx echo.Context, request gen.ApiTokenC
 		opts = append(opts, authtoken.WithCapabilities(*request.Body.Capabilities))
 	}
 
+	if request.Body.Ephemeral != nil && *request.Body.Ephemeral {
+		opts = append(opts, authtoken.WithEphemeral())
+	}
+
 	token, err := a.config.Auth.JWTManager.GenerateTenantToken(ctx.Request().Context(), tenantId, request.Body.Name, false, readOnly, expiresAt, opts...)
 
 	if err != nil {

@@ -197,6 +197,7 @@ lib/hatchet-sdk-rest/models/v1_concurrency_strategy.rb
 lib/hatchet-sdk-rest/models/v1_concurrency_strategy_list.rb
 lib/hatchet-sdk-rest/models/v1_concurrency_strategy_usage.rb
 lib/hatchet-sdk-rest/models/v1_concurrency_totals.rb
+lib/hatchet-sdk-rest/models/v1_create_dynamic_dag_request.rb
 lib/hatchet-sdk-rest/models/v1_create_filter_request.rb
 lib/hatchet-sdk-rest/models/v1_create_sandbox_provider_request.rb
 lib/hatchet-sdk-rest/models/v1_create_serverless_endpoint_request.rb
@@ -210,6 +211,13 @@ lib/hatchet-sdk-rest/models/v1_durable_event_log_entry.rb
 lib/hatchet-sdk-rest/models/v1_durable_event_log_kind.rb
 lib/hatchet-sdk-rest/models/v1_durable_wait_condition.rb
 lib/hatchet-sdk-rest/models/v1_durable_wait_condition_kind.rb
+lib/hatchet-sdk-rest/models/v1_dynamic_dag.rb
+lib/hatchet-sdk-rest/models/v1_dynamic_dag_condition_action.rb
+lib/hatchet-sdk-rest/models/v1_dynamic_dag_parent_override_condition.rb
+lib/hatchet-sdk-rest/models/v1_dynamic_dag_sleep_condition.rb
+lib/hatchet-sdk-rest/models/v1_dynamic_dag_task.rb
+lib/hatchet-sdk-rest/models/v1_dynamic_dag_task_conditions.rb
+lib/hatchet-sdk-rest/models/v1_dynamic_dag_user_event_condition.rb
 lib/hatchet-sdk-rest/models/v1_event.rb
 lib/hatchet-sdk-rest/models/v1_event_list.rb
 lib/hatchet-sdk-rest/models/v1_event_triggered_run.rb

@@ -49,3 +49,23 @@ func TestEgress(t *testing.T) {
 		}
 	}
 }
+
+func TestEgressWithHost(t *testing.T) {
+	for _, tc := range []struct {
+		in   *Egress
+		addr string
+		want *Egress
+	}{
+		{nil, "engine.example.com:443", nil},
+		{&Egress{Deny: []string{"10.0.0.1"}}, "engine.example.com:443", &Egress{Deny: []string{"10.0.0.1"}}},
+		{&Egress{Allow: []string{}}, "Engine.Example.com:443", &Egress{Allow: []string{"engine.example.com"}}},
+		{&Egress{Allow: []string{"example.com"}}, "10.0.0.5:7070", &Egress{Allow: []string{"example.com", "10.0.0.5"}}},
+		{&Egress{Allow: []string{"engine.example.com"}}, "engine.example.com:443", &Egress{Allow: []string{"engine.example.com"}}},
+		{&Egress{Allow: []string{}}, "[::1]:7070", &Egress{Allow: []string{"::1"}}},
+		{&Egress{Allow: []string{}}, "engine.example.com", &Egress{Allow: []string{"engine.example.com"}}},
+	} {
+		if got := tc.in.withHost(tc.addr); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%v withHost(%q) = %v, want %v", tc.in, tc.addr, got, tc.want)
+		}
+	}
+}

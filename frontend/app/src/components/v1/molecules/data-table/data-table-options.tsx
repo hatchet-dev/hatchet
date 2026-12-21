@@ -32,6 +32,7 @@ import {
 import type { TimestampFormat } from '@/hooks/use-timestamp-format';
 import { useTimestampFormat } from '@/hooks/use-timestamp-format';
 import { V1TaskStatus } from '@/lib/api';
+import { lookup, toStringArray } from '@/lib/utils';
 import {
   additionalMetadataOperatorKey,
   flattenDAGsKey,
@@ -51,7 +52,7 @@ import { Fragment, startTransition, useMemo, useRef, useState } from 'react';
 
 interface FilterControlProps<TData> {
   table: Table<TData>;
-  column?: Column<TData, any>;
+  column?: Column<TData, unknown>;
   filter: {
     columnId: string;
     title: string;
@@ -175,11 +176,7 @@ function FilterControl<TData>({
         </div>
       );
     case ToolbarType.KeyValue: {
-      const currentKVPairs = Array.isArray(value)
-        ? value
-        : value
-          ? [value]
-          : [];
+      const currentKVPairs = toStringArray(value);
 
       const addKeyValue = () => {
         if (newKey.trim() && newValue.trim()) {
@@ -197,9 +194,11 @@ function FilterControl<TData>({
               <span className="text-xs text-muted-foreground">Match</span>
               <Select
                 value={filter.operatorConfig.value}
-                onValueChange={(value) =>
-                  filter.operatorConfig?.onChange(value as 'AND' | 'OR')
-                }
+                onValueChange={(value) => {
+                  if (value === 'AND' || value === 'OR') {
+                    filter.operatorConfig?.onChange(value);
+                  }
+                }}
               >
                 <SelectTrigger className="h-8 w-36 text-xs">
                   <SelectValue />
@@ -300,11 +299,7 @@ function FilterControl<TData>({
       );
     }
     case ToolbarType.Array: {
-      const currentArrayValues = Array.isArray(value)
-        ? value
-        : value
-          ? [value]
-          : [];
+      const currentArrayValues = toStringArray(value);
 
       const addArrayValue = () => {
         if (newArrayValue.trim()) {
@@ -378,11 +373,7 @@ function FilterControl<TData>({
         return null;
       }
 
-      const selectedValues = Array.isArray(value)
-        ? value
-        : value
-          ? [value]
-          : [];
+      const selectedValues = toStringArray(value);
 
       const filteredOptions = filter.searchConfig
         ? filter.options
@@ -411,11 +402,13 @@ function FilterControl<TData>({
             {filteredOptions.length > 0 ? (
               filteredOptions.map((option) => {
                 const isChecked = selectedValues.includes(option.value);
+                const subColumnId = option.subFilterColumnId;
                 const subColumn = option.subFilterColumnId
                   ? table.getColumn(option.subFilterColumnId)
                   : undefined;
-                const subValue = subColumn?.getFilterValue() as
-                  string | undefined;
+                const rawSubValue = subColumn?.getFilterValue();
+                const subValue =
+                  typeof rawSubValue === 'string' ? rawSubValue : undefined;
                 const allSubValues =
                   option.subOptions?.map((s) => s.value) || [];
 
@@ -453,7 +446,7 @@ function FilterControl<TData>({
                       </Label>
                     </div>
                     {option.subOptions &&
-                      option.subFilterColumnId &&
+                      subColumnId &&
                       option.subOptions.map((sub) => {
                         const otherSub = allSubValues.find(
                           (v) => v !== sub.value,
@@ -471,7 +464,6 @@ function FilterControl<TData>({
                               id={`${filter.columnId}-${option.value}-${sub.value}`}
                               checked={subIsChecked}
                               onCheckedChange={(checked) => {
-                                const subColumnId = option.subFilterColumnId!;
                                 table.setColumnFilters((prev) => {
                                   const next = prev.filter(
                                     (f) =>
@@ -603,7 +595,7 @@ export function DataTableOptions<TData>({
       cf?.filter((f) => {
         if (
           f.id === statusKey &&
-          arraysEqual(f.value as V1TaskStatus[], Object.values(V1TaskStatus))
+          arraysEqual(toStringArray(f.value), Object.values(V1TaskStatus))
         ) {
           return false;
         }
@@ -856,9 +848,8 @@ function ColumnsContent<TData>({
             )
             .map((column) => {
               const columnName =
-                (columnKeyToName ?? {})[
-                  column.id as keyof typeof columnKeyToName
-                ] || column.id;
+                (columnKeyToName && lookup(columnKeyToName, column.id)) ||
+                column.id;
 
               return (
                 <div
@@ -960,7 +951,11 @@ export function DataTableOptionsContent<TData>({
   return (
     <Tabs
       value={selectedTab}
-      onValueChange={(value) => setSelectedTab(value as 'filters' | 'columns')}
+      onValueChange={(value) => {
+        if (value === 'filters' || value === 'columns') {
+          setSelectedTab(value);
+        }
+      }}
       className="w-full rounded-none p-0"
     >
       <TabsList className="grid w-full grid-cols-2 rounded-none bg-muted/30 px-2">

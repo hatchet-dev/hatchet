@@ -48,6 +48,7 @@ const EXPIRES_IN_OPTS = {
   '30 days': `${30 * DAY_SECONDS}s`,
   '90 days': `${90 * DAY_SECONDS}s`,
   '1 year': `${365 * DAY_SECONDS}s`,
+  '100 years': `${100 * 365 * DAY_SECONDS}s`,
 };
 
 function expiresOn(expiresIn: string | undefined): string | undefined {

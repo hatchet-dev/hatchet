@@ -5,12 +5,25 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.0] - 2026-12-08
+## [2.2.0] - 2026-12-21
 
 ### Added
 
 - Optional end-to-end payload encryption. Set `payload_encryptor=PayloadEncryptor(key_provider)` on `ClientConfig` and declare a workflow or standalone task with `encrypt_payloads=True` to encrypt its inputs and its task outputs with AES-256-GCM before they are sent to Hatchet, so the engine only stores ciphertext. Validation errors for the inputs and outputs of these workflows are raised as a `ValueError` that only lists the error types, because error messages are stored in plain text. These workflows cannot set `cron_input`; pass the input to `create_cron` instead. A `hatchet.stubs` workflow or task used to trigger an encrypted workflow from another service must also set `encrypt_payloads=True`, otherwise its input is sent in plain text. Inputs sent with `runs.create`, `crons.create`, `scheduled.create`, or the dashboard are also sent in plain text, and the worker logs a warning when it runs one. Event payloads are encrypted when pushed with `encrypt_payload=True` (also a field on `BulkPushEventWithMetadata`), and are decrypted for the runs they trigger and for durable tasks waiting on them; event filters and durable event wait expressions cannot reference them. Data keys are generated and unwrapped by a `KeyProvider` you implement, e.g. with your KMS. A worker only decrypts the inputs, parent outputs, and event payloads of tasks in workflows declared with `encrypt_payloads=True`, and fails tasks of other workflows that receive one; any task can read the result of a child it spawned. Requires the new `encryption` extra (`pip install "hatchet-sdk[encryption]"`).
 - `PayloadDecryptionError`, a `NonRetryableError` raised when a task receives an encrypted payload it may not decrypt, or when a client without a `payload_encryptor` waits for the result of a run with encrypted payloads. Only tasks and waiting for a run's result (`run`, `aio_run`, `ref.result()`, `get_result` on a workflow or task) decrypt payloads; `runs.get`, `runs.get_task_run`, `runs.get_details`, `runs.list`, `runs.get_result`, `crons`, `scheduled`, and `events` return encrypted payloads as stored.
+
+## [2.1.1] - 2026-12-14
+
+### Fixed
+
+- `Worker.start()` now raises when the worker's lifespan raises before its `yield`, so the worker process exits with a non-zero code. Previously `start()` returned normally and the process exited with code 0, as if it had shut down cleanly.
+
+## [2.1.0] - 2026-12-10
+
+### Added
+
+- `hatchet.dynamic_dag` and `DynamicDagTask`, which build a DAG at runtime out of standalone tasks a worker has already registered, with parents and conditions. `create` registers the DAG with Hatchet, replacing an existing dynamic DAG with the same name and raising if the name belongs to any other workflow, and returns the DAG with its `workflow_id` set. Save either that `workflow_id`, to fetch the DAG later with `hatchet.dynamic_dags.get`, or `to_json`, to rebuild it later without calling Hatchet with `hatchet.dynamic_dags.from_json`, then run, schedule, or list runs of it like any other workflow. `get_task_output` returns one task's typed output from a run's result. Requires an engine that supports `CreateDynamicDag` and `GetDynamicDag`.
+- `ctx.task_output`, `ctx.was_skipped`, and `ParentCondition` accept a standalone task, which refers to that task in a dynamic DAG.
 
 ## [2.0.3] - 2026-12-08
 

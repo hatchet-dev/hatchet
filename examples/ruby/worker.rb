@@ -7,6 +7,8 @@ require "hatchet-sdk"
 # Load all example workflows
 require_relative "simple/worker"
 require_relative "dag/worker"
+require_relative "dag_builder/worker"
+require_relative "dynamic_dag/worker"
 require_relative "events/worker"
 require_relative "cancellation/worker"
 require_relative "on_failure/worker"
@@ -58,6 +60,8 @@ ALL_WORKFLOWS = [
   # Tier 1
   SIMPLE, SIMPLE_DURABLE,
   DAG_WORKFLOW,
+  DYNAMIC_DAG_GREET, DYNAMIC_DAG_SHOUT, DYNAMIC_DAG_SKIPPED,
+  LOOK_UP_COMPANY, CHECK_CRM, NOTIFY_SALES, SEND_WELCOME_EMAIL, SEND_FOLLOW_UP_EMAIL, UPDATE_CRM,
   EVENT_WORKFLOW,
   CANCELLATION_WORKFLOW,
   ON_FAILURE_WF, ON_FAILURE_WF_WITH_DETAILS,

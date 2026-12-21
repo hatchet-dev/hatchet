@@ -15,7 +15,7 @@ openapi-generator-cli version-manager set "$version"
 # fi
 
 # generate deps from hatchet repo
-(cd ../.. && sh hack/oas/generate-server.sh)
+(cd ../.. && sh hack/oas/bundle.sh)
 
 # generate python rest client
 

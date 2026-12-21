@@ -13,6 +13,24 @@ Hatchet allows you to enforce rate limits on task runs, enabling you to control 
 
 The state of active rate limits can be viewed in the dashboard in the `Rate Limit` resource tab.
 
+## How Rate Limits Are Enforced
+
+These rules apply to both dynamic and static rate limits:
+
+- **Windows:** a limit's duration defaults to `MINUTE`, other options are: `SECOND`, `MINUTE`, `HOUR`, `DAY`, `WEEK`, `MONTH` or `YEAR`.
+- **Refills and bursts:** a key holds up to its full limit. Unused units do not carry over, and units are not refilled gradually, so at the beginning of a window it is restored to the full limit value.
+- **Over the limit:** a task that needs more units than are left stays queued until the limit resets.
+- **Scope:** limits for keys are shared across tasks and workers in a tenant.
+- **Units:** a task consumes `units` from the key each time it is assigned to a worker (the default is 1). Units can be more than 1, for example to weight a call by its expected size.
+- **Retries:** every attempt, including each [retry](/v1/retry-policies), consumes units again when it is assigned. Retries made inside your task's code, such as an API client's own retries, are not seen by Hatchet and consume nothing.
+
+<Callout type="warning">
+  A task waiting on a rate limit is still waiting to be scheduled, so the wait
+  counts toward its [scheduling timeout](/v1/timeouts), which defaults to 5
+  minutes. Set the scheduling timeout to at least the total units queued divided
+  by the limit, times the window.
+</Callout>
+
 ## Dynamic vs Static Rate Limits
 
 Hatchet offers two patterns for Rate Limiting task runs:

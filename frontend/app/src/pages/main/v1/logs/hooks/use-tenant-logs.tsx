@@ -56,7 +56,7 @@ function mapToLogLines(rows: V1LogLine[]): LogLine[] {
     timestamp: row.createdAt,
     line: row.message,
     level: row.level,
-    metadata: row.metadata as Record<string, unknown> | undefined,
+    metadata: { ...row.metadata },
     attempt: row.attempt,
     taskExternalId: row.taskExternalId,
     taskDisplayName: row.taskDisplayName,
@@ -207,7 +207,7 @@ export function useTenantLogs() {
 
   const fetchOlderLogs = useCallback(() => {
     if (logsQuery.hasNextPage && !logsQuery.isFetchingNextPage) {
-      logsQuery.fetchNextPage();
+      void logsQuery.fetchNextPage();
     }
   }, [logsQuery]);
 

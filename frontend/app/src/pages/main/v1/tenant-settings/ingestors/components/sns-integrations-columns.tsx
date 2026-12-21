@@ -2,6 +2,7 @@ import { TableRowActions } from '@/components/v1/molecules/data-table/data-table
 import { Button } from '@/components/v1/ui/button';
 import useCanWrite from '@/hooks/use-can-write';
 import type { SNSIntegration } from '@/lib/api';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { CheckIcon } from '@heroicons/react/24/outline';
 import { CopyIcon } from '@radix-ui/react-icons';
 import { useState } from 'react';
@@ -13,7 +14,7 @@ export function CopyIngestURL({ ingestUrl }: { ingestUrl: string }) {
     <Button
       variant="icon"
       onClick={() => {
-        navigator.clipboard.writeText(ingestUrl);
+        void copyTextToClipboard(ingestUrl);
         setSuccessCopy(true);
 
         setTimeout(() => {

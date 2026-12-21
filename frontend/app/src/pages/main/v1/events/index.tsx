@@ -178,7 +178,7 @@ function EventsTable() {
         showSelectedRows={false}
         refetchProps={{
           isRefetching,
-          onRefetch: refetch,
+          onRefetch: () => void refetch(),
         }}
         onResetFilters={resetFilters}
         emptyState={

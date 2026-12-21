@@ -119,9 +119,9 @@ const useTaskRunActions = () => {
 
   const handleTaskRunActionInner = useCallback(
     async (params: TaskRunActionsParams) => {
-      const resp = await handleAction(params);
+      const resp = await handleAction(params).catch(() => undefined);
 
-      if (resp.data?.ids) {
+      if (resp?.data?.ids) {
         handleActionProcessed(params.actionType, resp.data.ids);
       }
     },
@@ -131,7 +131,7 @@ const useTaskRunActions = () => {
   const handleTaskRunAction = useCallback(
     (params: TaskRunActionsParams) => {
       if (params.externalIds?.length) {
-        handleTaskRunActionInner({
+        void handleTaskRunActionInner({
           actionType: params.actionType,
           externalIds: params.externalIds,
         });
@@ -139,7 +139,7 @@ const useTaskRunActions = () => {
         params.filter &&
         Object.values(params.filter).some((filter) => !!filter)
       ) {
-        handleTaskRunActionInner({
+        void handleTaskRunActionInner({
           actionType: params.actionType,
           filter: params.filter,
         });
@@ -313,6 +313,7 @@ const BaseActionButton = ({
   showModal,
   showLabel,
   className,
+  labelClassName,
 }: {
   disabled: boolean;
   params: TaskRunActionsParams;
@@ -321,6 +322,7 @@ const BaseActionButton = ({
   showLabel: boolean;
   showModal: boolean;
   className?: string;
+  labelClassName?: string;
 }) => {
   const { handleTaskRunAction } = useTaskRunActions();
   const {
@@ -348,7 +350,7 @@ const BaseActionButton = ({
             }}
           >
             {icon}
-            {showLabel && label}
+            {showLabel && <span className={labelClassName}>{label}</span>}
           </Button>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
@@ -364,6 +366,7 @@ export const TaskRunActionButton = ({
   showModal,
   showLabel,
   className,
+  labelClassName,
 }: {
   actionType: ActionType;
   disabled: boolean;
@@ -371,6 +374,7 @@ export const TaskRunActionButton = ({
   showModal: boolean;
   showLabel: boolean;
   className?: string;
+  labelClassName?: string;
 }) => {
   const { actionModalParams } = useRunsContext();
   const params = paramOverrides || actionModalParams;
@@ -387,6 +391,7 @@ export const TaskRunActionButton = ({
           showModal={showModal}
           className={className}
           showLabel={showLabel}
+          labelClassName={labelClassName}
         />
       );
     case 'replay':
@@ -399,6 +404,7 @@ export const TaskRunActionButton = ({
           showModal={showModal}
           className={className}
           showLabel={showLabel}
+          labelClassName={labelClassName}
         />
       );
     default: {

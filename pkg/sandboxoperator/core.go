@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/auth/token"
 	"github.com/hatchet-dev/hatchet/pkg/encryption"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
@@ -45,6 +46,7 @@ type Deps struct {
 	Host       operator.Host
 	Dialer     safeclient.Dialer
 	Encryption encryption.EncryptionService
+	Analytics  analytics.Analytics
 	Logger     *zerolog.Logger
 	Version    string
 	Hostname   string
@@ -105,6 +107,9 @@ func Run(ctx context.Context, deps Deps) error {
 		return err
 	}
 	deps.Config = deps.Config.withDefaults()
+	if deps.Analytics == nil {
+		deps.Analytics = analytics.NoOpAnalytics{}
+	}
 	l := deps.Logger.With().Str("process_id", deps.ProcessId.String()).Logger()
 	deps.Logger = &l
 

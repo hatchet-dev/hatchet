@@ -5,6 +5,7 @@ import { getFieldErrors } from './utils';
 import { useToast } from '@/components/v1/hooks/use-toast';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useQuery } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
 import type { AxiosError } from 'axios';
 import type { Dispatch, SetStateAction } from 'react';
 
@@ -26,6 +27,15 @@ function isAPIError(data: unknown): data is APIError {
 
 const GENERIC_MESSAGE = 'An internal error occurred.';
 
+interface ApiErrorHandler {
+  handleApiError: {
+    (error: unknown): void;
+    // Last, so `onError: handleApiError` still infers `AxiosError` as the
+    // query's error type.
+    (error: AxiosError): void;
+  };
+}
+
 export function useApiError(
   props: {
     setFieldErrors?: Dispatch<SetStateAction<Record<string, string>>>;
@@ -33,9 +43,7 @@ export function useApiError(
     // it will use the global toast.
     setErrors?: (errors: string[]) => void;
   } = {},
-): {
-  handleApiError: (error: AxiosError) => void;
-} {
+): ApiErrorHandler {
   const { toast } = useToast();
 
   const handler = props.setErrors
@@ -50,11 +58,12 @@ export function useApiError(
         }
       };
 
-  const handleError = (error: AxiosError) => {
+  const handleError = (error: unknown) => {
     console.error(error);
 
-    const status = error.response?.status;
-    const data: unknown = error.response?.data;
+    const response = isAxiosError(error) ? error.response : undefined;
+    const status = response?.status;
+    const data: unknown = response?.data;
 
     if (status !== undefined && status >= 500) {
       handler([GENERIC_MESSAGE]);

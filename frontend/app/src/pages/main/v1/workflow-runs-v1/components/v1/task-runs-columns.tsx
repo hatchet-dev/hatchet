@@ -8,7 +8,7 @@ import {
   DataTableTimestamp,
   timestampColumnMeta,
 } from '@/components/v1/molecules/data-table/data-table-timestamp';
-import { Duration } from '@/components/v1/shared/duration';
+import { Duration, isValidTimestamp } from '@/components/v1/shared/duration';
 import { Button } from '@/components/v1/ui/button';
 import { Checkbox } from '@/components/v1/ui/checkbox';
 import {
@@ -18,6 +18,7 @@ import {
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
 import type { V1TaskStatus, V1TaskSummary } from '@/lib/api';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/react/24/outline';
@@ -75,7 +76,7 @@ function IdempotencyKeyCell({
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    navigator.clipboard.writeText(value);
+    void copyTextToClipboard(value);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -122,6 +123,8 @@ function IdempotencyKeyCell({
     </TooltipProvider>
   );
 }
+
+const EmptyCell = () => <span className="text-muted-foreground">-</span>;
 
 export const columns: (
   tenantId: string,
@@ -242,14 +245,21 @@ export const columns: (
       return (
         <div className="min-w-fit whitespace-nowrap">
           {(workflowId && workflowName && (
-            <Link
-              to={appRoutes.tenantWorkflowRoute.to}
-              params={{ tenant: tenantId, workflow: workflowId }}
-            >
-              {workflowName}
-            </Link>
-          )) ||
-            'N/A'}
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Link
+                    to={appRoutes.tenantWorkflowRoute.to}
+                    params={{ tenant: tenantId, workflow: workflowId }}
+                    className="hover:underline"
+                  >
+                    {workflowName}
+                  </Link>
+                </TooltipTrigger>
+                <TooltipContent side="top">Open workflow</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )) || <EmptyCell />}
         </div>
       );
     },
@@ -306,10 +316,13 @@ export const columns: (
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
-          {row.original.metadata.createdAt ? (
-            <DataTableTimestamp date={row.original.metadata.createdAt} />
+          {isValidTimestamp(row.original.metadata.createdAt) ? (
+            <DataTableTimestamp
+              date={row.original.metadata.createdAt}
+              className="font-mono text-xs"
+            />
           ) : (
-            'N/A'
+            <EmptyCell />
           )}
         </div>
       );
@@ -330,10 +343,13 @@ export const columns: (
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
-          {row.original.startedAt ? (
-            <DataTableTimestamp date={row.original.startedAt} />
+          {isValidTimestamp(row.original.startedAt) ? (
+            <DataTableTimestamp
+              date={row.original.startedAt}
+              className="font-mono text-xs"
+            />
           ) : (
-            'N/A'
+            <EmptyCell />
           )}
         </div>
       );
@@ -352,10 +368,13 @@ export const columns: (
     ),
     meta: timestampColumnMeta,
     cell: ({ row }) => {
-      const finishedAt = row.original.finishedAt ? (
-        <DataTableTimestamp date={row.original.finishedAt} />
+      const finishedAt = isValidTimestamp(row.original.finishedAt) ? (
+        <DataTableTimestamp
+          date={row.original.finishedAt}
+          className="font-mono text-xs"
+        />
       ) : (
-        'N/A'
+        <EmptyCell />
       );
 
       return <div className="whitespace-nowrap">{finishedAt}</div>;
@@ -373,12 +392,17 @@ export const columns: (
       const finishedAt = row.original.finishedAt;
       const status = row.getValue<V1TaskStatus>(statusKey);
 
+      if (!isValidTimestamp(startedAt)) {
+        return <EmptyCell />;
+      }
+
       return (
         <Duration
           start={startedAt}
           end={finishedAt}
           status={status}
           variant="compact"
+          className="whitespace-nowrap"
         />
       );
     },
@@ -446,7 +470,7 @@ export const columns: (
             {
               label: 'Copy Run Id',
               onClick: () => {
-                navigator.clipboard.writeText(row.original.metadata.id);
+                void copyTextToClipboard(row.original.metadata.id);
               },
             },
             ...(onReplayAsNew

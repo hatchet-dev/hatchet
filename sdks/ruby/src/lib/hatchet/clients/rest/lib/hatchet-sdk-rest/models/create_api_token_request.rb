@@ -27,13 +27,17 @@ module HatchetSdkRest
     # The duration for which the token is valid.
     attr_accessor :expires_in
 
+    # Mark the token as short-lived, such as one minted by `hatchet login`, so it does not trigger expiring-token alerts. Defaults to false.
+    attr_accessor :ephemeral
+
     # Attribute mapping from ruby-style variable name to JSON key.
     def self.attribute_map
       {
         :'name' => :'name',
         :'read_only' => :'readOnly',
         :'capabilities' => :'capabilities',
-        :'expires_in' => :'expiresIn'
+        :'expires_in' => :'expiresIn',
+        :'ephemeral' => :'ephemeral'
       }
     end
 
@@ -53,7 +57,8 @@ module HatchetSdkRest
         :'name' => :'String',
         :'read_only' => :'Boolean',
         :'capabilities' => :'Array<String>',
-        :'expires_in' => :'String'
+        :'expires_in' => :'String',
+        :'ephemeral' => :'Boolean'
       }
     end
 
@@ -97,6 +102,10 @@ module HatchetSdkRest
 
       if attributes.key?(:'expires_in')
         self.expires_in = attributes[:'expires_in']
+      end
+
+      if attributes.key?(:'ephemeral')
+        self.ephemeral = attributes[:'ephemeral']
       end
     end
 
@@ -166,7 +175,8 @@ module HatchetSdkRest
           name == o.name &&
           read_only == o.read_only &&
           capabilities == o.capabilities &&
-          expires_in == o.expires_in
+          expires_in == o.expires_in &&
+          ephemeral == o.ephemeral
     end
 
     # @see the `==` method
@@ -178,7 +188,7 @@ module HatchetSdkRest
     # Calculates hash code according to all attributes.
     # @return [Integer] Hash code
     def hash
-      [name, read_only, capabilities, expires_in].hash
+      [name, read_only, capabilities, expires_in, ephemeral].hash
     end
 
     # Builds the object from hash

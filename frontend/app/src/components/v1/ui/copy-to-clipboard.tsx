@@ -1,4 +1,5 @@
 import { Button } from './button';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 import { CheckIcon } from '@heroicons/react/24/outline';
 import { CopyIcon } from '@radix-ui/react-icons';
@@ -29,7 +30,7 @@ const CopyToClipboard: React.FC<Props> = ({
       )}
       variant={withText ? 'default' : 'ghost'}
       onClick={() => {
-        navigator.clipboard.writeText(text);
+        void copyTextToClipboard(text);
         setSuccessCopy(true);
         // eslint-disable-next-line @typescript-eslint/no-unused-expressions
         onCopy && onCopy();

@@ -46,7 +46,7 @@ function formatDuration(duration: DateFnsDuration, rawTimeMs: number): string {
   return parts.join(' ');
 }
 
-const isValidTimestamp = (
+export const isValidTimestamp = (
   timestamp?: string | Date | null,
 ): timestamp is string | Date => {
   if (!timestamp) {

@@ -32,7 +32,6 @@ import { ResourceNotFound } from '@/pages/error/components/resource-not-found';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
-import type { AxiosError } from 'axios';
 import { isAxiosError } from 'axios';
 import { useMemo } from 'react';
 
@@ -178,7 +177,7 @@ function EndpointDetailContent() {
                     update.mutate(
                       { endpointId: endpoint.metadata.id, data: { enabled } },
                       {
-                        onError: (error) => handleApiError(error as AxiosError),
+                        onError: (error) => handleApiError(error),
                       },
                     )
                   }

@@ -40,9 +40,16 @@ const DATE_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
   hour12: false,
 };
 
+interface LevelStyle {
+  bg: string;
+  text: string;
+  dot: string;
+  content: string;
+}
+
 const levelToStyle = (
   level: V1LogLineLevelIncludingEvictionNotice,
-): { bg: string; text: string; dot: string; content: string } => {
+): LevelStyle => {
   if (level === 'EVICTION_NOTICE') {
     return {
       bg: 'bg-indigo-500/20',
@@ -540,7 +547,7 @@ export function LogViewer({
                   )}
                   onClick={
                     onViewRun && log.taskExternalId
-                      ? () => onViewRun(log.taskExternalId!)
+                      ? onViewRun.bind(null, log.taskExternalId)
                       : undefined
                   }
                 >
@@ -574,8 +581,7 @@ export function LogViewer({
                       'max-w-[calc(100%-1rem)]',
                   )}
                 >
-                  {/* fixme: figure out how to use the type guard properly here */}
-                  <AnsiLine text={log.line as string} />
+                  <AnsiLine text={log.line ?? ''} />
                 </span>
                 {hasLogMetadata(log.metadata) && (
                   <FieldsPopover metadata={log.metadata} />
@@ -587,7 +593,7 @@ export function LogViewer({
                       <TooltipTrigger asChild>
                         <Link
                           to={log.linkTo.destination}
-                          params={log.linkTo.params as Record<string, string>}
+                          params={log.linkTo.params ?? {}}
                           className="ml-1 shrink-0 text-muted-foreground hover:text-foreground transition-colors"
                           onClick={(e) => {
                             e.stopPropagation();

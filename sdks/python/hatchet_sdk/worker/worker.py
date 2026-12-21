@@ -215,7 +215,7 @@ class Worker:
             self._loop.stop()
 
     async def _get_engine_version(self) -> str:
-        version = await self._dispatcher_client.get_version()
+        version = await self._dispatcher_client.aio_get_version()
 
         if not version or semver_less_than(version, MinEngineVersion.WORKER):
             raise RuntimeError(
@@ -262,13 +262,7 @@ class Worker:
 
         lifespan_context = None
         if self._lifespan:
-            try:
-                lifespan_context = await self._setup_lifespan()
-            except LifespanSetupError as e:
-                logger.exception("lifespan setup failed")
-                if self._loop:
-                    self._loop.stop()
-                raise e
+            lifespan_context = await self._setup_lifespan()
 
         self._action_listener_process = self._start_action_listener()
         self._action_runner = self._run_action_runner(lifespan_context=lifespan_context)

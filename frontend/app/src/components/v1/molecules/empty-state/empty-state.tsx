@@ -1,5 +1,6 @@
 import type { DocPage } from '@/components/v1/docs/docs-button';
 import { Button } from '@/components/v1/ui/button';
+import { Link } from '@tanstack/react-router';
 import { ExternalLink } from 'lucide-react';
 
 type EmptyStateActionBase = {
@@ -95,9 +96,9 @@ function ActionCard({ action }: { action: EmptyStateAction }) {
   }
 
   return (
-    <a href={action.href} className={actionCardClass}>
+    <Link to={action.href} className={actionCardClass}>
       <ActionCardInner action={action} />
-    </a>
+    </Link>
   );
 }
 

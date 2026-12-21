@@ -52,26 +52,35 @@ const WORDMARK_GLYPHS = {
 const BANANA_ICON_D =
   'M17 2L19 0.5C19.9 0.2 20.5 1 20.1 1.9C26 3.2 30.5 7.8 31 13C31.3 16.5 30.3 19 28.8 21L28.4 22.6C28.1 23.4 26.9 23.3 27 22.4L27.1 21.8C26.5 17 25 11.5 22.8 8C21.3 5.6 19.4 3.7 17 2ZM21.8 4.6C26 6.2 28.6 9.7 29 13.4C29.2 15.6 28.8 17.6 28 19.3L27.4 19.1C28.1 17.5 28.4 15.6 28.2 13.5C27.8 10 25.6 6.9 21.5 5.2Z';
 
-const BANANA_WORDMARK = 'BANÁCHET';
+const BANANA_WORDMARK = [
+  'B',
+  'A',
+  'N',
+  'Á',
+  'C',
+  'H',
+  'E',
+  'T',
+] as const satisfies readonly (keyof typeof WORDMARK_GLYPHS)[];
 const LETTER_GAP = 2.1;
 const WORDMARK_X = 41;
 
 const bananaLetters = (() => {
   let x = WORDMARK_X;
-  return Array.from(BANANA_WORDMARK).map((letter, i) => {
-    const glyph = WORDMARK_GLYPHS[letter as keyof typeof WORDMARK_GLYPHS];
-    const placed = { key: `${letter}${i}`, d: glyph.d, dx: x - glyph.start };
+  return BANANA_WORDMARK.map((letter, i) => {
+    const glyph = WORDMARK_GLYPHS[letter];
+    const placed = {
+      key: `${letter}${i}`,
+      d: glyph.d,
+      dx: x - glyph.start,
+      right: x + glyph.width,
+    };
     x += glyph.width + LETTER_GAP;
     return placed;
   });
 })();
 
-const lastGlyph =
-  WORDMARK_GLYPHS[
-    Array.from(BANANA_WORDMARK).pop() as keyof typeof WORDMARK_GLYPHS
-  ];
-const lastLetter = bananaLetters.at(-1);
-const VIEWBOX_WIDTH = (lastLetter?.dx ?? 0) + lastGlyph.start + lastGlyph.width;
+const VIEWBOX_WIDTH = bananaLetters.at(-1)?.right ?? 0;
 
 export function BananaLogo({
   title = 'Banáchet',

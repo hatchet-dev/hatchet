@@ -8,6 +8,7 @@ import {
   useSidebar,
 } from '@/components/hooks/use-sidebar';
 import { SidebarCloudCTA } from '@/components/v1/nav/cloud-cta';
+import { FeedbackPopover } from '@/components/v1/nav/feedback-popover';
 import { HelpDropdown } from '@/components/v1/nav/help-dropdown';
 import {
   SidebarButtonPrimary,
@@ -297,6 +298,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
       }
     >
       {/* Desktop-only drag handle */}
+      {/* TODO: move to useResizableWidth (needs collapse snapping) */}
       <div
         className={cn(
           'absolute right-0 top-0 bottom-0 z-20 hidden w-1 cursor-col-resize transition-colors hover:bg-blue-500/20 md:block',
@@ -471,6 +473,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
             <div className="w-full shrink-0 py-2">
               <div className="flex w-full flex-col items-center gap-1">
                 <SidebarCloudCTA collapsed className="w-10" />
+                <FeedbackPopover collapsed />
                 <HelpDropdown
                   triggerVariant="icon"
                   align="start"
@@ -556,6 +559,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
               className="flex w-full shrink-0 flex-col gap-1 border-t border-slate-200 px-4 py-2 dark:border-slate-800"
             >
               <SidebarCloudCTA collapsed={false} />
+              <FeedbackPopover collapsed={false} />
               <HelpDropdown
                 triggerVariant="split"
                 align="start"

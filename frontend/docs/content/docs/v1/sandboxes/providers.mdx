@@ -56,7 +56,7 @@ An `egress` allow list holds either CIDRs or domains, not both, with at most 10 
 
 A template is an [E2B template](https://e2b.dev/docs/sandbox-template) name or a snapshot ID. Snapshots Hatchet takes are filesystem-only templates.
 
-The working directory defaults to `/home/user`. **API URL** is only for self hosted E2B and defaults to `https://api.e2b.app`.
+The working directory defaults to `/home/user`. **API URL** is only for self hosted E2B and defaults to `https://api.e2b.app`. A self-hosted Hatchet refuses private addresses, so when your E2B API and sandbox domain resolve to one, list that IPv4 address in `SERVER_SANDBOX_OPERATOR_BLOCKLIST_EXCEPTIONS` on the engine as narrowly as you can (for example `10.20.0.5/32`). E2B must still serve HTTPS on port 443. The exception applies to every tenant's sandbox providers on the engine, so any tenant on that engine can connect to that address through a sandbox provider.
 
 E2B pauses a sandbox after the idle time the SDK asks for. The Hobby plan allows at most one hour, so keep **Max idle time** at or below 3600 seconds there.
 

@@ -39,4 +39,5 @@ export interface IHatchetClient {
   crons: CronClient;
   admin: AdminClient;
   config?: ClientConfig;
+  getEngineVersion(): Promise<string | undefined>;
 }

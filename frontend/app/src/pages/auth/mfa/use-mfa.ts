@@ -6,10 +6,12 @@ import {
   PasskeyCancelled,
   passkeyCeremony,
 } from '@/lib/api/mfa';
+import { lookup } from '@/lib/utils';
 import queryClient from '@/query-client';
 import { useQuery } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { useState } from 'react';
+import { z } from 'zod';
 
 export const leaveMfa = (path: string) =>
   window.location.assign(`${config.BASE_PATH.replace(/\/$/, '')}${path}`);
@@ -47,10 +49,15 @@ export const EXPIRED_MESSAGE = "That code didn't work or has expired.";
 
 // Codes come from the control plane. The message strings stay as a fallback
 // for a control plane that has not started sending codes yet.
+const errorBodySchema = z.object({
+  code: z.string().optional().catch(undefined),
+  message: z.string().optional().catch(undefined),
+});
+
 const rejectedCode = 'mfa_invalid';
 const rejectedProof = 'invalid or expired MFA verification';
 
-const friendlyCodes: Record<string, string> = {
+const friendlyCodes = {
   [rejectedCode]: EXPIRED_MESSAGE,
   mfa_rate_limited: 'Too many attempts. Try again in 10 minutes.',
   mfa_totp_locked:
@@ -58,9 +65,9 @@ const friendlyCodes: Record<string, string> = {
   mfa_step_up_required: 'Verify a method you already use first.',
   mfa_login_expired: 'Your login expired. Log in again.',
   mfa_email_unverified: 'Verify your email before adding a method.',
-};
+} as const satisfies Record<string, string>;
 
-const friendlyMessages: Record<string, string> = {
+const friendlyMessages = {
   [rejectedProof]: EXPIRED_MESSAGE,
   'too many MFA attempts; try again in ten minutes':
     friendlyCodes.mfa_rate_limited,
@@ -75,7 +82,7 @@ const friendlyMessages: Record<string, string> = {
   'Please sign in again': friendlyCodes.mfa_login_expired,
   'Login expired. Please sign in again': friendlyCodes.mfa_login_expired,
   'Verify your email before setting up MFA': friendlyCodes.mfa_email_unverified,
-};
+} as const satisfies Record<string, string>;
 
 export function useMfa() {
   const status = useQuery({
@@ -133,17 +140,19 @@ export function useMfa() {
       if (error_ instanceof PasskeyCancelled) {
         return false;
       }
-      const data = isAxiosError(error_) ? error_.response?.data : undefined;
-      const code = typeof data?.code === 'string' ? data.code : undefined;
+      const body = errorBodySchema.safeParse(
+        isAxiosError<unknown>(error_) ? error_.response?.data : undefined,
+      );
+      const code = body.success ? body.data.code : undefined;
       const message =
-        typeof data?.message === 'string'
-          ? data.message
+        body.success && body.data.message !== undefined
+          ? body.data.message
           : error_ instanceof Error
             ? error_.message
             : undefined;
       setError(
-        (code && friendlyCodes[code]) ||
-          (message && (friendlyMessages[message] ?? message)) ||
+        (code && lookup(friendlyCodes, code)) ||
+          (message && (lookup(friendlyMessages, message) ?? message)) ||
           "That didn't work. Try again.",
       );
       // A rejected proof commits consumption of the enrollment ceremony, so the

@@ -21,6 +21,7 @@ import {
 import { Textarea } from '@/components/v1/ui/textarea';
 import useCanWrite from '@/hooks/use-can-write';
 import type { V1CreateFilterRequest } from '@/lib/api';
+import { parseJsonObject } from '@/lib/utils';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Filter } from 'lucide-react';
 import { useState } from 'react';
@@ -64,7 +65,7 @@ function FilterCreateForm({
   const onSubmit = async (data: CreateFilterFormData) => {
     try {
       const payloadText = data.payload.trim() || '{}';
-      const payloadObj = JSON.parse(payloadText);
+      const payloadObj = parseJsonObject(payloadText);
       setPayloadError(null);
 
       await onCreate({
@@ -161,7 +162,7 @@ function FilterCreateForm({
               placeholder='{"key": "value"} or leave empty for {}'
               className="min-h-[80px] font-mono text-sm"
               onChange={(e) => {
-                register('payload').onChange(e);
+                void register('payload').onChange(e);
                 setPayloadError(null);
               }}
             />

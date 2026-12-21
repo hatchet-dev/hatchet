@@ -1157,7 +1157,7 @@ func (r *TaskRepositoryImpl) failTasksTx(ctx context.Context, tx sqlcv1.DBTX, te
 
 	for i, failureOpt := range failureOpts {
 		tasks[i] = *failureOpt.TaskIdInsertedAtRetryCount
-		errorMessageByTaskKey[fmt.Sprintf("%d:%d", failureOpt.Id, failureOpt.RetryCount)] = failureOpt.ErrorMessage
+		errorMessageByTaskKey[fmt.Sprintf("%d:%d", failureOpt.Id, failureOpt.RetryCount)] = StripNullCharacters(failureOpt.ErrorMessage)
 
 		switch {
 		case failureOpt.IsAppError && !failureOpt.IsNonRetryable && failureOpt.RetryAfter != nil:
@@ -4713,12 +4713,12 @@ func (r *TaskRepositoryImpl) ReplayTasks(ctx context.Context, tenantId uuid.UUID
 							parentOverrideMatches := make([]*sqlcv1.V1StepMatchCondition, 0)
 
 							for _, match := range additionalMatches {
-								if match.Kind == sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE {
+								if match.Kind == enums.V1StepMatchConditionKindPARENTOVERRIDE {
 									if match.ParentReadableID.String == readableId {
 										parentOverrideMatches = append(parentOverrideMatches, match)
 									}
 
-									if match.Action == sqlcv1.V1MatchConditionActionSKIP {
+									if match.Action == enums.V1MatchConditionActionSKIP {
 										hasAnySkippingParentOverrides = true
 									}
 								} else {
@@ -5595,11 +5595,19 @@ func (r *TaskRepositoryImpl) CountActiveTaskBatchRuns(ctx context.Context, tenan
 	ctx, span := telemetry.NewSpan(ctx, "TaskRepositoryImpl.CountActiveTaskBatchRuns")
 	defer span.End()
 
-	tenantUUID := uuid.MustParse(tenantId)
+	tenantUUID, err := uuid.Parse(tenantId)
+	if err != nil {
+		return 0, fmt.Errorf("invalid tenant id %s: %w", tenantId, err)
+	}
+
+	stepUUID, err := uuid.Parse(stepId)
+	if err != nil {
+		return 0, fmt.Errorf("invalid step id %s: %w", stepId, err)
+	}
 
 	count, err := r.queries.CountActiveTaskBatchRuns(ctx, r.pool.ForTenant(tenantUUID), sqlcv1.CountActiveTaskBatchRunsParams{
 		Tenantid: tenantUUID,
-		Stepid:   uuid.MustParse(stepId),
+		Stepid:   stepUUID,
 		Batchkey: batchKey,
 	})
 
@@ -5610,11 +5618,19 @@ func (r *TaskRepositoryImpl) DeleteTaskBatchRun(ctx context.Context, tenantId, b
 	ctx, span := telemetry.NewSpan(ctx, "TaskRepositoryImpl.CompleteTaskBatchRun")
 	defer span.End()
 
-	tenantUUID := uuid.MustParse(tenantId)
+	tenantUUID, err := uuid.Parse(tenantId)
+	if err != nil {
+		return fmt.Errorf("invalid tenant id %s: %w", tenantId, err)
+	}
 
-	err := r.queries.DeleteTaskBatchRun(ctx, r.pool.ForTenant(tenantUUID), sqlcv1.DeleteTaskBatchRunParams{
+	batchUUID, err := uuid.Parse(batchId)
+	if err != nil {
+		return fmt.Errorf("invalid batch id %s: %w", batchId, err)
+	}
+
+	err = r.queries.DeleteTaskBatchRun(ctx, r.pool.ForTenant(tenantUUID), sqlcv1.DeleteTaskBatchRunParams{
 		Tenantid: tenantUUID,
-		Batchid:  uuid.MustParse(batchId),
+		Batchid:  batchUUID,
 	})
 
 	if err != nil {

@@ -289,6 +289,19 @@ func TestRemoveProfile(t *testing.T) {
 	assert.Equal(t, "token2", profile.Token)
 }
 
+func TestRemoveProfileClearsDefaultWhateverItsCase(t *testing.T) {
+	s, _ := setupTestStore(t)
+
+	err := s.AddProfile("Mixed", makeTestProfile("Mixed", "token1"))
+	require.NoError(t, err)
+	err = s.SetDefaultProfile("Mixed")
+	require.NoError(t, err)
+
+	err = s.RemoveProfile("mixed")
+	require.NoError(t, err)
+	assert.Empty(t, s.GetDefaultProfile())
+}
+
 func TestRemoveProfile_NotFound(t *testing.T) {
 	s, _ := setupTestStore(t)
 

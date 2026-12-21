@@ -8,7 +8,10 @@ const isExcluded = (name: string) =>
 const config: StorybookConfig = {
   // The app has its own MDX files that aren't Storybook docs.
   stories: ['./docs/*.mdx', '../src/**/*.stories.@(ts|tsx)'],
-  tags: { 'test-only': { defaultFilterSelection: 'exclude' } },
+  tags: {
+    'test-only': { defaultFilterSelection: 'exclude' },
+    stress: { defaultFilterSelection: 'exclude' },
+  },
   addons: [
     '@storybook/addon-docs',
     '@storybook/addon-a11y',

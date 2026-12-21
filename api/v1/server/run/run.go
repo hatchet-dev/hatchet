@@ -35,6 +35,7 @@ import (
 	celv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/cel"
 	concurrencyv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/concurrency"
 	durabletasksv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/durable-tasks"
+	dynamicdagsv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/dynamic-dags"
 	eventsv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/events"
 	featureflagsv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/feature-flags"
 	filtersv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/filters"
@@ -65,6 +66,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/shardstream/dialer"
 )
 
 type apiService struct {
@@ -96,6 +98,7 @@ type apiService struct {
 	*observability.V1ObservabilityService
 	*featureflagsv1.V1FeatureFlagsService
 	*durabletasksv1.DurableTasksService
+	*dynamicdagsv1.V1DynamicDagsService
 	*streamsv1.V1StreamsService
 }
 
@@ -129,6 +132,7 @@ func newAPIService(config *server.ServerConfig, usage *o11yusage.Aggregator) *ap
 		V1ObservabilityService: observability.NewV1ObservabilityService(config),
 		V1FeatureFlagsService:  featureflagsv1.NewV1FeatureFlagsService(config),
 		DurableTasksService:    durabletasksv1.NewDurableTasksService(config),
+		V1DynamicDagsService:   dynamicdagsv1.NewV1DynamicDagsService(config),
 		V1StreamsService:       streamsv1.NewV1StreamsService(config, usage),
 	}
 }
@@ -208,8 +212,10 @@ func (t *APIServer) RunWithServer(e *echo.Echo) (func() error, error) {
 	}()
 
 	t.usage.Start()
+	stopShardStream := dialer.Start(t.config)
 
 	cleanup := func() error {
+		stopShardStream()
 		err := e.Shutdown(context.Background())
 
 		if stopPrometheus != nil {
@@ -269,11 +275,16 @@ func hatchetIPExtractor(trustPrivateProxies bool, trustedProxies []string, logge
 // request was throttled by the connection cap, and defers to next for everything else. Handlers
 // that proxy to the engine see the engine's cap as a ResourceExhausted status carrying RetryInfo;
 // a ResourceExhausted status without it is a tenant quota and keeps the default handling.
+// If the client has already disconnected, it answers 499 so the failure isn't logged as a 500.
 func retryableLimitErrorHandler(next echo.HTTPErrorHandler) echo.HTTPErrorHandler {
 	return func(err error, c echo.Context) {
 		var limitErr *fairpool.LimitError
 
-		if errors.As(err, &limitErr) {
+		if c.Request().Context().Err() != nil {
+			if !c.Response().Committed {
+				c.Response().WriteHeader(hatchetmiddleware.StatusClientClosedRequest)
+			}
+		} else if errors.As(err, &limitErr) {
 			writeThrottled(limitErr.ClientMessage(), fairpool.RetryAfter, c)
 		} else if retryAfter, ok := proxy.ThrottleRetryAfter(err); ok {
 			// the engine's status does not say which bucket was full

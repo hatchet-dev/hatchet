@@ -154,21 +154,18 @@ const CreateTenantInviteForm = ({
   const showTenantSelect = props.tenantOptions !== undefined;
 
   const schema = useMemo(() => {
-    const availableRoles = props.isControlPlaneEnabled
-      ? [
+    const roleSchema = props.isControlPlaneEnabled
+      ? z.enum([
           TenantMemberRole.ADMIN,
           TenantMemberRole.MEMBER,
           TenantMemberRole.VIEWER,
-        ]
-      : [
+        ])
+      : z.enum([
           TenantMemberRole.OWNER,
           TenantMemberRole.ADMIN,
           TenantMemberRole.MEMBER,
           TenantMemberRole.VIEWER,
-        ];
-    const roleSchema = z.enum(
-      availableRoles as [TenantMemberRole, ...TenantMemberRole[]],
-    );
+        ]);
     return z.object({
       email: z.string().email('Invalid email address'),
       // Org mode directly adds an existing org member (no tenant-role choice),
@@ -486,8 +483,11 @@ export const CreateTenantInviteModal = ({
       // tenant directly (immediate access, bypassing tag matching) rather than
       // sending an email invite.
       if (args.mode === 'add') {
+        if (!organizationId) {
+          throw new Error('No organization id');
+        }
         await orgApi
-          .organizationTenantMembersAddMutation(organizationId!, args.tenantId)
+          .organizationTenantMembersAddMutation(organizationId, args.tenantId)
           .mutationFn({
             memberIds: [args.memberId],
             canViewPayloads: args.canViewPayloads,
@@ -573,12 +573,15 @@ export const CreateTenantInviteModal = ({
           }
 
           // OSS: email invite to the tenant.
+          if (!role) {
+            return;
+          }
           createMutation.mutate({
             mode: 'invite',
             tenantId: inviteTenantId,
             data: {
               email,
-              role: role as TenantMemberRole,
+              role,
               canViewPayloads,
             },
           });
