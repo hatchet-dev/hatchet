@@ -38,6 +38,31 @@ func (q *Queries) ClearTaskVersionLatest(ctx context.Context, db DBTX, arg Clear
 	return err
 }
 
+const deleteDAGSteps = `-- name: DeleteDAGSteps :exec
+DELETE FROM
+    v2_dag_step
+WHERE
+    dag_task_version_id = $1::uuid
+`
+
+func (q *Queries) DeleteDAGSteps(ctx context.Context, db DBTX, dagTaskVersionID uuid.UUID) error {
+	_, err := db.Exec(ctx, deleteDAGSteps, dagTaskVersionID)
+	return err
+}
+
+const deleteDAGVersion = `-- name: DeleteDAGVersion :exec
+DELETE FROM
+    v2_dag_version
+WHERE
+    task_version_id = $1::uuid
+`
+
+// A definition re-registered as a single task is no DAG any more.
+func (q *Queries) DeleteDAGVersion(ctx context.Context, db DBTX, taskVersionID uuid.UUID) error {
+	_, err := db.Exec(ctx, deleteDAGVersion, taskVersionID)
+	return err
+}
+
 const deleteTaskVersionConcurrency = `-- name: DeleteTaskVersionConcurrency :exec
 DELETE FROM
     v2_task_version_concurrency
@@ -300,6 +325,7 @@ INSERT INTO v2_task_version (
     name,
     is_durable,
     version,
+    is_latest,
     checksum,
     action_id,
     schedule_timeout,
@@ -330,29 +356,30 @@ INSERT INTO v2_task_version (
     $4::text,
     $5::boolean,
     $6::text,
-    $7::text,
+    $7::boolean,
     $8::text,
-    $9::interval,
+    $9::text,
     $10::interval,
-    $11::integer,
-    $12::double precision,
-    $13::interval,
-    $14::integer,
-    $15::v2_sticky_strategy,
-    $16::integer,
-    $17::interval,
-    $18::text,
-    $19::integer,
-    $20::boolean,
-    $21::text,
-    $22::interval,
-    $23::v2_idempotency_method,
-    $24::text[],
-    $25::jsonb,
-    $26::timestamptz,
-    $27::v2_paused_queue_behavior,
+    $11::interval,
+    $12::integer,
+    $13::double precision,
+    $14::interval,
+    $15::integer,
+    $16::v2_sticky_strategy,
+    $17::integer,
+    $18::interval,
+    $19::text,
+    $20::integer,
+    $21::boolean,
+    $22::text,
+    $23::interval,
+    $24::v2_idempotency_method,
+    $25::text[],
+    $26::jsonb,
+    $27::timestamptz,
     $28::v2_paused_queue_behavior,
-    $29::interval
+    $29::v2_paused_queue_behavior,
+    $30::interval
 ) RETURNING tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, version, is_latest, checksum, action_id, is_durable, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 `
 
@@ -363,6 +390,7 @@ type InsertTaskVersionParams struct {
 	Name                     string                    `json:"name"`
 	IsDurable                bool                      `json:"is_durable"`
 	Version                  string                    `json:"version"`
+	IsLatest                 bool                      `json:"is_latest"`
 	Checksum                 string                    `json:"checksum"`
 	ActionID                 string                    `json:"action_id"`
 	ScheduleTimeout          pgtype.Interval           `json:"schedule_timeout"`
@@ -396,6 +424,7 @@ func (q *Queries) InsertTaskVersion(ctx context.Context, db DBTX, arg InsertTask
 		arg.Name,
 		arg.IsDurable,
 		arg.Version,
+		arg.IsLatest,
 		arg.Checksum,
 		arg.ActionID,
 		arg.ScheduleTimeout,
@@ -465,6 +494,45 @@ func (q *Queries) InsertTaskVersion(ctx context.Context, db DBTX, arg InsertTask
 	return &i, err
 }
 
+const listDAGSteps = `-- name: ListDAGSteps :many
+SELECT
+    dag_task_version_id, readable_id, task_version_id, position, parent_readable_ids, is_on_failure
+FROM
+    v2_dag_step
+WHERE
+    dag_task_version_id = $1::uuid
+ORDER BY
+    position
+`
+
+// The steps of a DAG version in registration order, the on-failure step among them.
+func (q *Queries) ListDAGSteps(ctx context.Context, db DBTX, dagTaskVersionID uuid.UUID) ([]*V2DagStep, error) {
+	rows, err := db.Query(ctx, listDAGSteps, dagTaskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*V2DagStep
+	for rows.Next() {
+		var i V2DagStep
+		if err := rows.Scan(
+			&i.DagTaskVersionID,
+			&i.ReadableID,
+			&i.TaskVersionID,
+			&i.Position,
+			&i.ParentReadableIds,
+			&i.IsOnFailure,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTaskVersionSlotRequests = `-- name: ListTaskVersionSlotRequests :many
 SELECT
     slot_type,
@@ -505,6 +573,86 @@ func (q *Queries) ListTaskVersionSlotRequests(ctx context.Context, db DBTX, task
 	return items, nil
 }
 
+const listTaskVersionsForEventKey = `-- name: ListTaskVersionsForEventKey :many
+SELECT
+    c.tenant_id, c.namespace, c.last_event_id, c.chunk_ranges, c.id, c.topic_id, c.name, c.version, c.is_latest, c.checksum, c.action_id, c.is_durable, c.queue, c.schedule_timeout, c.execution_timeout, c.retries, c.retry_backoff_factor, c.retry_max_backoff, c.default_priority, c.sticky, c.batch_max_size, c.batch_max_interval, c.batch_group_key, c.batch_group_max_runs, c.batch_broadcast_output, c.idempotency_key_expression, c.idempotency_key_ttl, c.idempotency_method, c.event_triggers, c.input_schema, c.custom_user_data, c.paused_at, c.paused_cron_behavior, c.paused_scheduled_behavior, c.paused_queue_ttl, c.created_at, c.updated_at, c.deleted_at, c.max_reassignments
+FROM
+    v2_task_version_event_trigger t
+JOIN
+    v2_task_version c ON c.id = t.task_version_id
+WHERE
+    t.tenant_id = $1::uuid
+    AND t.namespace = $2::text
+    AND t.event_key = $3::text
+    AND c.deleted_at IS NULL
+`
+
+type ListTaskVersionsForEventKeyParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+	EventKey  string    `json:"event_key"`
+}
+
+func (q *Queries) ListTaskVersionsForEventKey(ctx context.Context, db DBTX, arg ListTaskVersionsForEventKeyParams) ([]*V2TaskVersion, error) {
+	rows, err := db.Query(ctx, listTaskVersionsForEventKey, arg.TenantID, arg.Namespace, arg.EventKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*V2TaskVersion
+	for rows.Next() {
+		var i V2TaskVersion
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.Namespace,
+			&i.LastEventID,
+			&i.ChunkRanges,
+			&i.ID,
+			&i.TopicID,
+			&i.Name,
+			&i.Version,
+			&i.IsLatest,
+			&i.Checksum,
+			&i.ActionID,
+			&i.IsDurable,
+			&i.Queue,
+			&i.ScheduleTimeout,
+			&i.ExecutionTimeout,
+			&i.Retries,
+			&i.RetryBackoffFactor,
+			&i.RetryMaxBackoff,
+			&i.DefaultPriority,
+			&i.Sticky,
+			&i.BatchMaxSize,
+			&i.BatchMaxInterval,
+			&i.BatchGroupKey,
+			&i.BatchGroupMaxRuns,
+			&i.BatchBroadcastOutput,
+			&i.IdempotencyKeyExpression,
+			&i.IdempotencyKeyTtl,
+			&i.IdempotencyMethod,
+			&i.EventTriggers,
+			&i.InputSchema,
+			&i.CustomUserData,
+			&i.PausedAt,
+			&i.PausedCronBehavior,
+			&i.PausedScheduledBehavior,
+			&i.PausedQueueTtl,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+			&i.MaxReassignments,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockTaskVersionName = `-- name: LockTaskVersionName :exec
 SELECT pg_advisory_xact_lock(hashtext($1::text || '/' || $2::text || '/' || $3::text)::bigint)
 `
@@ -519,6 +667,165 @@ type LockTaskVersionNameParams struct {
 // both insert it, and so the latest flag moves under one writer at a time.
 func (q *Queries) LockTaskVersionName(ctx context.Context, db DBTX, arg LockTaskVersionNameParams) error {
 	_, err := db.Exec(ctx, lockTaskVersionName, arg.TenantID, arg.Namespace, arg.Name)
+	return err
+}
+
+const pauseTaskVersion = `-- name: PauseTaskVersion :exec
+WITH roots AS (
+    SELECT
+        id
+    FROM
+        v2_task_version
+    WHERE
+        tenant_id = $4::uuid
+        AND namespace = $5::text
+        AND name = $6::text
+        AND deleted_at IS NULL
+)
+UPDATE
+    v2_task_version
+SET
+    paused_at = now(),
+    paused_cron_behavior = $1::v2_paused_queue_behavior,
+    paused_scheduled_behavior = $2::v2_paused_queue_behavior,
+    paused_queue_ttl = $3::interval
+WHERE
+    id IN (SELECT id FROM roots)
+    OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots))
+`
+
+type PauseTaskVersionParams struct {
+	PausedCronBehavior      V2PausedQueueBehavior `json:"paused_cron_behavior"`
+	PausedScheduledBehavior V2PausedQueueBehavior `json:"paused_scheduled_behavior"`
+	PausedQueueTtl          pgtype.Interval       `json:"paused_queue_ttl"`
+	TenantID                uuid.UUID             `json:"tenant_id"`
+	Namespace               string                `json:"namespace"`
+	Name                    string                `json:"name"`
+}
+
+// Pause is state of the definition: every version row of the name and the definitions of their steps. Run under
+// LockTaskVersionName in the same transaction, so a registration cannot add rows it misses.
+func (q *Queries) PauseTaskVersion(ctx context.Context, db DBTX, arg PauseTaskVersionParams) error {
+	_, err := db.Exec(ctx, pauseTaskVersion,
+		arg.PausedCronBehavior,
+		arg.PausedScheduledBehavior,
+		arg.PausedQueueTtl,
+		arg.TenantID,
+		arg.Namespace,
+		arg.Name,
+	)
+	return err
+}
+
+const replaceEventTriggers = `-- name: ReplaceEventTriggers :exec
+WITH deleted AS (
+    DELETE FROM
+        v2_task_version_event_trigger t
+    USING
+        v2_task_version c
+    WHERE
+        t.task_version_id = c.id
+        AND c.tenant_id = $1::uuid
+        AND c.namespace = $2::text
+        AND c.name = $5::text
+        AND NOT (t.task_version_id = $4::uuid AND t.event_key = ANY($3::text[]))
+)
+INSERT INTO v2_task_version_event_trigger (
+    tenant_id,
+    namespace,
+    event_key,
+    task_version_id
+)
+SELECT
+    $1::uuid,
+    $2::text,
+    unnest($3::text[]),
+    $4::uuid
+ON CONFLICT DO NOTHING
+`
+
+type ReplaceEventTriggersParams struct {
+	TenantID      uuid.UUID `json:"tenant_id"`
+	Namespace     string    `json:"namespace"`
+	EventKeys     []string  `json:"event_keys"`
+	TaskVersionID uuid.UUID `json:"task_version_id"`
+	Name          string    `json:"name"`
+}
+
+// Makes the definition's trigger rows exactly (event_keys x task_version_id): rows of other versions
+// and dropped keys go, kept keys stay, new keys are added. Kept rows are not deleted and re-inserted
+// because the primary key is checked against rows deleted in the same statement.
+func (q *Queries) ReplaceEventTriggers(ctx context.Context, db DBTX, arg ReplaceEventTriggersParams) error {
+	_, err := db.Exec(ctx, replaceEventTriggers,
+		arg.TenantID,
+		arg.Namespace,
+		arg.EventKeys,
+		arg.TaskVersionID,
+		arg.Name,
+	)
+	return err
+}
+
+const tombstoneDAGStepDefinitions = `-- name: TombstoneDAGStepDefinitions :exec
+UPDATE
+    v2_task_version
+SET
+    deleted_at = now()
+WHERE
+    id IN (
+        SELECT task_version_id
+        FROM v2_dag_step
+        WHERE dag_task_version_id = $1::uuid
+            AND NOT (readable_id = ANY($2::text[]))
+    )
+    AND deleted_at IS NULL
+`
+
+type TombstoneDAGStepDefinitionsParams struct {
+	DagTaskVersionID uuid.UUID `json:"dag_task_version_id"`
+	ReadableIds      []string  `json:"readable_ids"`
+}
+
+// Tombstones the definitions of the steps of a DAG version that are not among readable_ids: the
+// steps a re-registration dropped. Never deleted: active tasks reference them.
+func (q *Queries) TombstoneDAGStepDefinitions(ctx context.Context, db DBTX, arg TombstoneDAGStepDefinitionsParams) error {
+	_, err := db.Exec(ctx, tombstoneDAGStepDefinitions, arg.DagTaskVersionID, arg.ReadableIds)
+	return err
+}
+
+const unpauseTaskVersion = `-- name: UnpauseTaskVersion :exec
+WITH roots AS (
+    SELECT
+        id
+    FROM
+        v2_task_version
+    WHERE
+        tenant_id = $1::uuid
+        AND namespace = $2::text
+        AND name = $3::text
+        AND deleted_at IS NULL
+)
+UPDATE
+    v2_task_version
+SET
+    paused_at = NULL,
+    paused_cron_behavior = NULL,
+    paused_scheduled_behavior = NULL,
+    paused_queue_ttl = NULL
+WHERE
+    id IN (SELECT id FROM roots)
+    OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots))
+`
+
+type UnpauseTaskVersionParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+	Name      string    `json:"name"`
+}
+
+// Run under LockTaskVersionName in the same transaction, as PauseTaskVersion.
+func (q *Queries) UnpauseTaskVersion(ctx context.Context, db DBTX, arg UnpauseTaskVersionParams) error {
+	_, err := db.Exec(ctx, unpauseTaskVersion, arg.TenantID, arg.Namespace, arg.Name)
 	return err
 }
 
@@ -700,5 +1007,29 @@ func (q *Queries) UpsertConcurrencyStrategy(ctx context.Context, db DBTX, arg Up
 		arg.MaxRuns,
 		arg.MaxRunsExpression,
 	)
+	return err
+}
+
+const upsertDAGVersion = `-- name: UpsertDAGVersion :exec
+INSERT INTO v2_dag_version (
+    task_version_id,
+    tenant_id,
+    namespace
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::text
+) ON CONFLICT (task_version_id) DO UPDATE SET
+    updated_at = now()
+`
+
+type UpsertDAGVersionParams struct {
+	TaskVersionID uuid.UUID `json:"task_version_id"`
+	TenantID      uuid.UUID `json:"tenant_id"`
+	Namespace     string    `json:"namespace"`
+}
+
+func (q *Queries) UpsertDAGVersion(ctx context.Context, db DBTX, arg UpsertDAGVersionParams) error {
+	_, err := db.Exec(ctx, upsertDAGVersion, arg.TaskVersionID, arg.TenantID, arg.Namespace)
 	return err
 }

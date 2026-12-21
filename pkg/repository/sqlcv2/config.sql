@@ -35,6 +35,75 @@ FROM
 WHERE
     id = @id::uuid;
 
+-- name: ListDAGSteps :many
+-- The steps of a DAG version in registration order, the on-failure step among them.
+SELECT
+    *
+FROM
+    v2_dag_step
+WHERE
+    dag_task_version_id = @dag_task_version_id::uuid
+ORDER BY
+    position;
+
+-- name: UpsertDAGVersion :exec
+INSERT INTO v2_dag_version (
+    task_version_id,
+    tenant_id,
+    namespace
+) VALUES (
+    @task_version_id::uuid,
+    @tenant_id::uuid,
+    @namespace::text
+) ON CONFLICT (task_version_id) DO UPDATE SET
+    updated_at = now();
+
+-- name: DeleteDAGVersion :exec
+-- A definition re-registered as a single task is no DAG any more.
+DELETE FROM
+    v2_dag_version
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: TombstoneDAGStepDefinitions :exec
+-- Tombstones the definitions of the steps of a DAG version that are not among readable_ids: the
+-- steps a re-registration dropped. Never deleted: active tasks reference them.
+UPDATE
+    v2_task_version
+SET
+    deleted_at = now()
+WHERE
+    id IN (
+        SELECT task_version_id
+        FROM v2_dag_step
+        WHERE dag_task_version_id = @dag_task_version_id::uuid
+            AND NOT (readable_id = ANY(@readable_ids::text[]))
+    )
+    AND deleted_at IS NULL;
+
+-- name: DeleteDAGSteps :exec
+DELETE FROM
+    v2_dag_step
+WHERE
+    dag_task_version_id = @dag_task_version_id::uuid;
+
+-- name: InsertDAGStep :batchexec
+INSERT INTO v2_dag_step (
+    dag_task_version_id,
+    readable_id,
+    task_version_id,
+    position,
+    parent_readable_ids,
+    is_on_failure
+) VALUES (
+    @dag_task_version_id::uuid,
+    @readable_id::text,
+    @task_version_id::uuid,
+    @position::smallint,
+    @parent_readable_ids::text[],
+    @is_on_failure::boolean
+);
+
 -- name: ClearTaskVersionLatest :exec
 -- Run before a new version is inserted: the latest index is checked per row, so the old latest
 -- has to be cleared in an earlier statement than the one that sets the new.
@@ -57,6 +126,7 @@ INSERT INTO v2_task_version (
     name,
     is_durable,
     version,
+    is_latest,
     checksum,
     action_id,
     schedule_timeout,
@@ -87,6 +157,7 @@ INSERT INTO v2_task_version (
     @name::text,
     @is_durable::boolean,
     @version::text,
+    @is_latest::boolean,
     @checksum::text,
     @action_id::text,
     @schedule_timeout::interval,
@@ -281,6 +352,97 @@ INSERT INTO v2_task_version_wait_condition (
     sqlc.narg('event_key')::text,
     sqlc.narg('parent_readable_id')::text
 );
+
+-- name: ListTaskVersionsForEventKey :many
+SELECT
+    c.*
+FROM
+    v2_task_version_event_trigger t
+JOIN
+    v2_task_version c ON c.id = t.task_version_id
+WHERE
+    t.tenant_id = @tenant_id::uuid
+    AND t.namespace = @namespace::text
+    AND t.event_key = @event_key::text
+    AND c.deleted_at IS NULL;
+
+-- name: ReplaceEventTriggers :exec
+-- Makes the definition's trigger rows exactly (event_keys x task_version_id): rows of other versions
+-- and dropped keys go, kept keys stay, new keys are added. Kept rows are not deleted and re-inserted
+-- because the primary key is checked against rows deleted in the same statement.
+WITH deleted AS (
+    DELETE FROM
+        v2_task_version_event_trigger t
+    USING
+        v2_task_version c
+    WHERE
+        t.task_version_id = c.id
+        AND c.tenant_id = @tenant_id::uuid
+        AND c.namespace = @namespace::text
+        AND c.name = @name::text
+        AND NOT (t.task_version_id = @task_version_id::uuid AND t.event_key = ANY(@event_keys::text[]))
+)
+INSERT INTO v2_task_version_event_trigger (
+    tenant_id,
+    namespace,
+    event_key,
+    task_version_id
+)
+SELECT
+    @tenant_id::uuid,
+    @namespace::text,
+    unnest(@event_keys::text[]),
+    @task_version_id::uuid
+ON CONFLICT DO NOTHING;
+
+-- name: PauseTaskVersion :exec
+-- Pause is state of the definition: every version row of the name and the definitions of their steps. Run under
+-- LockTaskVersionName in the same transaction, so a registration cannot add rows it misses.
+WITH roots AS (
+    SELECT
+        id
+    FROM
+        v2_task_version
+    WHERE
+        tenant_id = @tenant_id::uuid
+        AND namespace = @namespace::text
+        AND name = @name::text
+        AND deleted_at IS NULL
+)
+UPDATE
+    v2_task_version
+SET
+    paused_at = now(),
+    paused_cron_behavior = @paused_cron_behavior::v2_paused_queue_behavior,
+    paused_scheduled_behavior = @paused_scheduled_behavior::v2_paused_queue_behavior,
+    paused_queue_ttl = @paused_queue_ttl::interval
+WHERE
+    id IN (SELECT id FROM roots)
+    OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots));
+
+-- name: UnpauseTaskVersion :exec
+-- Run under LockTaskVersionName in the same transaction, as PauseTaskVersion.
+WITH roots AS (
+    SELECT
+        id
+    FROM
+        v2_task_version
+    WHERE
+        tenant_id = @tenant_id::uuid
+        AND namespace = @namespace::text
+        AND name = @name::text
+        AND deleted_at IS NULL
+)
+UPDATE
+    v2_task_version
+SET
+    paused_at = NULL,
+    paused_cron_behavior = NULL,
+    paused_scheduled_behavior = NULL,
+    paused_queue_ttl = NULL
+WHERE
+    id IN (SELECT id FROM roots)
+    OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots));
 
 -- name: UpsertConcurrencyStrategy :exec
 -- A shared strategy is declared by the registrations that reference it; the latest declaration wins,

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -136,5 +138,91 @@ func TestPutTaskConfig(t *testing.T) {
 			require.NoError(t, pool.QueryRow(ctx, "SELECT max_runs FROM v2_concurrency_strategy WHERE tenant_id = $1", tenantID).Scan(&stored))
 			assert.Equal(t, maxRuns, stored)
 		}
+	})
+
+	t.Run("event triggers follow the latest version", func(t *testing.T) {
+		v1 := define("triggered", "v1", "service:a")
+		v1.EventTriggers = []string{"old"}
+		register(t, v1)
+
+		v2 := define("triggered", "v2", "service:a")
+		v2.EventTriggers = []string{"new"}
+		registered := register(t, v2)
+
+		// overwriting the older version does not bring its triggers back
+		v1.Checksum = uuid.NewString()
+		register(t, v1)
+
+		old, err := configs.ListForEventKey(ctx, tenantID, namespace, "old")
+		require.NoError(t, err)
+		assert.Empty(t, old)
+
+		current, err := configs.ListForEventKey(ctx, tenantID, namespace, "new")
+		require.NoError(t, err)
+		assert.Equal(t, []*repov2.TaskConfig{registered}, current)
+	})
+
+	t.Run("a new version of a paused definition is paused", func(t *testing.T) {
+		queries := sqlcv2.New()
+		register(t, define("paused", "v1", "service:a"))
+
+		require.NoError(t, queries.PauseTaskVersion(ctx, pool, sqlcv2.PauseTaskVersionParams{
+			TenantID: tenantID, Namespace: namespace, Name: "paused",
+			PausedCronBehavior: sqlcv2.V2PausedQueueBehaviorSKIP, PausedScheduledBehavior: sqlcv2.V2PausedQueueBehaviorQUEUE,
+			PausedQueueTtl: pgtype.Interval{Days: 1, Valid: true},
+		}))
+
+		register(t, define("paused", "v2", "service:a"))
+
+		row, err := queries.GetLatestTaskVersion(ctx, pool, sqlcv2.GetLatestTaskVersionParams{TenantID: tenantID, Namespace: namespace, Name: "paused"})
+		require.NoError(t, err)
+		assert.Equal(t, "v2", row.Version)
+		assert.True(t, row.PausedAt.Valid)
+	})
+
+	t.Run("a DAG is a definition per step and a shape", func(t *testing.T) {
+		step := func(id string, parents ...string) repov2.StepOpts {
+			return repov2.StepOpts{ReadableID: id, Parents: parents, TaskConfigOpts: define("", "", "service:"+id).TaskConfigOpts}
+		}
+		refund := step("refund")
+
+		opts := define("order", "", "")
+		opts.Steps, opts.OnFailure = []repov2.StepOpts{step("charge"), step("ship", "charge")}, &refund
+		dag := register(t, opts)
+
+		assert.True(t, dag.Durable)
+		assert.Equal(t, repository.DAGOrchestratorActionId("order"), dag.ActionID)
+
+		shape, err := sqlcv2.New().ListDAGSteps(ctx, pool, dag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []*sqlcv2.V2DagStep{
+			{DagTaskVersionID: dag.ID, ReadableID: "charge", TaskVersionID: latest(t, "order/charge").ID, Position: 0, ParentReadableIds: []string{}},
+			{DagTaskVersionID: dag.ID, ReadableID: "ship", TaskVersionID: latest(t, "order/ship").ID, Position: 1, ParentReadableIds: []string{"charge"}},
+			{DagTaskVersionID: dag.ID, ReadableID: "refund", TaskVersionID: latest(t, "order/refund").ID, Position: 2, ParentReadableIds: []string{}, IsOnFailure: true},
+		}, shape)
+
+		opts.Checksum, opts.Steps = uuid.NewString(), opts.Steps[:1]
+		register(t, opts)
+
+		_, err = configs.GetLatest(ctx, tenantID, namespace, "order/ship")
+		assert.ErrorIs(t, err, pgx.ErrNoRows, "a dropped step is no longer registered")
+	})
+
+	t.Run("a step added to an older DAG version does not become the latest", func(t *testing.T) {
+		dag := func(version string, readableIDs ...string) repov2.PutTaskConfigOpts {
+			opts := define("versioned-dag", version, "")
+
+			for _, id := range readableIDs {
+				opts.Steps = append(opts.Steps, repov2.StepOpts{ReadableID: id, TaskConfigOpts: define("", "", "service:"+version).TaskConfigOpts})
+			}
+
+			return opts
+		}
+
+		register(t, dag("v1", "a"))
+		register(t, dag("v2", "a", "b"))
+		register(t, dag("v1", "a", "b"))
+
+		assert.Equal(t, "service:v2", latest(t, "versioned-dag/b").ActionID)
 	})
 }
