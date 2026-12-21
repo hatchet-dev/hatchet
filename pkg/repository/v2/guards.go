@@ -7,6 +7,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// isUniqueViolation: err is Postgres's unique_violation on the named constraint.
+func isUniqueViolation(err error, constraint string) bool {
+	var pgErr *pgconn.PgError
+
+	return errors.As(err, &pgErr) && pgErr.Code == codeUniqueViolation && pgErr.ConstraintName == constraint
+}
+
 func guardCode(err error) string {
 	var refusal *guardError
 

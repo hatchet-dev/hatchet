@@ -47,7 +47,8 @@ type scheduler struct {
 	// plain counts each action's queued tasks in no concurrency group; a queue with none is
 	// served from what the groups admitted
 	plain map[string]int
-	// slotTypes counts each action's queued tasks by slot type
+	// slotTypes counts each action's queued tasks by slot type; a task counts under each type it
+	// requests
 	slotTypes map[string]map[string]int
 	// backoff are the retried tasks waiting for their retryAt, outside their queues
 	backoff map[uuid.UUID]*task
@@ -56,8 +57,11 @@ type scheduler struct {
 	// tombstones are the final tasks, by their final event's id
 	tombstones map[uuid.UUID]int64
 
+	// workers are the UP workers by topic, the key their events arrive under; byID is the same
+	// workers by their public id, the key tasks hold them by (task.workerID, task.slotWorker)
 	workers map[uuid.UUID]*worker
-	// gone are the downed workers, by their WORKER_DOWN's id
+	byID    map[uuid.UUID]*worker
+	// gone are the downed workers by topic, by their WORKER_DOWN's id
 	gone map[uuid.UUID]int64
 
 	// unrouted are the satisfied entries whose task has no routable durable stream yet
@@ -105,10 +109,13 @@ type task struct {
 	// versionID is the task's definition version, which a pause holds
 	versionID uuid.UUID
 	actionID  string
-	slotType  string
-	priority  int32
-	state     taskState
-	pending   pendingKind
+	// slots is what the task needs free on its worker: units by slot type (the version's slot
+	// request rows); durable: the task keeps a durable log
+	slots    map[string]int32
+	durable  bool
+	priority int32
+	state    taskState
+	pending  pendingKind
 
 	// lastEventID is the last event of the task's topic applied
 	lastEventID int64
@@ -151,7 +158,11 @@ type task struct {
 }
 
 type worker struct {
-	id uuid.UUID
+	// id is the worker's public handle (v2_worker.id): what assignments, the views and the
+	// dispatcher name. topic is its topic in the log (v2_worker.topic_id): what its events arrive
+	// under. The scheduler keeps the worker under both (scheduler.workers, scheduler.byID).
+	id    uuid.UUID
+	topic uuid.UUID
 	// processID holds the worker's action stream, Nil while only its durable stream is up
 	processID        uuid.UUID
 	durableProcessID *uuid.UUID
@@ -161,8 +172,11 @@ type worker struct {
 	max         map[string]int32
 	used        map[string]int32
 	lastEventID int64
-	// lastHeartbeatAt is the newest inserted_at of its UP and HEARTBEAT events
+	// lastHeartbeatAt is the newest inserted_at of its UP and HEARTBEAT events, seeded with the
+	// instant the loop went live, or a timeout before it for a worker loaded UP on a dead process
+	// (stale), which the first pass then downs
 	lastHeartbeatAt time.Time
+	stale           bool
 	// downing: a WORKER_DOWN verdict on it has not been read back
 	downing bool
 }
@@ -319,27 +333,29 @@ type picker struct {
 	openAt map[string]int
 }
 
-// demand is what decides how a task that is not sticky ranks the workers: its action, slot type
-// and desired labels (labelsKey).
+// demand is what decides how a task that is not sticky ranks the workers: its action, its slot
+// demand (slotsKey) and its desired labels (labelsKey).
 type demand struct {
 	actionID string
-	slotType string
+	slots    string
 	labels   string
 }
 
 // workerHeap is a max-heap of the workers that run an action and that a label set allows, by the
-// labels' rank of them, then free slots of one type, then position in id order.
+// labels' rank of them, then free units over the slot types the demand requests, then position in
+// id order.
 type workerHeap struct {
-	slotType string
-	entries  []heapEntry
+	slots   map[string]int32
+	entries []heapEntry
 }
 
 type heapEntry struct {
 	w    *worker
 	rank int
-	// pos is the worker's position in id order; room its free slots when last looked at
+	// pos is the worker's position in id order; room its free units over the demand's slot types
+	// when last looked at
 	pos  int
-	room int32
+	room int64
 }
 
 // versionPause is a definition version's pause state as of the event that last set it (a
@@ -383,6 +399,15 @@ type PoolOpts struct {
 	TailInterval time.Duration
 	// TailPage is how many rows one tail read returns at most.
 	TailPage int32
+	// WorkerRetention is how long a worker row that went down is kept before the owner of its
+	// namespace's partition deletes it (the API's worker list stops showing a down worker after 24
+	// hours, so a shorter window hides rows the list would still show). Zero disables the sweep.
+	WorkerRetention time.Duration
+	// IdlePollMax caps the backstop poll interval of an idle namespace (one with nothing queued,
+	// assigned or waiting whose last polls returned nothing): the interval doubles from
+	// TailInterval up to it while the namespace stays idle, and any wake-up for the namespace
+	// resets it. Zero polls every namespace at TailInterval.
+	IdlePollMax time.Duration
 }
 
 // SchedulingPool owns this process's share of the v2 partitions and runs one partitionManager per
@@ -416,8 +441,10 @@ const partitionCount = 64
 // margin (design 4.4, step 5).
 const catchUpWindow = 1 << 17
 
-// partitionManager is the input side of one owned partition, from its claim to its release: the
-// snapshot, the reader, the wake-up subscription, and the routing of rows to namespace loops.
+// partitionManager is the input side of one owned partition (design 4.4, 5.1, rev 6): the snapshot
+// its namespaces start from, the reader that polls every namespace's cursor in one batch, the
+// subscription to the partition's wake-ups, and the routing of every row to its namespace's loop by
+// tenant_namespace_id. It runs from the claim of the partition until its release.
 type partitionManager struct {
 	id int16
 	// grant is the claim this manager runs under; a partition that changed hands and came back
@@ -448,18 +475,28 @@ type partitionManager struct {
 	wake *wakeups
 	kick chan struct{}
 
+	// nextSweepAt is when the partition's worker rows are next swept (tend)
+	nextSweepAt time.Time
+
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
 // The partition reader (reader.go).
 
-// nsState is one namespace's cursor.
-//   - readPos: the largest id any read or wake-up has returned; new-row reads start here.
-//   - applied: every committed event at or below it has been returned. It moves up to readPos
-//     once a snapshot taken before a re-read of (applied, readPos] has an xmin at or past the xid
-//     taken after the read that set readPos: every transaction that could hold an id in the
-//     window has ended by then, so the re-read saw what it committed.
+// nsState is one namespace's cursor bookkeeping under the safe rule of the event-sourced scheduler
+// design (3.3, rev 6), ported from the tail POC's cmd/nskey (nsState, validated in B3). There is no
+// dense fast path: a namespace's ids are sparse (its rows interleave with every other namespace's
+// on the partition sequence), so applied passes readPos only through the snapshot rule.
+//
+// Positions:
+//   - readPos: the largest id any read, or any wake-up, of the namespace has returned. New-row
+//     reads start here.
+//   - applied: every committed event of the namespace with id <= applied has been returned. It
+//     advances once a snapshot taken before a re-read of (applied, readPos] has xmin >= the xid the
+//     reader assigned itself after the read that produced readPos: every transaction that could
+//     hold an id in the window had a lower xid and has ended, so whatever it committed was visible
+//     to the re-read, and the rest of the window is rolled-back ids or other namespaces' rows.
 type nsState struct {
 	applied int64
 	readPos int64
@@ -469,6 +506,15 @@ type nsState struct {
 	// reached: the namespace's log can end below it (its last event is older, or in flight), and
 	// then the rest of the way is confirmed by the same rule
 	horizon int64
+
+	// The polling tier (review block 15). A live namespace is hot, polled every backstop tick,
+	// until idleAfter consecutive polls returned nothing new while its loop had nothing queued,
+	// assigned or waiting; it is then idle and polled on an exponential schedule from twice the
+	// tick up to its cap. A wake-up carrying anything but heartbeats makes it hot again at once.
+	emptyPolls int
+	idle       bool
+	backoff    time.Duration
+	nextPollAt time.Time
 }
 
 // pendingRead is a read that moved readPos to m: the window below m clears once a clearing
@@ -478,16 +524,27 @@ type pendingRead struct {
 	bound uint64
 }
 
-// reader reads the logs of a partition's namespaces in one batched poll, each with its own cursor.
-// A wake-up's rows count as read, so a lost wake-up shows as a window the next poll re-reads. The
-// lock is for the ownership tick, which adds namespaces and reads positions.
+// reader is the owner's reader over the namespaces it serves on one partition (the POC's nsReader):
+// one batched poll for all of them, each with its own cursor. The rows a wake-up carries go through
+// observe: they count as read, so the backstop does not return them again, and a lost wake-up shows
+// as a window the next poll re-reads. The partition's input goroutine polls and observes; the
+// ownership tick adds namespaces placed since the claim and reads the positions, hence the lock.
 type reader struct {
 	mu sync.Mutex
 
 	page int32
+	// tick is the backstop interval, the unit of the idle tier's schedule; zero: no idle tier
+	tick time.Duration
 	// chunks are the chunk tables the next poll reads, from the previous poll
 	chunks []int64
-	ns     map[int64]*nsState
+	// draining are chunks that left the partition's open/closing list while a namespace this
+	// reader serves had not been read with them listed since: chunk id -> the namespaces still
+	// owed such a read. A sealed chunk's rows are all committed, but a namespace that was idle or
+	// busy when it sealed may not have read them (its wake-up may have been lost), and once the
+	// chunk is off the list no poll reads it; so a chunk stays listed until every namespace has
+	// polled with it listed (retain).
+	draining map[int64]map[int64]struct{}
+	ns       map[int64]*nsState
 	// order is the namespaces in the order their reads are queued, the same every poll
 	order []int64
 }
@@ -542,11 +599,18 @@ type namespaceManager struct {
 	// turnedAway: rows were kept from the loop while busy, so it calls onIdle once idle
 	turnedAway atomic.Bool
 	onIdle     func()
-	// registered: a checkpoint has written this process's consumer row for the namespace
-	registered bool
+	// registered: a checkpoint has written this process's consumer row for the namespace;
+	// checkpointed is the position it last wrote
+	registered   bool
+	checkpointed int64
 	// applied is the reader's confirmed position as of the last batch applied, which the
 	// checkpoint writes
 	applied atomic.Int64
+	// quiet: the loop is live with nothing queued, assigned or waiting, so the reader may poll its
+	// log on the idle schedule; hasWorkers bounds that schedule by the heartbeat timeout. Both are
+	// set by the loop after every batch and pass and read by the partition's input loop.
+	quiet      atomic.Bool
+	hasWorkers atomic.Bool
 
 	cancel context.CancelFunc
 	done   chan struct{}

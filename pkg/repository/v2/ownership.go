@@ -30,6 +30,27 @@ func (r *schedulerRepository) DeleteProcess(ctx context.Context, processID uuid.
 	return r.queries.DeleteProcess(ctx, r.pool, processID)
 }
 
+// ErrSweepContended is DeleteExpiredProcesses giving up for this tick: a partition row the delete's
+// cascade would touch is held by someone else (the expired owner's last batch, a claim, a roll,
+// another sweep), and the sweep never waits for a lock (v2_delete_expired_processes, NOWAIT).
+var ErrSweepContended = errors.New("a partition the sweep needs is locked")
+
+func (r *schedulerRepository) DeleteExpiredProcesses(ctx context.Context, expiredBefore time.Time) (int, error) {
+	deleted, err := r.queries.DeleteExpiredProcesses(ctx, r.pool, pgtype.Timestamptz{Time: expiredBefore, Valid: true})
+
+	if err != nil {
+		var pgErr *pgconn.PgError
+
+		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return 0, ErrSweepContended
+		}
+
+		return 0, err
+	}
+
+	return int(deleted), nil
+}
+
 func (r *schedulerRepository) ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error) {
 	owned, err := r.queries.ClaimPartitions(ctx, r.pool, sqlcv2.ClaimPartitionsParams{ProcessID: processID, Ttl: interval(ttl)})
 
@@ -100,7 +121,27 @@ func (r *schedulerRepository) ListNamespaces(ctx context.Context, partitionIDs [
 	res := make([]Namespace, len(rows))
 
 	for i, row := range rows {
-		res[i] = Namespace{ID: row.ID.Int64, TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID}
+		res[i] = Namespace{ID: row.ID, TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID}
+	}
+
+	return res, nil
+}
+
+func (r *schedulerRepository) ListAllNamespaces(ctx context.Context) ([]Namespace, error) {
+	rows, err := r.queries.ListTenantPartitions(ctx, r.pool)
+
+	if err != nil {
+		return nil, err
+	}
+
+	res := make([]Namespace, 0, len(rows))
+
+	for _, row := range rows {
+		if row.State != sqlcv2.V2NamespaceStateACTIVE {
+			continue
+		}
+
+		res = append(res, Namespace{ID: row.ID, TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID})
 	}
 
 	return res, nil
@@ -254,6 +295,16 @@ func (r *schedulerRepository) rollPartition(ctx context.Context, processID uuid.
 	return true, tx.Commit(ctx)
 }
 
+func (r *schedulerRepository) OldestClosingChunkAge(ctx context.Context) (time.Duration, error) {
+	seconds, err := r.queries.OldestClosingChunkAge(ctx, r.pool)
+
+	if err != nil {
+		return 0, fmt.Errorf("could not read oldest closing chunk: %w", err)
+	}
+
+	return time.Duration(seconds * float64(time.Second)), nil
+}
+
 func (r *schedulerRepository) EnsureFinalizedPartitions(ctx context.Context) error {
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 
@@ -264,8 +315,9 @@ func (r *schedulerRepository) EnsureFinalizedPartitions(ctx context.Context) err
 			return fmt.Errorf("could not create finalized view partition for %s: %w", day.Format(time.DateOnly), err)
 		}
 
-		if _, err := r.queries.CreateOlapEventPartition(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
-			return fmt.Errorf("could not create event list partition for %s: %w", day.Format(time.DateOnly), err)
+		// the OLAP read tables' partitions (05b-olap-core.md) live by the same calendar
+		if _, err := r.queries.CreateOLAPPartitions(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
+			return fmt.Errorf("could not create the OLAP partitions for %s: %w", day.Format(time.DateOnly), err)
 		}
 	}
 

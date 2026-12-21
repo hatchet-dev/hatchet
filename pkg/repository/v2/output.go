@@ -21,9 +21,10 @@ func TaskName(displayName, actionID string) string {
 		return ""
 	}
 
-	// a DAG step, "<dag name>/<readable id>": the action id ends with the readable id
-	if i := strings.LastIndexByte(actionID, ':'); i >= 0 && strings.HasSuffix(displayName, "/"+actionID[i+1:]) {
-		return actionID[i+1:]
+	// a DAG step, "<dag name>/<readable id>": the action id ends with the readable id, which the SDK
+	// may have lowercased in the action (the Go SDK does); the name keeps the id as written
+	if i, j := strings.LastIndexByte(actionID, ':'), strings.LastIndexByte(displayName, '/'); i >= 0 && j >= 0 && strings.EqualFold(displayName[j+1:], actionID[i+1:]) {
+		return displayName[j+1:]
 	}
 
 	n := len(displayName)

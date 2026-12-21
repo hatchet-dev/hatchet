@@ -3,6 +3,7 @@ package v2
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"time"
 
@@ -131,7 +132,7 @@ func (p *partitionManager) tail(ctx context.Context) error {
 		return err
 	}
 
-	r := newReader(p.opts.TailPage, res.Chunks)
+	r := newTieredReader(p.opts.TailPage, p.opts.TailInterval, res.Chunks)
 	p.startLoops(ctx, r, loops, snap)
 
 	p.mu.Lock()
@@ -213,7 +214,7 @@ func (p *partitionManager) tail(ctx context.Context) error {
 }
 
 // takeWakeups hands the held wake-ups to the namespaces accepting rows, and reads the log of
-// those whose wake-ups went past the limit.
+// those whose wake-ups went past the limit (hot from here on: their rows are in the log).
 func (p *partitionManager) takeWakeups(ctx context.Context, r *reader) error {
 	rows, read := p.wake.take(p.accepting())
 	p.dispatch(r, r.observe(rows))
@@ -222,20 +223,21 @@ func (p *partitionManager) takeWakeups(ctx context.Context, r *reader) error {
 		return nil
 	}
 
+	r.promote(read)
 	_, err := p.poll(ctx, r, false)
 
 	return err
 }
 
-// poll reads the log of every namespace accepting rows and hands them what it returned, returning
-// how many namespaces got rows. A namespace whose page came back full has more in the log: it is
-// read again once it accepts rows. A backstop poll also owes a read to the namespaces it skipped:
-// they were busy, and the backstop is how their applied positions advance.
+// poll reads the log of every namespace accepting rows and due, and hands them what it returned,
+// returning how many namespaces got rows. A namespace whose page came back full has more in the
+// log: it is read again once it accepts rows. A backstop poll also owes a read to the namespaces
+// it skipped: they were busy, and the backstop is how their applied positions advance.
 func (p *partitionManager) poll(ctx context.Context, r *reader, backstop bool) (int, error) {
 	accepting := p.accepting()
 	var skipped []int64
 
-	rows, err := r.poll(ctx, p.repo.Scheduler(), p.id, func(tenantNamespaceID int64) bool {
+	rows, err := r.pollTiered(ctx, p.repo.Scheduler(), p.id, func(tenantNamespaceID int64) bool {
 		ok := accepting(tenantNamespaceID)
 
 		if !ok {
@@ -243,7 +245,7 @@ func (p *partitionManager) poll(ctx context.Context, r *reader, backstop bool) (
 		}
 
 		return ok
-	})
+	}, p.idleness(), time.Now())
 
 	if err != nil {
 		return 0, err
@@ -294,6 +296,37 @@ func (p *partitionManager) accepting() func(tenantNamespaceID int64) bool {
 		m, ok := loops[tenantNamespaceID]
 
 		return !ok || m.accepting()
+	}
+}
+
+// idleness is the reader's view of the loops for the idle tier: a loop with nothing queued,
+// assigned or waiting is quiet, and may go unpolled for up to IdlePollMax; one with UP workers for
+// a third of the heartbeat timeout at most, so that a heartbeat whose wake-up was lost is still
+// read before the worker is judged silent (the SDKs heartbeat every few seconds). The loops are
+// copied as in accepting, for the same lock-order reason.
+func (p *partitionManager) idleness() idleness {
+	if p.opts.IdlePollMax <= 0 {
+		return alwaysHot
+	}
+
+	p.mu.Lock()
+	loops := maps.Clone(p.loops)
+	p.mu.Unlock()
+
+	return func(tenantNamespaceID int64) (time.Duration, bool) {
+		m, ok := loops[tenantNamespaceID]
+
+		if !ok || !m.quiet.Load() {
+			return 0, false
+		}
+
+		cap := p.opts.IdlePollMax
+
+		if m.hasWorkers.Load() && p.opts.HeartbeatTimeout > 0 {
+			cap = min(cap, p.opts.HeartbeatTimeout/3)
+		}
+
+		return cap, true
 	}
 }
 
@@ -348,9 +381,11 @@ func (p *partitionManager) unregister(loops []*namespaceManager) {
 	}
 }
 
-// startLoops gives each registered loop its cursor (the predecessor's position, else a bounded
-// distance below the horizon) and starts it. A loop a rebuild has replaced since it was registered
-// is skipped: two loops of one namespace would each count the slots.
+// startLoops starts registered loops from the snapshot, under the lock: each gets its cursor in
+// the reader (the predecessor's OWNER position, else a bounded distance below the horizon; design
+// 4.4) and its goroutine. A loop a rebuild of the partition has replaced since it was registered
+// is skipped (the replacement runs; two loops of one namespace would each account the slots). The
+// PRIMARY rows are inserted once the lock is released.
 func (p *partitionManager) startLoops(ctx context.Context, r *reader, loops []*namespaceManager, snap *repov2.PartitionSnapshot) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -385,7 +420,78 @@ func (p *partitionManager) tend(ctx context.Context, namespaces []repov2.Namespa
 
 	p.addNamespaces(ctx, namespaces)
 
-	return true, p.checkpoint(ctx)
+	if err := p.checkpoint(ctx); err != nil {
+		return true, err
+	}
+
+	return true, p.sweepWorkers(ctx)
+}
+
+// sweepBatch is how many worker rows one sweep statement deletes at most, and sweepBatches how
+// many statements one tick runs: a backlog is worked off over ticks, each statement short.
+// sweepInterval is how often a partition with no backlog is swept: rows age past a retention of
+// hours, so a minute of lag costs nothing and an idle partition costs one statement a minute.
+const (
+	sweepBatch    = 1000
+	sweepBatches  = 8
+	sweepInterval = time.Minute
+)
+
+// sweepWorkers deletes the partition's worker rows that have been down longer than the retention
+// window, in bounded batches behind the fence (design: review block 10). Each batch is its own
+// short transaction that never waits on a worker row (SKIP LOCKED) and takes every worker row
+// before its children, as every writer of worker rows does, so a registration, a heartbeat or a
+// WORKER_DOWN on a row the sweep is deleting waits for one batch at most, no cycle through child
+// rows exists, and the sweep waits only for the fence, holding nothing; the owner of a partition
+// is the only sweeper of its rows, and a sweeper that lost the
+// partition is refused by the fence. The tick's lease is not held up: the whole sweep is bounded
+// by one interval. A partition left with a backlog (the last batch was full) is swept again next
+// tick, one with none in sweepInterval.
+func (p *partitionManager) sweepWorkers(ctx context.Context) error {
+	if p.opts.WorkerRetention <= 0 {
+		return nil
+	}
+
+	now := time.Now()
+
+	if now.Before(p.nextSweepAt) {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, p.opts.OwnershipInterval)
+	defer cancel()
+
+	cutoff := now.Add(-p.opts.WorkerRetention)
+	deleted, backlog := 0, false
+
+	for range sweepBatches {
+		n, err := p.repo.Scheduler().SweepInactiveWorkers(ctx, p.grant, p.processID, cutoff, sweepBatch)
+
+		if err != nil {
+			if deleted > 0 {
+				p.l.Info().Int16("partition_id", p.id).Int("deleted", deleted).Msg("v2 scheduler: deleted worker rows past retention")
+			}
+
+			return fmt.Errorf("worker sweep: %w", err)
+		}
+
+		deleted += n
+		backlog = n >= sweepBatch
+
+		if !backlog {
+			break
+		}
+	}
+
+	if !backlog {
+		p.nextSweepAt = now.Add(sweepInterval)
+	}
+
+	if deleted > 0 {
+		p.l.Info().Int16("partition_id", p.id).Int("deleted", deleted).Msg("v2 scheduler: deleted worker rows past retention")
+	}
+
+	return nil
 }
 
 // addNamespaces starts loops for namespaces placed on the partition since it was claimed: each
@@ -432,23 +538,21 @@ func (p *partitionManager) addNamespaces(ctx context.Context, namespaces []repov
 }
 
 // checkpoint writes each namespace's applied position into the process's PRIMARY row for it (design
-// 3.3): the namespace's own position, not a partition-wide one.
+// 3.3): the namespace's own position, not a partition-wide one. A namespace whose position has not
+// moved since its last checkpoint is skipped: an idle namespace costs the tick nothing.
 func (p *partitionManager) checkpoint(ctx context.Context) error {
 	var positions []repov2.NamespacePosition
-	var added []*namespaceManager
+	var written []*namespaceManager
 
 	for _, m := range valuesOf(&p.mu, p.loops) {
 		applied := m.applied.Load()
 
-		if applied <= 0 {
+		if applied <= 0 || (m.registered && applied == m.checkpointed) {
 			continue
 		}
 
 		positions = append(positions, repov2.NamespacePosition{Namespace: m.ns, Applied: applied, New: !m.registered})
-
-		if !m.registered {
-			added = append(added, m)
-		}
+		written = append(written, m)
 	}
 
 	if len(positions) == 0 {
@@ -460,8 +564,9 @@ func (p *partitionManager) checkpoint(ctx context.Context) error {
 		return err
 	}
 
-	for _, m := range added {
+	for i, m := range written {
 		m.registered = true
+		m.checkpointed = positions[i].Applied
 	}
 
 	return nil

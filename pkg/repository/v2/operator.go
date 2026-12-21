@@ -100,7 +100,7 @@ func (r *viewController) PutWorkerActions(ctx context.Context, tenantID uuid.UUI
 
 		added, removed = len(adds), len(removes)
 
-		return r.putActions(ctx, p, w, tenantID, namespace, workerID, set, locked.IsPaused, adds, removes)
+		return r.putActions(ctx, p, w, tenantID, namespace, workerID, locked.TopicID, set, locked.IsPaused, adds, removes)
 	})
 
 	return added, removed, err
@@ -126,12 +126,12 @@ func (r *viewController) PauseWorker(ctx context.Context, tenantID uuid.UUID, na
 			set[a] = true
 		}
 
-		return r.putActions(ctx, p, w, tenantID, namespace, workerID, set, paused, nil, nil)
+		return r.putActions(ctx, p, w, tenantID, namespace, workerID, locked.TopicID, set, paused, nil, nil)
 	})
 }
 
-// putActions queues WORKER_ACTIONS_PUT and its projections onto p.
-func (r *viewController) putActions(ctx context.Context, p *Pipeline, w *wakeup, tenantID uuid.UUID, namespace string, workerID uuid.UUID, set map[string]bool, paused bool, adds, removes []string) error {
+// putActions queues WORKER_ACTIONS_PUT, on the worker's topic, and its projections onto p.
+func (r *viewController) putActions(ctx context.Context, p *Pipeline, w *wakeup, tenantID uuid.UUID, namespace string, workerID, topicID uuid.UUID, set map[string]bool, paused bool, adds, removes []string) error {
 	header := WorkerHeader{At: time.Now()}
 
 	if !paused {
@@ -143,7 +143,7 @@ func (r *viewController) putActions(ctx context.Context, p *Pipeline, w *wakeup,
 		slices.Sort(header.Actions)
 	}
 
-	if err := w.append(ctx, r.log, p, workerID, EventKindWorkerActionsPut, header, nil); err != nil {
+	if err := w.append(ctx, r.log, p, topicID, EventKindWorkerActionsPut, header, nil); err != nil {
 		return err
 	}
 

@@ -94,6 +94,7 @@ export function SidePanel() {
     >
       {maybeContent && isOpen && (
         <>
+          {/* TODO: move to useResizableWidth (needs left-edge resizing) */}
           <div
             className={cn(
               'absolute bottom-0 left-0 top-0 z-10 w-1 cursor-col-resize transition-colors hover:bg-blue-500/20',

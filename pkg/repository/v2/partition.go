@@ -29,22 +29,11 @@ func (c *PartitionCache) Run(ctx context.Context, interval time.Duration) {
 
 	defer c.running.Store(false)
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		if c.tenants.Any(ctx) {
-			if err := c.Refresh(ctx); err != nil && ctx.Err() == nil {
-				c.shared.l.Error().Err(err).Msg("v2: could not refresh partition cache")
-			}
+	TickIfAnyTenant(ctx, c.tenants, interval, func(ctx context.Context) {
+		if err := c.Refresh(ctx); err != nil && ctx.Err() == nil {
+			c.shared.l.Error().Err(err).Msg("v2: could not refresh partition cache")
 		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	})
 }
 
 func (c *PartitionCache) Refresh(ctx context.Context) error {
@@ -94,18 +83,22 @@ func (c *PartitionCache) refreshLocked(ctx context.Context) error {
 	}
 
 	namespaces := make(map[namespaceKey]namespacePlacement, len(placements))
+	byID := make(map[int64]namespaceKey, len(placements))
 
 	for _, p := range placements {
 		if p.State != sqlcv2.V2NamespaceStateACTIVE {
 			continue
 		}
 
-		namespaces[namespaceKey{tenantID: p.TenantID, namespace: p.Namespace}] = namespacePlacement{partitionID: p.PartitionID, tenantNamespaceID: p.ID.Int64}
+		key := namespaceKey{tenantID: p.TenantID, namespace: p.Namespace}
+		namespaces[key] = namespacePlacement{partitionID: p.PartitionID, tenantNamespaceID: p.ID}
+		byID[p.ID] = key
 	}
 
 	c.mu.Lock()
 	c.active = active
 	c.namespaces = namespaces
+	c.byID = byID
 	c.lastRefresh = time.Now()
 	c.mu.Unlock()
 
@@ -115,50 +108,79 @@ func (c *PartitionCache) refreshLocked(ctx context.Context) error {
 // ErrNamespaceNotPlaced means no scheduler has placed the namespace on a partition yet.
 var ErrNamespaceNotPlaced = fmt.Errorf("namespace is not placed on a partition yet")
 
-// Resolve returns where to write an event of the namespace, from a copy refreshed at most
-// maxCacheAge ago.
+// Resolve returns where to write an event of the namespace, from the process's copy, which Run
+// keeps about a second behind the database. A write into a chunk that was sealed since the copy was
+// read fails with V2C01.
 func (c *PartitionCache) Resolve(ctx context.Context, tenantID uuid.UUID, namespace string) (Placement, error) {
-	p, refreshed, ok := c.lookup(tenantID, namespace)
-
-	if ok && time.Since(refreshed) <= maxCacheAge {
+	if p, ok := c.lookup(tenantID, namespace); ok {
 		return p, nil
 	}
 
-	// a hit from a copy past the bound is refreshed first; a namespace this process has not seen
-	// is looked up again, at most a few times a second
-	maxAge := 200 * time.Millisecond
-
-	if ok {
-		maxAge = maxCacheAge
-	}
-
-	if err := c.refreshIfOlder(ctx, maxAge); err != nil {
+	// a namespace the copy does not hold may have been placed since the last refresh: read again,
+	// at most a few times a second
+	if err := c.refreshIfOlder(ctx, 200*time.Millisecond); err != nil {
 		return Placement{}, err
 	}
 
-	if p, _, ok := c.lookup(tenantID, namespace); ok {
+	if p, ok := c.lookup(tenantID, namespace); ok {
 		return p, nil
 	}
 
 	return Placement{}, fmt.Errorf("%w: tenant %s namespace %s", ErrNamespaceNotPlaced, tenantID, namespace)
 }
 
-// lookup returns the namespace's placement and when the copy it came from was read.
-func (c *PartitionCache) lookup(tenantID uuid.UUID, namespace string) (Placement, time.Time, bool) {
+// ResolveID is Resolve for a row that names its namespace by surrogate (v2_tenant_namespace.id, as
+// the run-side views do): the placement and the namespace's name. A surrogate that is not one of
+// tenantID's namespaces is not found: the row's tenant and its namespace must agree. The caller's
+// right to the tenant is not checked here; the API's authorization does that against the tenant
+// the row names (api/v1/server/authz).
+func (c *PartitionCache) ResolveID(ctx context.Context, tenantID uuid.UUID, tenantNamespaceID int64) (Placement, string, error) {
+	key, ok := c.keyOf(tenantID, tenantNamespaceID)
+
+	if !ok {
+		if err := c.refreshIfOlder(ctx, 200*time.Millisecond); err != nil {
+			return Placement{}, "", err
+		}
+
+		if key, ok = c.keyOf(tenantID, tenantNamespaceID); !ok {
+			return Placement{}, "", fmt.Errorf("%w: tenant %s namespace id %d", ErrNamespaceNotPlaced, tenantID, tenantNamespaceID)
+		}
+	}
+
+	p, err := c.Resolve(ctx, key.tenantID, key.namespace)
+
+	return p, key.namespace, err
+}
+
+// keyOf is the (tenant, namespace) a surrogate stands for, when it is one of the tenant's.
+func (c *PartitionCache) keyOf(tenantID uuid.UUID, tenantNamespaceID int64) (namespaceKey, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	key, ok := c.byID[tenantNamespaceID]
+
+	if !ok || key.tenantID != tenantID {
+		return namespaceKey{}, false
+	}
+
+	return key, true
+}
+
+func (c *PartitionCache) lookup(tenantID uuid.UUID, namespace string) (Placement, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	ns, ok := c.namespaces[namespaceKey{tenantID: tenantID, namespace: namespace}]
 
 	if !ok {
-		return Placement{}, time.Time{}, false
+		return Placement{}, false
 	}
 
 	chunkID, ok := c.active[ns.partitionID]
 
 	if !ok {
-		return Placement{}, time.Time{}, false
+		return Placement{}, false
 	}
 
-	return Placement{PartitionID: ns.partitionID, TenantNamespaceID: ns.tenantNamespaceID, ChunkID: chunkID, EventSequence: sqlcv2.EventSequenceName(ns.partitionID)}, c.lastRefresh, true
+	return Placement{PartitionID: ns.partitionID, TenantNamespaceID: ns.tenantNamespaceID, ChunkID: chunkID, EventSequence: sqlcv2.EventSequenceName(ns.partitionID)}, true
 }

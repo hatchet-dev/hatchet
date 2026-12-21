@@ -48,6 +48,10 @@ func (t *TasksService) V1TaskGetPointMetrics(ctx echo.Context, request gen.V1Tas
 		lowerBound = lowerBound.Truncate(24 * time.Hour)
 	}
 
+	if t.isV2(ctx.Request().Context(), tenantId) {
+		return t.pointMetricsV2(ctx.Request().Context(), tenantId, lowerBound, upperBound, bucketInterval)
+	}
+
 	metrics, err := t.config.V1.OLAP().GetTaskPointMetrics(ctx.Request().Context(), tenantId, &lowerBound, &upperBound, bucketInterval)
 
 	if err != nil {

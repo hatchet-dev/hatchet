@@ -38,7 +38,12 @@ func TestPickerPicksWhatTheScanPicks(t *testing.T) {
 		p := newPicker(workers)
 
 		for n := range 60 {
-			task := &task{actionID: actions[rng.IntN(3)], slotType: slotTypes[rng.IntN(2)]}
+			// one or two units of a type, now and then of both types
+			task := &task{actionID: actions[rng.IntN(3)], slots: map[string]int32{slotTypes[rng.IntN(2)]: 1 + rng.Int32N(2)}}
+
+			if rng.IntN(4) == 0 {
+				task.slots[slotTypes[0]], task.slots[slotTypes[1]] = 1, 1
+			}
 
 			for range rng.IntN(3) {
 				v := rng.Int32N(4)
@@ -51,7 +56,7 @@ func TestPickerPicksWhatTheScanPicks(t *testing.T) {
 			require.Equal(t, want, p.pick(task), "round %d task %d", round, n)
 
 			if want != nil {
-				want.used[task.slotType]++
+				want.take(task.slots)
 			}
 		}
 	}

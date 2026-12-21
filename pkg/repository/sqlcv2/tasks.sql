@@ -247,7 +247,13 @@ SELECT
     v.execution_timeout,
     t.sticky,
     t.desired_worker_id,
-    t.desired_worker_labels
+    t.desired_worker_labels,
+    (
+        SELECT COALESCE(jsonb_object_agg(r.slot_type, r.units), '{}'::jsonb)
+        FROM v2_task_version_slot_request r
+        WHERE r.task_version_id = v.id
+    )::jsonb AS slots,
+    EXISTS (SELECT 1 FROM v2_dag_version dv WHERE dv.task_version_id = v.id)::boolean AS is_dag
 FROM
     v2_active_runs t
 JOIN
@@ -369,7 +375,7 @@ WITH inputs AS (
 ), claims AS (
     INSERT INTO v2_idempotency_key (
         tenant_id,
-        namespace,
+        tenant_namespace_id,
         last_event_id,
         chunk_ranges,
         key,
@@ -378,7 +384,7 @@ WITH inputs AS (
     )
     SELECT
         @tenant_id::uuid,
-        @namespace::text,
+        @tenant_namespace_id::bigint,
         0,
         '{}'::int8multirange,
         key,
@@ -386,7 +392,7 @@ WITH inputs AS (
         task_id
     FROM
         inputs
-    ON CONFLICT (tenant_id, namespace, key) DO UPDATE
+    ON CONFLICT (tenant_namespace_id, key) DO UPDATE
     SET
         expires_at = CASE
             WHEN v2_idempotency_key.expires_at <= NOW() THEN EXCLUDED.expires_at
@@ -419,8 +425,7 @@ SET
     last_event_id = currval((@event_sequence::text)::regclass),
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
-    tenant_id = @tenant_id::uuid
-    AND namespace = @namespace::text
+    tenant_namespace_id = @tenant_namespace_id::bigint
     AND key = @key::text
     AND claimed_by_task_id = @task_id::uuid
     AND last_event_id < currval((@event_sequence::text)::regclass);
@@ -433,23 +438,26 @@ WHERE
 DELETE FROM
     v2_idempotency_key
 WHERE
-    tenant_id = @tenant_id::uuid
-    AND namespace = @namespace::text
+    tenant_namespace_id = @tenant_namespace_id::bigint
     AND key = ANY(@keys::text[])
     AND claimed_by_task_id = ANY(@task_ids::uuid[]);
 
 -- name: GetIdempotencyKeyHolder :one
 -- The run that holds a key: the child a parent spawned under a spawn key, for a trigger that
--- repeats the spawn after the parent ended (FindChild). An expired key holds nothing.
+-- repeats the spawn after the parent ended (FindChild). An expired key holds nothing. The namespace
+-- row gives the surrogate, not the placement cache: a paused or migrating namespace is not placed
+-- but keeps its runs and their keys.
 SELECT
-    claimed_by_task_id
+    k.claimed_by_task_id
 FROM
-    v2_idempotency_key
+    v2_idempotency_key k
+JOIN
+    v2_tenant_namespace ns ON ns.id = k.tenant_namespace_id
 WHERE
-    tenant_id = @tenant_id::uuid
-    AND namespace = @namespace::text
-    AND key = @key::text
-    AND expires_at > NOW();
+    ns.tenant_id = @tenant_id::uuid
+    AND ns.namespace = @namespace::text
+    AND k.key = @key::text
+    AND k.expires_at > NOW();
 
 -- name: ReleaseIdempotencyKey :batchexec
 -- v1's ReleaseIdempotencyKeys for one task, in the batch that finalizes it, before FinalizeTask
@@ -461,30 +469,26 @@ USING
     v2_active_runs t
 JOIN
     v2_task_version v ON v.id = t.task_version_id
-JOIN
-    v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id
 WHERE
     t.id = @id::uuid
     AND t.idempotency_key IS NOT NULL
     AND v.idempotency_method = 'STATUS'
-    AND k.tenant_id = t.tenant_id
-    AND k.namespace = ns.namespace
+    AND k.tenant_namespace_id = t.tenant_namespace_id
     AND k.key = t.idempotency_key
     AND k.claimed_by_task_id = t.id;
 
 -- name: EvictExpiredIdempotencyKeys :exec
--- v1's CleanUpExpiredIdempotencyKeys, for the (tenant, namespace) pairs placed on the partitions a
--- roller tick owns, through v2_idempotency_key_expires_at_idx (tenant_id, namespace, expires_at): a
--- roller touches only the namespaces it owns, so a tenant with namespaces on two partitions is swept
--- once per namespace.
+-- v1's CleanUpExpiredIdempotencyKeys, for the namespaces placed on the partitions a roller tick
+-- owns, through v2_idempotency_key_expires_at_idx (tenant_namespace_id, expires_at): a roller
+-- touches only the namespaces it owns, so a tenant with namespaces on two partitions is swept once
+-- per namespace.
 DELETE FROM
     v2_idempotency_key k
 USING
     v2_tenant_namespace n
 WHERE
     n.partition_id = ANY(@partition_ids::smallint[])
-    AND k.tenant_id = n.tenant_id
-    AND k.namespace = n.namespace
+    AND k.tenant_namespace_id = n.id
     AND k.expires_at < NOW();
 
 -- name: ListRuns :many
@@ -555,7 +559,7 @@ LIMIT 1;
 -- name: ListRunIDs :many
 -- The API's run list: the ids of a tenant's runs created in [id_from, id_until), live or finalized,
 -- newest first. Runs are DAG runs and standalone tasks, or with only_tasks every task but a DAG
--- run. statuses are v1's (QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED); additional_metadata
+-- run. statuses are v1's (QUEUED, RUNNING, EVICTED, COMPLETED, FAILED, CANCELLED); additional_metadata
 -- must be contained in the run's. task_version_ids are workflow ids: a run matches when its
 -- version, or its DAG's, has the name of one of them, whatever its version.
 WITH candidates AS (
@@ -614,6 +618,7 @@ WHERE
             -- a DAG run is held by its operator from its assignment on, and queued until a step starts
             WHEN c.root_task_id = c.id AND EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id) THEN CASE WHEN c.first_step_started_at IS NULL THEN 'QUEUED' ELSE 'RUNNING' END
             WHEN c.status IN ('ASSIGNED', 'RUNNING') THEN 'RUNNING'
+            WHEN c.status = 'EVICTED' THEN 'EVICTED'
             ELSE 'QUEUED'
         END = ANY(sqlc.narg('statuses')::text[])
     )

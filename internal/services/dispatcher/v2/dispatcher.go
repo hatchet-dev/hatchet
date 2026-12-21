@@ -25,7 +25,6 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	"github.com/hatchet-dev/hatchet/internal/syncx"
-	"github.com/hatchet-dev/hatchet/pkg/repository"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -46,8 +45,6 @@ type inflightTask struct {
 	// stored under
 	taskName  string
 	isDurable bool
-	// dagRun: the task is a DAG run, whose operator replays its log by other means (operator.go)
-	dagRun bool
 	// attempt is the assignment this entry is for; a report from another attempt is not applied
 	// to it
 	attempt int32
@@ -64,28 +61,37 @@ type inflightTask struct {
 	invocationCount int32
 	nextNodeID      int64
 	// replays: an earlier invocation wrote to the task's log, so this one has to replay it. Its
-	// requests resolve against log, read on the first of them, in node order: replayed is the
-	// last node resolved, and nextNodeID the log's last node until the replay reaches it.
-	replays  bool
-	log      map[int64]*repov2.DurableLogEntry
-	replayed int64
-	// unreleased are the satisfied entries whose results the replay has yet to release, in the
-	// order they were satisfied (releaseInOrder); held their nodes, which nothing else sends
-	unreleased     []*repov2.DurableLogEntry
-	unreleasedNode map[int64]bool
-	// live completions go out in their satisfied order (deliverInOrder) once ordersKnown, which
-	// the assignment tells: sentOrder is the last one sent, held the ones that came early, and
-	// gapWait whether a wait for the ones missing before them is on
-	ordersKnown bool
-	sentOrder   int64
-	held        map[int64]*repov2.SatisfiedEntry
-	gapWait     bool
-	// spawned are the spawn keys (durableSpawnKey) this invocation has spawned under: a spawn that
-	// names one of them again resolves to that spawn's entry
+	// requests resolve against log, read on the first of them, in node order over replayOrder
+	// (the current generation's log: the entries that are not superseded): replayAt is the next
+	// one to resolve, and nextNodeID the log's last node until the replay reaches its end.
+	replays     bool
+	log         map[int64]*repov2.DurableLogEntry
+	replayOrder []int64
+	replayAt    int
+	// spawned are the child keys this invocation has spawned under: a spawn that names one of
+	// them again resolves to that spawn's entry. indexed are the child indices spawned under, by
+	// this invocation or in the log: a spawn naming one again resolves to that spawn's entry, or
+	// is a non-determinism when it asks for something else (v1's child index)
 	spawned map[string]bool
+	indexed map[int32]bool
 	// inherited: the log held entries when the task came to this process, which an earlier
 	// invocation or a replay wrote
 	inherited bool
+	// handed are the nodes the current invocation has been handed: every ack this process sent
+	// it, and the entries it wrote before the task came to this process (loadLog). pending are
+	// the results the log held for the entries it replays, in the order they were satisfied in
+	// (their DURABLE_ENTRY_SATISFIED event): one is delivered once its node is handed and every
+	// result before it is delivered (release), as v1's deliverOrdered released by satisfied
+	// order, since the SDK resumes its coroutines in the order completions arrive and a replay
+	// has to resume them in the order the first run did. early are the completions routed here
+	// live for nodes not handed yet, by node: delivered when the node is, in arrival order; one
+	// for a node the invocation never asks for (a node a reset superseded, whose child finished
+	// late) is never delivered and blocks nothing, as v1 delivers only what the invocation
+	// registered
+	handed   map[int64]bool
+	pending  []*pendingDelivery
+	early    map[int64]*pendingDelivery
+	arrivals int64
 
 	// start is the worker's start report while it is held back (see startLinger)
 	startMu sync.Mutex
@@ -129,9 +135,7 @@ type Dispatcher struct {
 	pubsub    msgqueue.PubSub
 	l         *zerolog.Logger
 	processID uuid.UUID
-
-	// registered is set once the process row exists; only then is there anything to clean up
-	registered atomic.Bool
+	process   *repov2.ProcessRegistration
 
 	// startLinger is how long a worker's start report is held back before it is written. A
 	// short task's final report arrives within microseconds of its start report, and the two
@@ -161,6 +165,7 @@ type Dispatcher struct {
 // no assignment can reach it.
 func New(repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger) *Dispatcher {
 	d := &Dispatcher{repo: repo, pubsub: pubsub, l: l, processID: uuid.New(), startLinger: DefaultStartLinger}
+	d.process = repov2.NewProcessRegistration(repo.Scheduler(), d.processID, repov2.ProcessKindDispatcher)
 	d.runs = newRunWatcher(d)
 
 	return d
@@ -193,21 +198,7 @@ func (d *Dispatcher) Start(ctx context.Context) (func() error, error) {
 
 	go func() {
 		defer wg.Done()
-
-		ticker := time.NewTicker(processHeartbeatInterval)
-		defer ticker.Stop()
-
-		for {
-			if d.repo.Tenants().Any(ctx) {
-				d.heartbeat(ctx)
-			}
-
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
+		repov2.TickIfAnyTenant(ctx, d.repo.Tenants(), processHeartbeatInterval, d.heartbeat)
 	}()
 
 	go func() {
@@ -249,25 +240,14 @@ func (d *Dispatcher) Start(ctx context.Context) (func() error, error) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 
-		// a process that never registered (no v2 tenant) has no row to delete
-		if !d.registered.Load() {
-			return nil
-		}
-
-		return d.repo.Scheduler().DeleteProcess(cleanupCtx, d.processID)
+		return d.process.Delete(cleanupCtx)
 	}, nil
 }
 
 func (d *Dispatcher) heartbeat(ctx context.Context) {
-	if err := d.repo.Scheduler().HeartbeatProcess(ctx, d.processID, repov2.ProcessKindDispatcher, processTTL); err != nil {
-		if ctx.Err() == nil {
-			d.l.Error().Err(err).Msg("v2 dispatcher: heartbeat failed")
-		}
-
-		return
+	if err := d.process.Heartbeat(ctx, processTTL); err != nil && ctx.Err() == nil {
+		d.l.Error().Err(err).Msg("v2 dispatcher: heartbeat failed")
 	}
-
-	d.registered.Store(true)
 }
 
 // handleDispatch is one push on the dispatch subject. Nothing is written: an assignment is already
@@ -330,7 +310,7 @@ func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) 
 	}
 
 	for _, e := range entries {
-		d.deliverInOrder(ctx, e)
+		d.sendSatisfied(ctx, e)
 	}
 
 	return nil
@@ -416,7 +396,6 @@ func (d *Dispatcher) sendAssigned(ctx context.Context, msg *repov2.DispatchMessa
 		namespace: msg.Namespace,
 		taskName:  repov2.TaskName(msg.Task.DisplayName, msg.Task.ActionID),
 		isDurable: msg.IsDurable,
-		dagRun:    repository.IsDAGOrchestratorActionId(msg.Task.ActionID),
 		attempt:   msg.Attempt,
 		trace:     msg.Trace,
 		waiter:    msg.Waiter,
@@ -430,10 +409,6 @@ func (d *Dispatcher) sendAssigned(ctx context.Context, msg *repov2.DispatchMessa
 		t.nextNodeID = *msg.LatestNodeID
 		t.replays = *msg.LatestNodeID > 0
 		t.inherited = t.replays
-	}
-
-	if msg.LatestSatisfiedOrder != nil {
-		t.ordersKnown, t.sentOrder = true, *msg.LatestSatisfiedOrder
 	}
 
 	d.tasks.Store(msg.TaskID, t)
@@ -467,18 +442,22 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 		payload = append(payload, `,"parents":{},"triggers":{}}`...)
 	}
 
+	// the task's name as the SDKs know it (v1's step readable id: "fetch_data", not the step
+	// version's "<dag>/fetch_data"), which the SDKs show and put on their spans
+	taskName := repov2.TaskName(row.DisplayName, row.ActionID)
+
 	action := &contracts.AssignedAction{
 		TenantId:          msg.TenantID.String(),
 		WorkflowRunId:     row.RootTaskID.String(),
 		JobId:             versionID,
-		JobName:           row.DisplayName,
+		JobName:           taskName,
 		JobRunId:          taskID,
 		TaskId:            versionID,
 		TaskRunExternalId: taskID,
 		ActionId:          row.ActionID,
 		ActionType:        contracts.ActionType_START_STEP_RUN,
 		ActionPayload:     string(payload),
-		TaskName:          row.DisplayName,
+		TaskName:          taskName,
 		// the attempt: the worker's reports carry it back, and one from an attempt that has since
 		// been requeued is refused
 		RetryCount:        msg.Attempt,

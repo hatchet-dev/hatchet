@@ -179,6 +179,57 @@ func TestMarkQueueItemsProcessedDuplicateTaskKey(t *testing.T) {
 	assert.Equal(t, 0, queued)
 }
 
+// Queue item ids are allocated at insert but become visible at commit. An item whose insert
+// commits after the bound was computed from a later item has an id below that bound, and it
+// must still be listed once the later item is assigned.
+func TestListQueueItemsIncludesItemCommittedBelowMinId(t *testing.T) {
+	pool, cleanup := setupPostgresWithMigration(t)
+	t.Cleanup(cleanup)
+
+	ctx := context.Background()
+	require.NoError(t, createTaskRepository(pool).UpdateTablePartitions(ctx))
+
+	shared := createSharedRepositoryForTest(pool)
+	tenantID := uuid.New()
+	queue := newQueueRepository(shared, tenantID, "q")
+	t.Cleanup(queue.Cleanup)
+
+	slowTx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer slowTx.Rollback(ctx) // nolint: errcheck
+
+	committedLate := insertQueuedTaskForTest(t, ctx, slowTx, tenantID, 900001, "1h")
+	assigned := insertQueuedTaskForTest(t, ctx, pool, tenantID, 900002, "1h")
+	require.Less(t, committedLate.ID, assigned.ID)
+
+	queue.updateMinId()
+	require.Equal(t, assigned.ID, queue.getMinId().Int64)
+
+	assignTx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer assignTx.Rollback(ctx) // nolint: errcheck
+
+	succeeded, _, err := shared.markQueueItemsProcessed(ctx, tenantID, &AssignResults{
+		Assigned: []*AssignedItem{{WorkerId: uuid.New(), QueueItem: assigned}},
+	}, assignTx)
+	require.NoError(t, err)
+	require.Len(t, succeeded, 1)
+	require.NoError(t, assignTx.Commit(ctx))
+
+	require.NoError(t, slowTx.Commit(ctx))
+
+	// The first empty read recomputes the bound in the background, and a later read uses it.
+	var listed []*sqlcv1.V1QueueItem
+
+	require.Eventually(t, func() bool {
+		listed, err = queue.ListQueueItems(ctx, 100)
+
+		return err == nil && len(listed) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	assert.Equal(t, committedLate.ID, listed[0].ID)
+}
+
 // A scheduler can hold a queue item whose row another scheduler consumed before the task
 // was evicted and restored. Because restoration creates a new queue item for the same task
 // key, the flush must assign that item to the worker the scheduler already reserved.

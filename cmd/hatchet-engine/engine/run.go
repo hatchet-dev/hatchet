@@ -16,6 +16,7 @@ import (
 	adminv1 "github.com/hatchet-dev/hatchet/internal/services/admin/v1"
 	metricscontroller "github.com/hatchet-dev/hatchet/internal/services/controllers/metrics"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/olap"
+	olapv2 "github.com/hatchet-dev/hatchet/internal/services/controllers/olap/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/retention"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
@@ -187,6 +188,20 @@ func startO11yUsage(sc *server.ServerConfig, cleanup *cleanup.Cleanup) (*o11yusa
 	agg.Start()
 
 	return agg, func() { cleanup.Add(agg.Shutdown, "o11y-usage") }
+}
+
+// startV2StreamUsage is startO11yUsage's counterpart for the durable stream bytes of v2 tenants
+// (repov2.NewStreamUsage: the stream service counts what they publish and are sent, the flush
+// writes v2_olap_stream_bytes_minute on the o11y usage interval). Nothing runs without the v2 engine.
+func startV2StreamUsage(sc *server.ServerConfig, cleanup *cleanup.Cleanup) (*o11yusage.Aggregator, func()) {
+	if !sc.Runtime.V2Engine || sc.V2 == nil {
+		return nil, func() {}
+	}
+
+	agg := repov2.NewStreamUsage(sc.V2, sc.Logger, sc.Runtime.O11yUsageFlushInterval)
+	agg.Start()
+
+	return agg, func() { cleanup.Add(agg.Shutdown, "v2-stream-usage") }
 }
 
 func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.Cleanup) (err error) {
@@ -387,6 +402,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			olap.WithPrometheusGate(sc.PrometheusGate),
 			olap.WithObservabilityEnabled(sc.Observability.Enabled),
 			olap.WithAuditLogOutbox(sc.AuditLogOutbox),
+			olap.WithRepositoryV2(sc.V2),
 		)
 
 		if err != nil {
@@ -761,6 +777,9 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	o11yUsage, registerO11yUsageShutdown := startO11yUsage(sc, cleanup)
 	defer registerO11yUsageShutdown()
 
+	v2StreamUsage, registerV2StreamUsageShutdown := startV2StreamUsage(sc, cleanup)
+	defer registerV2StreamUsageShutdown()
+
 	telemetryShutdown, err := telemetry.InitTracer(&telemetry.TracerOpts{
 		ServiceName:   sc.OpenTelemetry.ServiceName,
 		CollectorURL:  sc.OpenTelemetry.CollectorURL,
@@ -932,6 +951,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 				olap.WithPrometheusGate(sc.PrometheusGate),
 				olap.WithObservabilityEnabled(sc.Observability.Enabled),
 				olap.WithAuditLogOutbox(sc.AuditLogOutbox),
+				olap.WithRepositoryV2(sc.V2),
 			)
 
 			if err != nil {
@@ -947,6 +967,35 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			cleanup.Add(
 				cleanupOlap,
 				"olap controller",
+			)
+
+			// the v2 OLAP writer projects v2 tenants' event logs into the v2 OLAP read tables
+			// (05b-olap-core.md); it follows nothing until a tenant opts in to v2
+			olapV2, err := olapv2.New(
+				olapv2.WithRepositoryV2(sc.V2),
+				olapv2.WithPubSub(sc.PubSubV1),
+				olapv2.WithLogger(sc.Logger),
+				olapv2.WithFollowerOpts(schedulingv2.FollowerOpts{
+					Interval:     sc.Runtime.V2OwnershipInterval,
+					TailInterval: sc.Runtime.V2OLAPTailInterval,
+					TailPage:     sc.Runtime.V2TailPage,
+				}),
+				olapv2.WithRetention(sc.Runtime.V2OLAPRetention, 15*time.Minute),
+			)
+
+			if err != nil {
+				return fmt.Errorf("could not create olap controller (v2): %w", err)
+			}
+
+			cleanupOlapV2, err := olapV2.Start()
+
+			if err != nil {
+				return fmt.Errorf("could not start olap controller (v2): %w", err)
+			}
+
+			cleanup.Add(
+				cleanupOlapV2,
+				"olap controller (v2)",
 			)
 		}
 
@@ -1043,6 +1092,8 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 				MaxReassignments:  sc.Runtime.MaxInternalRetryCount,
 				TailInterval:      sc.Runtime.V2TailInterval,
 				TailPage:          sc.Runtime.V2TailPage,
+				IdlePollMax:       sc.Runtime.V2IdlePollMax,
+				WorkerRetention:   sc.Runtime.V2WorkerRetention,
 				Roll: repov2.RollPolicy{
 					MaxRows:   sc.Runtime.V2ChunkMaxRows,
 					MaxAge:    sc.Runtime.V2ChunkMaxAge,
@@ -1190,6 +1241,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			streamssvc.WithRepositoryV2(sc.V2),
 			streamssvc.WithLogger(sc.Logger),
 			streamssvc.WithUsage(o11yUsage),
+			streamssvc.WithUsageV2(v2StreamUsage),
 			streamssvc.WithAnalytics(sc.Analytics),
 		)
 

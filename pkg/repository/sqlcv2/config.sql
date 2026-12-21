@@ -35,14 +35,6 @@ FROM
 WHERE
     id = @id::uuid;
 
--- name: GetDAGVersion :one
-SELECT
-    *
-FROM
-    v2_dag_version
-WHERE
-    task_version_id = @task_version_id::uuid;
-
 -- name: ListDAGSteps :many
 -- The steps of a DAG version in registration order, the on-failure step among them.
 SELECT
@@ -317,6 +309,20 @@ INSERT INTO v2_task_version_slot_request (
     @units::integer
 );
 
+-- name: ListTaskVersionSlotRequests :many
+-- The slot types a version needs free on its worker, with the units of each. Every registered
+-- version has at least one row: the SDKs send {default: 1} or {durable: 1} when the user declares
+-- nothing, and registration writes the same when a client sends none.
+SELECT
+    slot_type,
+    units
+FROM
+    v2_task_version_slot_request
+WHERE
+    task_version_id = @task_version_id::uuid
+ORDER BY
+    slot_type;
+
 -- name: DeleteTaskVersionWaitConditions :exec
 DELETE FROM
     v2_task_version_wait_condition
@@ -561,28 +567,56 @@ WHERE
 ORDER BY
     key;
 
--- name: ListLatestTaskVersions :many
--- The API's workflow list: the latest version of each of a tenant's DAGs and standalone tasks (not
--- the definitions of a DAG's steps), by name, optionally those whose name contains name_filter.
+-- name: ListTaskVersionsByIDs :many
+-- What the OLAP writer projects of a version: its name, whether it is a DAG, a DAG's step or
+-- durable, and how many steps a DAG has.
 SELECT
-    id,
-    namespace,
-    name,
-    created_at,
-    updated_at,
-    paused_at
+    v.id,
+    v.name,
+    v.is_durable,
+    EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id)::boolean AS is_dag,
+    EXISTS (SELECT 1 FROM v2_dag_step s WHERE s.task_version_id = v.id)::boolean AS is_step,
+    v.action_id,
+    v.schedule_timeout,
+    v.execution_timeout,
+    (
+        SELECT count(*)
+        FROM v2_dag_step s
+        WHERE s.dag_task_version_id = v.id
+    )::integer AS steps
 FROM
-    v2_task_version
+    v2_task_version v
 WHERE
-    tenant_id = @tenant_id::uuid
-    AND is_latest
-    AND deleted_at IS NULL
-    AND NOT EXISTS (SELECT 1 FROM v2_dag_step s WHERE s.task_version_id = v2_task_version.id)
-    AND (sqlc.narg('name_filter')::text IS NULL OR name ILIKE '%' || sqlc.narg('name_filter')::text || '%')
+    v.id = ANY(@ids::uuid[]);
+
+-- name: ListLatestTaskVersions :many
+-- The API's workflow list (05b-olap-core.md, REST reads): the tenant's definitions other than the
+-- steps of a DAG, each as its latest version, newest first. name is v1's substring search (ListWorkflows: iLIKE).
+SELECT
+    sqlc.embed(v),
+    count(*) OVER () AS total
+FROM
+    v2_task_version v
+WHERE
+    v.tenant_id = @tenant_id::uuid
+    AND v.is_latest
+    AND v.deleted_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM v2_dag_step s WHERE s.task_version_id = v.id)
+    AND (sqlc.narg('name')::text IS NULL OR v.name ILIKE concat('%', sqlc.narg('name')::text, '%'))
 ORDER BY
-    name, namespace
-LIMIT @lim::bigint
-OFFSET @off::bigint;
+    v.created_at DESC, v.id
+LIMIT
+    @row_limit::bigint
+OFFSET
+    @row_offset::bigint;
+
+-- name: GetDAGVersion :one
+SELECT
+    *
+FROM
+    v2_dag_version
+WHERE
+    task_version_id = @task_version_id::uuid;
 
 -- name: SetDynamicDAGRequest :exec
 UPDATE

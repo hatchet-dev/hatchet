@@ -45,7 +45,7 @@ type TaskConfig struct {
 	// ActionID is the worker action the task runs as; a DAG's is its orchestrator's, which the
 	// namespace's DAG operator holds (repository.DAGOrchestratorActionId)
 	ActionID string
-	// Durable: the task takes a worker's durable slot and keeps a durable log; DAGs are durable
+	// Durable: the task keeps a durable log; DAGs are durable. Which slot it takes is Slots.
 	Durable         bool
 	Priority        int32
 	ScheduleTimeout time.Duration
@@ -78,6 +78,10 @@ type TaskConfig struct {
 	// steps only: the step's name within its DAG, and the readable ids of the steps it waits for
 	StepReadableID string
 	Parents        []string
+	// Slots is what the task needs free on its worker to run: units by slot type, the version's
+	// v2_task_version_slot_request rows. Never empty for a registered version (DefaultSlots fills
+	// it when a client sends none).
+	Slots map[string]int32
 }
 
 // ConcurrencyConfig is one concurrency strategy of a version as a task is created under it.
@@ -223,6 +227,34 @@ type ConfigRepository interface {
 	DynamicDAG(ctx context.Context, versionID uuid.UUID) ([]byte, error)
 	NameTakenByOther(ctx context.Context, tenantID uuid.UUID, namespace, name string) (bool, error)
 	ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error)
+	// DescribeVersions is what the OLAP writer projects of the given versions, by id; a version
+	// that does not exist has no entry.
+	DescribeVersions(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*TaskVersionInfo, error)
+	// ListLatest is the API's workflow list: the tenant's root definitions as their latest version,
+	// newest first, name as a substring search, with the total before the page.
+	ListLatest(ctx context.Context, tenantID uuid.UUID, name string, limit, offset int64) ([]*sqlcv2.V2TaskVersion, int64, error)
+	// GetVersion is the version row by id alone (the populator learns the tenant from it), nil
+	// when there is none.
+	GetVersion(ctx context.Context, id uuid.UUID) (*sqlcv2.V2TaskVersion, error)
+}
+
+// TaskVersionInfo is the part of a v2_task_version row the OLAP projection needs.
+type TaskVersionInfo struct {
+	ID   uuid.UUID
+	Name string
+	// IsDAG: the version has a v2_dag_version row. IsStep: the version is a step definition of a
+	// DAG (a v2_dag_step row names it); a run's own step flag is its TASK_CREATED header's
+	// (TaskCreatedHeader.isStep), this is the fallback when the header is gone
+	IsDAG            bool
+	IsStep           bool
+	IsDurable        bool
+	ActionID         string
+	ScheduleTimeout  time.Duration
+	ExecutionTimeout time.Duration
+	// Steps is how many step versions a DAG has
+	Steps int32
+	// readAt is when the OLAP writer's cache read the row (olapRepository.describeVersions)
+	readAt time.Time
 }
 
 // configCacheTTL bounds how stale a cached task version can be on the hot path. A registration
@@ -357,10 +389,12 @@ type StreamPublish struct {
 	Messages   []StreamMessageBody
 }
 
-// StreamMessageBody is a message's payload, or the ref of one uploaded on its own.
+// StreamMessageBody is a message's payload, or the ref of one uploaded on its own, with the
+// uploaded payload's size (what the ref stands for; the usage counts it as published).
 type StreamMessageBody struct {
 	Payload    []byte
 	PayloadRef string
+	RefSize    int64
 }
 
 // StreamMessageHeader is STREAM_MESSAGE's.
@@ -415,6 +449,8 @@ const (
 	codeDurableLogMoved  = "V2D02"
 	codeSealedChunk      = "V2C01"
 	codeNotConsumer      = "V2P02"
+	// Postgres's own unique_violation, the primary key of a row created twice
+	codeUniqueViolation = "23505"
 )
 
 // Ingest (ingest.go).
@@ -423,9 +459,12 @@ const (
 type UserEvent struct {
 	ID                 uuid.UUID
 	Key                string
-	Scope              string
 	Payload            []byte
 	AdditionalMetadata []byte
+	// TriggeringWebhookName is the incoming webhook that received the event, if one did
+	TriggeringWebhookName *string
+	// Scope is the event's filter scope, recorded on the event (phase 1 evaluates no filters)
+	Scope *string
 }
 
 // DurableSpawn is the durable task whose request spawns the children of a SpawnDurable batch.
@@ -614,10 +653,10 @@ type entryOf struct {
 // Event kinds.
 
 // EventKind is the kind column of a log event. The canonical list lives here (event-sourced
-// scheduler design, 7.9); the comment on v2_stream_event in sql/schema/v2.sql is the reference
-// copy. Unused numbers: 2 (QUEUED is a row status), 9 (retry scheduled), 11 to 17 (timeouts, rate
+// scheduler design, 7.9); the schema leaves the kind to the application. Unused numbers: 2 (QUEUED is a row status), 9 (retry scheduled), 11 to 17 (timeouts, rate
 // limited, concurrency held and released, paused and resumed: row projections or final-event
-// reasons), 23 and 24 (sleeps: WAIT_* entries).
+// reasons), 23 and 24 (sleeps: WAIT_* entries), 33 and 34 (durable kinds the prototype reserved;
+// an invocation starts with TASK_ASSIGNED, which carries the invocation count).
 type EventKind int16
 
 const (
@@ -639,8 +678,7 @@ const (
 	EventKindDurableEntrySatisfied EventKind = 31
 	// EventKindWaitConditionMatched: a user event satisfied a condition of a wait with an or-group
 	// still open
-	EventKindWaitConditionMatched     EventKind = 32
-	EventKindDurableInvocationStarted EventKind = 34
+	EventKindWaitConditionMatched EventKind = 32
 
 	// EventKindStreamMessage is a durable stream's message (PublishStream)
 	EventKindStreamMessage EventKind = 40
@@ -878,14 +916,23 @@ type Grant struct {
 // reads of its namespaces' logs and to the events of the scheduler's own decisions (scheduler.go).
 // Events that a user or a worker causes are written by the ViewController.
 type SchedulerRepository interface {
+	// HeartbeatProcess registers the process on its first call and keeps it live for another ttl on
+	// each later one. Dispatchers call it; a scheduler's heartbeat is its ClaimPartitions.
 	HeartbeatProcess(ctx context.Context, processID uuid.UUID, kind sqlcv2.V2ProcessKind, ttl time.Duration) error
+	// DeleteProcess removes the process's row on shutdown. Partitions it still owns become unowned.
 	DeleteProcess(ctx context.Context, processID uuid.UUID) error
+	// DeleteExpiredProcesses removes the rows of processes whose lease expired before the cutoff
+	// (crashed processes; a graceful stop deletes its own row) and returns how many it removed.
+	// Partitions they still owned become unowned.
+	DeleteExpiredProcesses(ctx context.Context, expiredBefore time.Time) (int, error)
 
 	// ClaimPartitions renews this scheduler's lease for ttl, takes its fair share of unowned
 	// partitions and returns everything it owns afterwards, ordered by partition, in one
 	// statement. It is a scheduler's only lease renewal: a scheduler counts toward the fair share
 	// only while its claims succeed.
 	ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error)
+	// ReleasePartitions hands back every partition the process owns, so that another scheduler can
+	// claim them without waiting for the lease to expire.
 	ReleasePartitions(ctx context.Context, processID uuid.UUID) error
 	// ReleaseSomePartitions hands the given partitions back: the cooperative half of rebalancing.
 	ReleaseSomePartitions(ctx context.Context, processID uuid.UUID, partitionIDs []int16) error
@@ -894,7 +941,10 @@ type SchedulerRepository interface {
 
 	// PlaceTenants places the default namespace of every v2 tenant that has none yet.
 	PlaceTenants(ctx context.Context) error
+	// ListNamespaces returns the namespaces placed on the given partitions.
 	ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error)
+	// ListAllNamespaces is every active namespace on every partition.
+	ListAllNamespaces(ctx context.Context) ([]Namespace, error)
 
 	// LoadSnapshot is the owner's start: the horizon, each namespace's predecessor checkpoint and
 	// the views of the namespaces, in one repeatable-read transaction. Of the waits on sleeps alone
@@ -906,14 +956,37 @@ type SchedulerRepository interface {
 	// namespace it serves there, in one batch, in the order the safe rule needs.
 	PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error)
 
+	// RegisterConsumer inserts the process's row of the given role for the namespace (the OLAP
+	// writer's CONSUMER row; the scheduler's PRIMARY rows go in with its first checkpoint).
 	// Checkpoint moves each namespace's PRIMARY row of the process to its own applied position,
 	// inserting the rows of the new ones first, in one batch fenced on the grant (ErrNotOwner when
-	// the fence or the function refuses);
-	// DeleteDeadConsumers removes the rows of expired processes on the partitions, and
-	// DeleteConsumers the process's own rows on the partitions it releases.
+	// the fence or the function refuses); DeleteDeadConsumers removes the PRIMARY and STANDBY rows
+	// of expired processes on the partitions, and DeleteConsumers the process's own rows on the
+	// partitions it releases.
+	RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID, role sqlcv2.V2ConsumerRole) error
 	Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error
+	// CheckpointFollower moves a STANDBY or OLAP consumer's rows: plain updates, the process is the
+	// only writer of its own rows and owns no partition to fence on.
+	CheckpointFollower(ctx context.Context, positions []NamespacePosition, processID uuid.UUID) error
 	DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error
 	DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error
+
+	// The OLAP writer's side of the consumer model (05-olap.md): ListLiveProcesses is the live
+	// processes of a kind in id order, which the writers divide the namespaces by; LoadFollowerStart
+	// is the horizon, the oldest retained position and each namespace's OLAP checkpoint on a
+	// partition, in one repeatable-read transaction; ListRetainedChunks is the chunks whose Postgres
+	// copy may hold an event above a position; DeleteDeadOLAPConsumers removes the CONSUMER rows of
+	// expired processes for the namespaces this writer has checkpointed; ReadEventBodies reads the
+	// bodies of the given events by primary key, in one batch.
+	ListLiveProcesses(ctx context.Context, kind sqlcv2.V2ProcessKind) ([]uuid.UUID, error)
+	LoadFollowerStart(ctx context.Context, partitionID int16) (*PartitionSnapshot, error)
+	ListRetainedChunks(ctx context.Context, partitionID int16, afterID int64) ([]int64, error)
+	DeleteDeadOLAPConsumers(ctx context.Context, tenantNamespaceIDs []int64) error
+	ReadEventBodies(ctx context.Context, refs []EventRef) (map[int64][]byte, error)
+	// SweepInactiveWorkers deletes one batch (at most batch rows, oldest first) of the partition's
+	// worker rows that went down before cutoff, behind the grant's fence, and returns how many it
+	// deleted. It never waits on a worker row lock (SKIP LOCKED); only the fence can wait.
+	SweepInactiveWorkers(ctx context.Context, grant Grant, processID uuid.UUID, cutoff time.Time, batch int32) (int, error)
 
 	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
 	// it wrote to the dispatchers; Push sends dispatch messages whose events are already committed.
@@ -930,6 +1003,9 @@ type SchedulerRepository interface {
 	// RollChunks applies the roll policy to the partitions this process holds and seals chunks
 	// past their grace. Each roll is fenced on the process's grant.
 	RollChunks(ctx context.Context, processID uuid.UUID, grants []Grant, policy RollPolicy) (rolled int, err error)
+	// OldestClosingChunkAge is how long the oldest CLOSING chunk of any partition has waited for its
+	// seal; zero when there is none.
+	OldestClosingChunkAge(ctx context.Context) (time.Duration, error)
 	// EnsureFinalizedPartitions creates the finalized view's daily partitions around today.
 	EnsureFinalizedPartitions(ctx context.Context) error
 }
@@ -962,13 +1038,6 @@ type namespaceKey struct {
 	namespace string
 }
 
-// maxCacheAge is how long after a refresh finishes a writer may keep resolving chunks from its copy.
-// The copy's reads happen before that, so it can be older by however long the refresh took. A writer
-// that resolves a rolled chunk from an old copy gets V2C01 once the chunk is sealed and refreshes;
-// the age decides how often that happens, not whether an event is lost. Run refreshes the copy far
-// more often; the bound applies when the refresher has stopped or is failing.
-const maxCacheAge = 5 * time.Second
-
 // namespacePlacement is what the cache keeps per namespace: its partition and its surrogate.
 type namespacePlacement struct {
 	partitionID       int16
@@ -985,7 +1054,9 @@ type PartitionCache struct {
 
 	mu         sync.RWMutex
 	namespaces map[namespaceKey]namespacePlacement
-	active     map[int16]int64
+	// byID is the reverse of namespaces: the surrogate a run-side row carries to its key
+	byID   map[int64]namespaceKey
+	active map[int16]int64
 
 	refreshMu   sync.Mutex
 	lastRefresh time.Time
@@ -1186,26 +1257,18 @@ type policyInput struct {
 // Replay (replay.go).
 
 // replayOf is where a replayed run left off: the chunks its topic was written to, its last
-// invocation and durable log node, and the attempt it goes on with.
+// invocation and durable log node, how many of its entries were satisfied, the attempt it goes on
+// with, and the point its new generation's log goes on from.
 type replayOf struct {
 	chunks          []int64
 	invocationCount int32
 	latestNode      int64
+	satisfied       int64
 	attempt         int32
-	// branch is the durable task's current branch: 1, and one more for each reset
-	branch int64
-	// branchedFrom is the node a reset reopens the log before
-	branchedFrom int64
+	// generation is how many TASK_CREATED the topic holds: the generation being replayed
+	generation int32
+	point      ReplayPoint
 }
-
-// DurableReset is where a durable task is reset from: a node of its current branch.
-type DurableReset struct {
-	NodeID   int64
-	BranchID int64
-}
-
-// InvalidResetError is a reset the task's log cannot take.
-type InvalidResetError struct{ msg string }
 
 // keptStep is a DAG step's entry, as a replay from another step carries it over.
 type keptStep struct {
@@ -1222,23 +1285,47 @@ type DurableLogEntry struct {
 	ChildID    uuid.UUID
 	Conditions []WaitCondition
 	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), empty for an entry written
-	// before entries had one; SpawnKey a spawn's identity under its parent
+	// before entries had one; SpawnKey a spawn's child key; ChildIndex its index among the parent's
+	// spawns, when the SDK sent one
 	Key, SpawnKey string
+	ChildIndex    *int32
 	// DAG: a DAG run's step; Step is its readable id, Skipped: it was created skipped
 	DAG     bool
 	Step    string
 	Skipped bool
-	// Superseded: the entry was written before the run was last replayed
+	// Superseded: the entry is not in the current generation's log (ReplayPoint): it was written
+	// under an earlier generation and a replay since discarded it
 	Superseded bool
-	Satisfied  bool
-	// SatisfiedEventID is the event that satisfied it: the log's satisfaction order
-	SatisfiedEventID int64
-	// SatisfiedAfterNode is the log's last node when the entry was satisfied: a replay
-	// resumes its waiter only once it has created that node again
-	SatisfiedAfterNode int64
+	// InvocationCount is the invocation that wrote the entry, as the log row counted it (0 for one
+	// written before entries carried it; a DAG replay's kept re-appends keep their original one)
+	InvocationCount int32
+	Satisfied       bool
+	// SatisfiedSeq orders the satisfied entries as they were satisfied (the id of the
+	// DURABLE_ENTRY_SATISFIED event; ties, from settleFinalChildren, go by node): the order the
+	// worker saw their results in, which a replay delivers them in again. 0 while unsatisfied.
+	SatisfiedSeq int64
 	// Status and Payload are a satisfied entry's: the result the worker gets, or its error
 	Status  string
 	Payload []byte
+}
+
+// generationLogs folds the TASK_CREATED and DURABLE_ENTRY_CREATED events of a topic, in order,
+// into the log of each generation: a generation's log is the nodes of the log it goes on from
+// below its replay point, plus the nodes written under it. A TASK_CREATED without a replay point
+// (written before replays carried one) keeps nothing, which is what the reader of that time made
+// of it: every entry before the latest TASK_CREATED was superseded.
+type generationLogs struct {
+	logs []map[int64]bool
+}
+
+// durableTopic is a durable task's topic folded by generation (ReplayPoint): its entries by node,
+// and for each generation the nodes its invocations replay and extend, in order.
+type durableTopic struct {
+	entries map[int64]*DurableLogEntry
+	// logs[g-1] is generation g's log, sorted by node
+	logs [][]int64
+	// latestNode is the highest node of any entry on the topic
+	latestNode int64
 }
 
 // Report batch (report_batch.go).
@@ -1283,6 +1370,8 @@ type Repository interface {
 	Partitions() *PartitionCache
 	Views() ViewController
 	Operators() OperatorRepository
+	// OLAP is the API's read model of v2 tenants and the writer that keeps it (05b-olap-core.md).
+	OLAP() OLAPRepository
 }
 
 type sharedRepository struct {
@@ -1292,6 +1381,9 @@ type sharedRepository struct {
 	celParser *cel.CELParser
 	// configs is the task versions a write may need to read, a DAG's on every step that ends
 	configs *configRepository
+	// traces: the engine keeps traces (WithTraces); the ingest then names the engine's trace in a
+	// run's metadata when the caller named none
+	traces bool
 }
 
 type repositoryImpl struct {
@@ -1301,8 +1393,17 @@ type repositoryImpl struct {
 	partitions *PartitionCache
 	views      ViewController
 	operators  OperatorRepository
+	olap       OLAPRepository
 	pool       *pgxpool.Pool
 }
+
+type repositoryOpts struct {
+	olapChunkParallelism int
+	observers            olapObservers
+}
+
+// RepositoryOpt tunes the repository.
+type RepositoryOpt func(*repositoryOpts)
 
 // Run details (run_details.go).
 
@@ -1342,30 +1443,23 @@ type RunTask struct {
 	RetryCount         int32
 }
 
-// ListRunsOpts are the API's run list filters. Statuses are v1's task statuses.
-type ListRunsOpts struct {
-	Since, Until       time.Time
-	OnlyTasks          bool
-	Statuses           []string
-	AdditionalMetadata map[string]string
-	ParentTaskID       *uuid.UUID
-	TriggeringEventID  *uuid.UUID
-	WorkerID           *uuid.UUID
-	TaskVersionIDs     []uuid.UUID
-	Limit, Offset      int64
-}
-
 // Scheduler (scheduler.go).
 
-// NamespaceWorker is an UP worker as the scheduler rebuilds it from the views.
+// NamespaceWorker is an UP worker as the scheduler rebuilds it from the views: ID is its public
+// handle, TopicID its topic in the log (its events arrive under it).
 type NamespaceWorker struct {
 	ID               uuid.UUID
+	TopicID          uuid.UUID
 	ProcessID        uuid.UUID
 	DurableProcessID *uuid.UUID
 	Actions          []string
 	Slots            map[string]int32
 	Labels           []WorkerLabel
 	LastEventID      int64
+	// ProcessLive: the process holding the worker's action stream had a live lease at the snapshot.
+	// A worker whose process is gone is stranded UP (nothing wrote its WORKER_DOWN) and the
+	// scheduler downs it on its first pass.
+	ProcessLive bool
 }
 
 // NamespaceSnapshot is everything a namespace's scheduler holds in memory, read from the views.
@@ -1385,11 +1479,14 @@ type NamespaceSnapshot struct {
 // PartitionSnapshot is one repeatable-read snapshot of a partition's namespaces, with the positions
 // their cursors start from: Horizon is the partition sequence's last_value inside the snapshot, so
 // every committed event with id <= Horizon is either in the views or in flight; Starts holds, by
-// namespace, the position a predecessor's PRIMARY row left for it (absent when none: the cursor then
+// namespace, the position a predecessor's OWNER row left for it (absent when none: the cursor then
 // starts a bounded distance below the horizon).
 type PartitionSnapshot struct {
 	Horizon int64
 	Starts  map[int64]int64
+	// Oldest is the position below which the partition's log is no longer in Postgres (the OLAP
+	// writer's start for a namespace with no checkpoint); not read by the scheduler
+	Oldest int64
 	// Namespaces by v2_tenant_namespace.id
 	Namespaces map[int64]*NamespaceSnapshot
 }
@@ -1446,36 +1543,6 @@ type streamKey struct {
 type streamTarget struct {
 	runID       uuid.UUID
 	partitionID int16
-}
-
-// Task events (task_events.go).
-
-// TaskEventType is the type of a task's event as the API reports it (v1's V1EventTypeOlap).
-type TaskEventType string
-
-const (
-	TaskEventQueued     TaskEventType = "QUEUED"
-	TaskEventAssigned   TaskEventType = "ASSIGNED"
-	TaskEventStarted    TaskEventType = "STARTED"
-	TaskEventFinished   TaskEventType = "FINISHED"
-	TaskEventFailed     TaskEventType = "FAILED"
-	TaskEventCancelled  TaskEventType = "CANCELLED"
-	TaskEventSkipped    TaskEventType = "SKIPPED"
-	TaskEventRetrying   TaskEventType = "RETRYING"
-	TaskEventReassigned TaskEventType = "REASSIGNED"
-)
-
-// TaskEvent is one event of a task's history, read from its topic.
-type TaskEvent struct {
-	// ID is the log event's; a retry's FAILED and RETRYING share it
-	ID         int64
-	TaskID     uuid.UUID
-	Type       TaskEventType
-	At         time.Time
-	Message    string
-	Error      *string
-	WorkerID   *uuid.UUID
-	RetryCount int32
 }
 
 // Tenants (tenants.go).
@@ -1649,8 +1716,6 @@ type ViewController interface {
 	// ReadDurableLog reads a durable task's log, by node, for a replaying invocation.
 	// ReadRunInput reads the input a run was created with.
 	ReadRunInput(ctx context.Context, tenantID, runID uuid.UUID) ([]byte, error)
-	// ListTaskEvents reads a task's history from its topic, oldest first.
-	ListTaskEvents(ctx context.Context, tenantID, taskID uuid.UUID) ([]*TaskEvent, error)
 	ReadDurableLog(ctx context.Context, tenantID, taskID uuid.UUID) (map[int64]*DurableLogEntry, error)
 
 	// StartTask appends TASK_STARTED, unless the task has one already. attempt, when the worker
@@ -1706,25 +1771,26 @@ type ViewController interface {
 	// itself. A run that does not exist is (nil, nil).
 	GetRunDetails(ctx context.Context, runID uuid.UUID) (*RunDetails, error)
 
-	// ListRuns is the API's run list.
+	// ListRuns lists the tenant's runs matching opts from the core views: the bulk cancel and replay RPCs'
+	// filter (the API's lists read the OLAP, 05b-olap-core.md).
 	ListRuns(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) ([]*RunTask, error)
-	// ListWorkflows is the API's workflow list: the latest version of each DAG and standalone task.
-	ListWorkflows(ctx context.Context, tenantID uuid.UUID, name *string, limit, offset int64) ([]*sqlcv2.ListLatestTaskVersionsRow, error)
-
-	// ListWorkers is the API's worker list: every worker of the tenant, or those of ids.
-	ListWorkers(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*sqlcv2.ListTenantWorkersRow, error)
-	// FindWorker reads a worker the caller knows by id alone: nil when no v2 worker has it.
-	FindWorker(ctx context.Context, workerID uuid.UUID) (*sqlcv2.ListTenantWorkersRow, uuid.UUID, error)
 
 	// CancelRuns cancels the tenant's live runs among ids, and returns those it cancelled.
 	CancelRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
 	// ReplayRuns runs the tenant's finalized runs among ids again under their own ids, and returns
 	// those it replayed.
 	ReplayRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
-	ResetDurableTask(ctx context.Context, tenantID, taskID uuid.UUID, reset DurableReset) (int64, error)
+	// BranchDurableTask replays a finalized durable task from the entry at position (counted from
+	// 1) of generation's log (0: the current generation): the entries before it are kept, it and
+	// those after it are done again. It returns the new generation. A live task comes back as an
+	// error IsTaskNotFinal accepts; a run that is no durable task as ErrNotDurableTask; a position
+	// or generation the log has not as ErrNoSuchBranch.
+	BranchDurableTask(ctx context.Context, tenantID, taskID uuid.UUID, generation int32, position int64) (int32, error)
 	EvictTask(ctx context.Context, tenantID, taskID uuid.UUID, invocation int32, reason string) (bool, error)
 	RestoreTask(ctx context.Context, tenantID, taskID uuid.UUID) (bool, error)
-	PublishStream(ctx context.Context, tenantID uuid.UUID, pub StreamPublish) error
+	// PublishStream stores a producer's messages and returns the payload bytes it stored (a retried
+	// message it skipped is not counted).
+	PublishStream(ctx context.Context, tenantID uuid.UUID, pub StreamPublish) (int64, error)
 	GetStream(ctx context.Context, tenantID uuid.UUID, addr StreamAddress) (*StreamState, error)
 	ReadStream(ctx context.Context, tenantID uuid.UUID, st *StreamState, after StreamCursor, limit int) ([]StreamEntry, error)
 	ResetStream(ctx context.Context, tenantID uuid.UUID, addr StreamAddress, at *StreamCursor) error
@@ -1732,6 +1798,10 @@ type ViewController interface {
 	// RegisterWorker appends WORKER_REGISTERED and creates the worker with its actions, slots
 	// and labels.
 	RegisterWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (uuid.UUID, error)
+	// ImportWorker is the cutover's copy of a live v1 worker under its v1 id: the row, down and
+	// without a process, with its actions, slots and labels, and WORKER_REGISTERED on a topic
+	// minted here, which it returns. ErrWorkerExists when the id has a row.
+	ImportWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts ImportWorkerOpts) (uuid.UUID, error)
 	GetWorker(ctx context.Context, tenantID, workerID uuid.UUID) (*Worker, error)
 
 	// ListenerConnected appends WORKER_UP: the process holds the worker's action stream.
@@ -1878,6 +1948,16 @@ type CreateWorkerOpts struct {
 	ExemptFromLimits bool
 }
 
+// ImportWorkerOpts is a v1 worker row the cutover copies into v2: its id (the v4 its SDK reconnects
+// with), what it registered with, and what the row carried that a registration does not set. The
+// row is created down, with no process: the reconnecting stream's WORKER_UP brings it up.
+type ImportWorkerOpts struct {
+	CreateWorkerOpts
+	ID        uuid.UUID
+	CreatedAt time.Time
+	Paused    bool
+}
+
 // WorkerLabel is one v2_worker_label row: exactly one of the values is set.
 type WorkerLabel struct {
 	Key      string  `json:"key"`
@@ -1905,7 +1985,9 @@ type WorkerSDK struct {
 }
 
 type Worker struct {
-	ID               uuid.UUID
+	ID uuid.UUID
+	// TopicID is the worker's topic in the log, distinct from its id (the public handle)
+	TopicID          uuid.UUID
 	Namespace        string
 	Name             string
 	ProcessID        *uuid.UUID

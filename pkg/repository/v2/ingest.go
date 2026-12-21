@@ -19,6 +19,8 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/cel"
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
+	"github.com/hatchet-dev/hatchet/pkg/constants"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -142,6 +144,42 @@ func (r *viewController) SpawnDurable(ctx context.Context, tenantID uuid.UUID, n
 	return err
 }
 
+// eventMetadata is v1's TriggeredByEvent.ToMetadata (pkg/repository/trigger.go): the additional
+// metadata of a run an event triggered carries hatchet__event_id and hatchet__event_key; every
+// other hatchet__ key is dropped, except the two source keys a replayed event carries.
+func eventMetadata(additionalMetadata []byte, ev *UserEvent) []byte {
+	orig := make(map[string]any)
+
+	if len(additionalMetadata) > 0 {
+		_ = json.Unmarshal(additionalMetadata, &orig)
+	}
+
+	res := make(map[string]any, len(orig)+2)
+
+	for k, v := range orig {
+		if !strings.HasPrefix(k, "hatchet__") {
+			res[k] = v
+		}
+	}
+
+	res[constants.EventIDKey.String()] = ev.ID.String()
+	res[constants.EventKeyKey.String()] = ev.Key
+
+	for _, k := range []string{"hatchet__source_workflow_run_id", "hatchet__source_step_run_id"} {
+		if v, ok := orig[k]; ok {
+			res[k] = v
+		}
+	}
+
+	out, err := json.Marshal(res)
+
+	if err != nil {
+		return additionalMetadata
+	}
+
+	return out
+}
+
 // evalIdempotencyKey is v1's (pkg/repository/trigger.go): the version's CEL expression over the
 // task's input and additional metadata, in the environment idempotency keys get (no run id yet).
 func (r *viewController) evalIdempotencyKey(t *CreateTaskOpts) (string, error) {
@@ -222,7 +260,7 @@ func childClaimKey(parentID uuid.UUID, spawnKey string) string {
 // that loses its idempotency key is not created and gives its spawn key back
 // (ReleaseIdempotencyKeyClaims), so no key names a run that does not exist. Two statements only
 // when a batch carries both kinds of key.
-func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx sqlcv2.DBTX, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, now time.Time) ([]CreateTaskOpts, []IdempotencyCollision, error) {
+func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx sqlcv2.DBTX, tenantID uuid.UUID, tenantNamespaceID int64, tasks []CreateTaskOpts, now time.Time) ([]CreateTaskOpts, []IdempotencyCollision, error) {
 	winners := tasks
 
 	var collisions []IdempotencyCollision
@@ -233,7 +271,7 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx sqlcv2.DBT
 			err error
 		)
 
-		winners, cs, err = r.claimKeys(ctx, tx, tenantID, namespace, winners, func(t *CreateTaskOpts) (string, pgtype.Timestamptz, bool) {
+		winners, cs, err = r.claimKeys(ctx, tx, tenantID, tenantNamespaceID, winners, func(t *CreateTaskOpts) (string, pgtype.Timestamptz, bool) {
 			if t.childKey == nil {
 				return "", pgtype.Timestamptz{}, false
 			}
@@ -256,7 +294,7 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx sqlcv2.DBT
 			err error
 		)
 
-		winners, cs, err = r.claimKeys(ctx, tx, tenantID, namespace, winners, func(t *CreateTaskOpts) (string, pgtype.Timestamptz, bool) {
+		winners, cs, err = r.claimKeys(ctx, tx, tenantID, tenantNamespaceID, winners, func(t *CreateTaskOpts) (string, pgtype.Timestamptz, bool) {
 			if t.idempotencyKey == nil {
 				return "", pgtype.Timestamptz{}, false
 			}
@@ -276,7 +314,7 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx sqlcv2.DBT
 			created[t.ID] = true
 		}
 
-		release := sqlcv2.ReleaseIdempotencyKeyClaimsParams{TenantID: tenantID, Namespace: namespace}
+		release := sqlcv2.ReleaseIdempotencyKeyClaimsParams{TenantNamespaceID: tenantNamespaceID}
 
 		for _, t := range before {
 			if !created[t.ID] && t.childKey != nil {
@@ -299,7 +337,7 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx sqlcv2.DBT
 // and returns the tasks that hold theirs and a collision for each task that lost (child marks a
 // spawn key's). Two tasks of the batch asking for one key are one claim, for the one whose claim
 // expires later; the other collides with it.
-func (r *viewController) claimKeys(ctx context.Context, tx sqlcv2.DBTX, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, keyOf func(*CreateTaskOpts) (string, pgtype.Timestamptz, bool), child bool) ([]CreateTaskOpts, []IdempotencyCollision, error) {
+func (r *viewController) claimKeys(ctx context.Context, tx sqlcv2.DBTX, tenantID uuid.UUID, tenantNamespaceID int64, tasks []CreateTaskOpts, keyOf func(*CreateTaskOpts) (string, pgtype.Timestamptz, bool), child bool) ([]CreateTaskOpts, []IdempotencyCollision, error) {
 	type candidate struct {
 		task      *CreateTaskOpts
 		expiresAt pgtype.Timestamptz
@@ -326,7 +364,7 @@ func (r *viewController) claimKeys(ctx context.Context, tx sqlcv2.DBTX, tenantID
 
 	sort.Strings(keys)
 
-	params := sqlcv2.ClaimIdempotencyKeysParams{TenantID: tenantID, Namespace: namespace}
+	params := sqlcv2.ClaimIdempotencyKeysParams{TenantID: tenantID, TenantNamespaceID: tenantNamespaceID}
 
 	for _, key := range keys {
 		c := candidates[key]
@@ -412,8 +450,22 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 	now := time.Now()
 	keyed := 0
 
+	// a run an event triggered carries the event in its metadata, as v1; injected before the
+	// idempotency key is evaluated, as v1 evaluates it over the injected metadata
+	byEvent := make(map[uuid.UUID]*UserEvent, len(events))
+
+	for _, ev := range events {
+		byEvent[ev.ID] = ev
+	}
+
 	for i := range tasks {
 		t := &tasks[i]
+
+		if t.TriggeringEventID != nil {
+			if ev, ok := byEvent[*t.TriggeringEventID]; ok {
+				t.AdditionalMetadata = eventMetadata(t.AdditionalMetadata, ev)
+			}
+		}
 
 		if t.ChildSpawnKey != nil && t.ParentTaskID != nil {
 			key := childClaimKey(*t.ParentTaskID, *t.ChildSpawnKey)
@@ -457,7 +509,7 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 		op.prepare = func(ctx context.Context, db sqlcv2.DBTX, _ *lockedRows) error {
 			var err error
 
-			if tasks, collisions, err = r.claimIdempotencyKeys(ctx, db, tenantID, namespace, tasks, now); err != nil {
+			if tasks, collisions, err = r.claimIdempotencyKeys(ctx, db, tenantID, place.TenantNamespaceID, tasks, now); err != nil {
 				return err
 			}
 
@@ -516,7 +568,7 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 
 		// the events ahead of the tasks they triggered: a reader of the log sees the cause first
 		for _, event := range events {
-			header := UserEventHeader{Namespace: namespace, Key: event.Key, Scope: event.Scope}
+			header := UserEventHeader{Namespace: namespace, Key: event.Key, AdditionalMetadata: event.AdditionalMetadata, TriggeringWebhookName: event.TriggeringWebhookName, Scope: event.Scope}
 
 			if enumerables.HasKey(filtered, event.Key) && json.Valid(event.Payload) {
 				header.Payload = event.Payload
@@ -535,7 +587,7 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 				ChunkID:            place.ChunkID,
 				ID:                 event.ID,
 				Key:                event.Key,
-				Scope:              pgtype.Text{String: event.Scope, Valid: event.Scope != ""},
+				Scope:              pgtype.Text{String: derefString(event.Scope), Valid: event.Scope != nil},
 				AdditionalMetadata: event.AdditionalMetadata,
 			}
 
@@ -599,13 +651,19 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 		return err
 	}
 
+	if r.traces {
+		t.AdditionalMetadata = withTraceparent(t, entry != nil && entry.DAG)
+	}
+
 	header := TaskCreatedHeader{
 		Namespace:           namespace,
 		TaskVersionID:       t.Config.ID,
 		ActionID:            t.Config.ActionID,
 		Queue:               t.queue(),
 		Priority:            t.priority(),
-		SlotType:            t.Config.SlotType(),
+		IsDurable:           t.Config.IsDurable(),
+		Slots:               t.Config.Slots,
+		IsDAG:               t.Config.IsDAG(),
 		Sticky:              t.Config.Sticky,
 		DesiredWorker:       t.DesiredWorkerID,
 		DesiredWorkerLabels: labels,
@@ -626,7 +684,8 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 	if t.replay != nil {
 		header.Attempt = t.replay.attempt
 		header.LatestNodeID = t.replay.latestNode
-		header.BranchedFrom = t.replay.branchedFrom
+		point := t.replay.point
+		header.Replay = &point
 		header.InvocationCount = t.replay.invocationCount
 	}
 
@@ -647,7 +706,7 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 	if entry != nil {
 		header.Waiter = &Waiter{TaskID: entry.TaskID, NodeID: t.NodeID, DAG: entry.DAG}
 
-		created := DurableEntryHeader{NodeID: t.NodeID, InvocationCount: entry.InvocationCount, Kind: DurableEntryKindRun, TaskID: t.ID, Step: t.Config.StepReadableID, Key: t.EntryKey}
+		created := DurableEntryHeader{NodeID: t.NodeID, InvocationCount: entry.InvocationCount, Kind: DurableEntryKindRun, TaskID: t.ID, Step: t.Config.StepReadableID, Key: t.EntryKey, ChildIndex: t.ChildIndex}
 
 		created.DAG = entry.DAG
 
@@ -655,11 +714,8 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 			created.Skipped = t.Final.Skipped
 		}
 
-		switch {
-		case t.ChildKey != nil:
+		if t.ChildKey != nil {
 			created.SpawnKey = *t.ChildKey
-		case t.ChildIndex != nil:
-			created.SpawnKey = SpawnKey(*t.ChildIndex, nil)
 		}
 
 		if err := w.append(ctx, r.log, p, entry.TaskID, EventKindDurableEntryCreated, created, nil); err != nil {
@@ -733,12 +789,11 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 
 		// the key row's pointer is the TASK_CREATED that claimed it
 		r.queries.UpdateIdempotencyKeyClaimed(ctx, p.DB(), []sqlcv2.UpdateIdempotencyKeyClaimedParams{{
-			EventSequence: place.EventSequence,
-			ChunkID:       place.ChunkID,
-			TenantID:      tenantID,
-			Namespace:     namespace,
-			Key:           *key,
-			TaskID:        t.ID,
+			EventSequence:     place.EventSequence,
+			ChunkID:           place.ChunkID,
+			TenantNamespaceID: place.TenantNamespaceID,
+			Key:               *key,
+			TaskID:            t.ID,
 		}})
 	}
 
@@ -748,13 +803,14 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 
 	if t.replay != nil && t.Config.IsDurable() {
 		r.queries.ReopenDurableTask(ctx, p.DB(), []sqlcv2.ReopenDurableTaskParams{{
-			TaskID:            t.ID,
-			TenantID:          tenantID,
-			TenantNamespaceID: place.TenantNamespaceID,
-			EventSequence:     place.EventSequence,
-			ChunkIds:          append(slices.Clone(t.replay.chunks), place.ChunkID),
-			InvocationCount:   t.replay.invocationCount,
-			LatestNodeID:      t.replay.latestNode,
+			TaskID:               t.ID,
+			TenantID:             tenantID,
+			TenantNamespaceID:    place.TenantNamespaceID,
+			EventSequence:        place.EventSequence,
+			ChunkIds:             append(slices.Clone(t.replay.chunks), place.ChunkID),
+			InvocationCount:      t.replay.invocationCount,
+			LatestNodeID:         t.replay.latestNode,
+			LatestSatisfiedOrder: t.replay.satisfied,
 		}})
 	} else if t.Config.IsDurable() {
 		r.queries.InsertDurableTask(ctx, p.DB(), []sqlcv2.InsertDurableTaskParams{{
@@ -958,6 +1014,15 @@ func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.
 	return info, nil
 }
 
+// derefString is the string a *string points to, "" for nil.
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+
+	return *s
+}
+
 // SpawnKey is v1's identity of a child spawn under its parent (pkg/repository/ids.go,
 // childSpawnKey): the key when the spawn named one, else the index in decimal.
 func SpawnKey(childIndex int32, childKey *string) string {
@@ -1080,4 +1145,50 @@ func (r *viewController) ReadEvent(ctx context.Context, tenantNamespaceID int64,
 	}
 
 	return nil, nil, fmt.Errorf("could not read event %d of topic %s: %w", eventID, topicID, pgx.ErrNoRows)
+}
+
+// withTraceparent is v1's ensureTraceparent: when the engine keeps traces, a run whose metadata names
+// no W3C traceparent gets one for the engine's trace, under the root span of its workflow run, so an
+// instrumented worker continues the engine's trace instead of starting its own. The trace is the one
+// the run's root span joins (olap_traces.go rootSpanLinks): the parent task's for a DAG step or a
+// spawned child, the source run's for a run an event a task pushed triggered, else the run's own.
+func withTraceparent(t *CreateTaskOpts, isStep bool) []byte {
+	meta := make(map[string]interface{})
+
+	if len(t.AdditionalMetadata) > 0 {
+		if err := json.Unmarshal(t.AdditionalMetadata, &meta); err != nil {
+			return t.AdditionalMetadata
+		}
+	}
+
+	if repository.TraceIDFromTraceparent(t.AdditionalMetadata) != nil {
+		return t.AdditionalMetadata
+	}
+
+	owner, workflowRun := t.ID, t.ID
+
+	switch {
+	case t.ParentTaskID != nil:
+		owner = *t.ParentTaskID
+
+		if isStep {
+			workflowRun = *t.ParentTaskID
+		}
+	default:
+		if s, ok := meta["hatchet__source_workflow_run_id"].(string); ok {
+			if id, err := uuid.Parse(s); err == nil {
+				owner = id
+			}
+		}
+	}
+
+	meta["traceparent"] = fmt.Sprintf("00-%s-%s-01", hex.EncodeToString(repository.DeriveWorkflowRunTraceID(owner)), hex.EncodeToString(repository.DeriveWorkflowRunSpanID(workflowRun)))
+
+	out, err := json.Marshal(meta)
+
+	if err != nil {
+		return t.AdditionalMetadata
+	}
+
+	return out
 }

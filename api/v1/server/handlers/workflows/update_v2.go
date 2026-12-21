@@ -9,6 +9,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
+	transformersv1 "github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v1"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
@@ -42,7 +43,7 @@ func (t *WorkflowService) workflowUpdateV2(ctx context.Context, tenantID uuid.UU
 		updated = row
 	}
 
-	return gen.WorkflowUpdate200JSONResponse(workflowV2(updated)), nil
+	return gen.WorkflowUpdate200JSONResponse(transformersv1.V2TaskVersionToWorkflow(updated)), nil
 }
 
 func pauseOptsV2(request gen.PauseWorkflowRequest) (repov2.PauseTaskVersionOpts, error) {
@@ -117,16 +118,4 @@ func parseQueueTTL(s string) (time.Duration, error) {
 	}
 
 	return d, nil
-}
-
-// workflowV2 is a v2 definition in the API's shape, as the v2 workflow list shows it.
-func workflowV2(row *sqlcv2.V2TaskVersion) gen.Workflow {
-	paused := row.PausedAt.Valid
-
-	return gen.Workflow{
-		Metadata: gen.APIResourceMeta{Id: row.ID.String(), CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time},
-		Name:     row.Name,
-		TenantId: row.TenantID.String(),
-		IsPaused: &paused,
-	}
 }

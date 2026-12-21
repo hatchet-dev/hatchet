@@ -419,11 +419,21 @@ func TestSealChunks_TimeoutIsPerPartitionAndRetryRejectsLateInserts(t *testing.T
 	assert.Equal(t, "SEALED", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, other),
 		"one partition's lock timeout must not prevent the next partition from sealing")
 
+	age, err := sched.OldestClosingChunkAge(ctx)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, age, 5*time.Second,
+		"the unsealed chunk has been CLOSING for at least the seal's 5s lock timeout; got %s", age)
+
 	require.NoError(t, inflight.Commit(ctx))
 	_, err = sched.RollChunks(ctx, process, grants[:2], RollPolicy{})
 	require.NoError(t, err)
 
 	assert.Equal(t, "SEALED", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, chunk))
+
+	age, err = sched.OldestClosingChunkAge(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, age, "no chunk is CLOSING once both are sealed")
+
 	assert.Equal(t, int64(1), queryOne[int64](t, pool, fmt.Sprintf(`SELECT count(*) FROM %s`, pgx.Identifier{table}.Sanitize())),
 		"the in-flight insert committed before the seal")
 

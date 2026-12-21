@@ -192,6 +192,12 @@ func (p *Partition) ListTenantsForController(ctx context.Context) ([]uuid.UUID, 
 	return p.repo.ListTenantsByControllerPartition(ctx, p.GetControllerPartitionId())
 }
 
+// ListV2TenantsForController is the controller partition's tenants on the v2 engine, which
+// ListTenantsForController leaves out.
+func (p *Partition) ListV2TenantsForController(ctx context.Context) ([]uuid.UUID, error) {
+	return p.repo.ListV2TenantsByControllerPartition(ctx, p.GetControllerPartitionId())
+}
+
 func (p *Partition) ListTenantsForScheduler(ctx context.Context) ([]*sqlcv1.Tenant, error) {
 	return p.repo.ListTenantsBySchedulerPartition(ctx, p.GetSchedulerPartitionId())
 }

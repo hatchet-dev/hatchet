@@ -12,8 +12,8 @@ from hatchet_sdk.runnables.eviction import EvictionPolicy
 hatchet = Hatchet()
 
 
-EVICTION_TTL_SECONDS = 5
-LONG_SLEEP_SECONDS = 15
+EVICTION_TTL_SECONDS = 2
+LONG_SLEEP_SECONDS = 8
 EVENT_KEY = "durable-eviction:event"
 
 # > Eviction Policy
@@ -202,7 +202,7 @@ async def concurrent_branches(input: None, ctx: DurableContext) -> dict[str, Any
 )
 async def non_evictable_sleep(input: None, ctx: DurableContext) -> dict[str, Any]:
     """Has eviction disabled -- should never be evicted."""
-    await ctx.aio_sleep_for(timedelta(seconds=30))
+    await ctx.aio_sleep_for(timedelta(seconds=15))
     return {"status": "completed"}
 
 

@@ -8,14 +8,40 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/cel"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	hatchetprom "github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
+
+// WithOLAPChunkParallelism is how many chunks of the log an OLAP read fans out to at once
+// (V2OLAPChunkParallelism); the default is defaultChunkParallelism.
+func WithOLAPChunkParallelism(n int) RepositoryOpt {
+	return func(o *repositoryOpts) { o.olapChunkParallelism = n }
+}
+
+// WithTraces has the OLAP writer derive the engine spans of the runs it projects (the engine's
+// observability is enabled, SERVER_OBSERVABILITY_ENABLED); off, the trace tables hold the SDKs'
+// spans alone.
+func WithTraces(enabled bool) RepositoryOpt {
+	return func(o *repositoryOpts) { o.observers.traces = enabled }
+}
+
+// WithTenantMetrics has the OLAP writer observe the tenant's Prometheus series for the runs it
+// projects, for the tenants the gate admits; nil observes nothing (SERVER_PROMETHEUS_ENABLED off).
+func WithTenantMetrics(gate *hatchetprom.Gate) RepositoryOpt {
+	return func(o *repositoryOpts) { o.observers.metrics = gate }
+}
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
 // write batch publishes its events once committed and the scheduler pushes to the dispatchers;
 // nil publishes nothing (tools).
-func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logger) Repository {
-	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser()}
+func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logger, opts ...RepositoryOpt) Repository {
+	var o repositoryOpts
+
+	for _, f := range opts {
+		f(&o)
+	}
+
+	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser(), traces: o.observers.traces}
 
 	tenants := newTenantRepository(shared)
 	partitions := newPartitionCache(shared, tenants)
@@ -33,6 +59,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		views:      views,
 		pool:       pool,
 		operators:  newOperatorRepository(shared),
+		olap:       newOLAPRepository(shared, configs, partitions, o.olapChunkParallelism, o.observers),
 	}
 }
 
@@ -42,3 +69,4 @@ func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }
 func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
 func (r *repositoryImpl) Views() ViewController          { return r.views }
 func (r *repositoryImpl) Operators() OperatorRepository  { return r.operators }
+func (r *repositoryImpl) OLAP() OLAPRepository           { return r.olap }

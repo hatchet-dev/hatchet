@@ -43,6 +43,10 @@ func (t *V1EventsService) V1EventList(ctx echo.Context, request gen.V1EventListR
 		})
 	}
 
+	if t.isV2(ctx.Request().Context(), tenantId) {
+		return t.listV2(ctx, tenantId, request, limit, offset, since)
+	}
+
 	opts := sqlcv1.ListEventsParams{
 		Tenantid: tenantId,
 		Limit: pgtype.Int8{

@@ -208,7 +208,7 @@ func (wt *waitTable) userEvent(row repov2.EventRow, h repov2.UserEventHeader) {
 				continue
 			}
 
-			if c.EventScope != "" && c.EventScope != h.Scope {
+			if c.EventScope != "" && c.EventScope != scopeOf(h.Scope) {
 				continue
 			}
 
@@ -492,4 +492,13 @@ func (h *timers) Pop() any {
 	*h = old[:len(old)-1]
 
 	return t
+}
+
+// scopeOf is the scope a user event was pushed with, "" for none.
+func scopeOf(scope *string) string {
+	if scope == nil {
+		return ""
+	}
+
+	return *scope
 }

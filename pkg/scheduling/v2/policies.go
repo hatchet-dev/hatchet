@@ -217,7 +217,7 @@ func (s *scheduler) cancel(t *task, reason string) repov2.Cancel {
 	s.dequeue(t)
 	s.markPending(t, pendingCancel)
 
-	c := repov2.Cancel{TaskID: t.id, Attempt: t.attempt, IsDurable: t.durable(), Waiter: t.waiter, Reason: reason}
+	c := repov2.Cancel{TaskID: t.id, Attempt: t.attempt, IsDurable: t.durable, Waiter: t.waiter, Reason: reason}
 
 	if t.state == taskAssigned {
 		c.WorkerID, c.ProcessID = t.workerID, t.processID

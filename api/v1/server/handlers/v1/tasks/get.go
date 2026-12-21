@@ -13,12 +13,14 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 
 	transformers "github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v1"
-	transformersv2 "github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v2"
-	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 func (t *TasksService) V1TaskGet(ctx echo.Context, request gen.V1TaskGetRequestObject) (gen.V1TaskGetResponseObject, error) {
 	taskInterface := ctx.Get("task")
+
+	if run := v2Task(ctx); run != nil {
+		return t.getV2(ctx, run)
+	}
 
 	if taskInterface == nil {
 		return gen.V1TaskGet404JSONResponse{
@@ -28,10 +30,6 @@ func (t *TasksService) V1TaskGet(ctx echo.Context, request gen.V1TaskGetRequestO
 				},
 			},
 		}, nil
-	}
-
-	if details, ok := taskInterface.(*repov2.RunDetails); ok {
-		return gen.V1TaskGet200JSONResponse(transformersv2.RunSummary(details.TenantID, details.Run, authz.CanViewPayloads(ctx))), nil
 	}
 
 	task, ok := taskInterface.(*sqlcv1.V1TasksOlap)

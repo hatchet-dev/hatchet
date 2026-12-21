@@ -33,6 +33,7 @@ import (
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -93,6 +94,9 @@ type OLAPControllerImpl struct {
 	mqQos                        int
 	promGate                     *prometheus.Gate
 	auditLogs                    *v1.AuditLogOutbox
+	// repov2 is the v2 repository, for the tenants on the v2 engine (their failure alerts read the
+	// v2 OLAP tables); nil when the engine has none
+	repov2 repov2.Repository
 }
 
 type OLAPControllerOpt func(*OLAPControllerOpts)
@@ -116,6 +120,7 @@ type OLAPControllerOpts struct {
 	mqQos                       int
 	promGate                    *prometheus.Gate
 	auditLogs                   *v1.AuditLogOutbox
+	repov2                      repov2.Repository
 }
 
 func defaultOLAPControllerOpts() *OLAPControllerOpts {
@@ -245,6 +250,14 @@ func WithPrometheusGate(gate *prometheus.Gate) OLAPControllerOpt {
 }
 
 // WithAuditLogOutbox makes the controller copy queued audit log entries into the OLAP database.
+// WithRepositoryV2 sets the v2 repository: a tenant on the v2 engine has its runs in the v2 OLAP
+// tables, which its failure alerts read.
+func WithRepositoryV2(r repov2.Repository) OLAPControllerOpt {
+	return func(opts *OLAPControllerOpts) {
+		opts.repov2 = r
+	}
+}
+
 func WithAuditLogOutbox(auditLogs *v1.AuditLogOutbox) OLAPControllerOpt {
 	return func(opts *OLAPControllerOpts) {
 		opts.auditLogs = auditLogs
@@ -320,6 +333,7 @@ func New(fs ...OLAPControllerOpt) (*OLAPControllerImpl, error) {
 		mqQos:                       opts.mqQos,
 		promGate:                    opts.promGate,
 		auditLogs:                   opts.auditLogs,
+		repov2:                      opts.repov2,
 	}
 
 	// Default jitter value
@@ -911,7 +925,7 @@ func (tc *OLAPControllerImpl) emitEventSpans(ctx context.Context, tenantId uuid.
 			// When the SDK injected a traceparent, also create a bridge
 			// event span in the triggered workflow's trace so the
 			// workflow_run root span can parent to it.
-			if traceIDFromTraceparent(p.EventAdditionalMetadata) != nil {
+			if v1.TraceIDFromTraceparent(p.EventAdditionalMetadata) != nil {
 				spans = append(spans, buildEventSpan(tenantId, p.EventExternalId, p.EventKey, p.EventSeenAt, runExtID, p.EventAdditionalMetadata))
 			}
 

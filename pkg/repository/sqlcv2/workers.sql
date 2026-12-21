@@ -1,28 +1,36 @@
 -- name: InsertWorker :batchexec
 -- Projection of WORKER_REGISTERED. Runs right after the InsertEvent for the worker's topic in the
--- same batch; the actions, slot configs and labels follow it.
+-- same batch; the actions, slot configs and labels follow it. id is the public handle (a v4), topic_id
+-- the topic the event went to (a v7 the writer minted). A worker imported from v1 (ImportWorker) has
+-- no process yet and keeps its v1 created_at and pause; a registration has the registering process
+-- and neither. A second row for the same id fails the batch on the primary key, so nothing of it is
+-- written.
 INSERT INTO v2_worker (
     id,
+    topic_id,
     tenant_id,
     namespace,
     name,
     process_id,
-    max_runs,
     is_active,
     operator_id,
     is_exempt_from_limits,
+    is_paused,
+    created_at,
     last_event_id,
     chunk_ranges
 ) VALUES (
     @id::uuid,
+    @topic_id::uuid,
     @tenant_id::uuid,
     @namespace::text,
     @name::text,
-    @process_id::uuid,
-    @max_runs::integer,
+    sqlc.narg('process_id')::uuid,
     false,
     sqlc.narg('operator_id')::uuid,
     @is_exempt_from_limits::boolean,
+    @is_paused::boolean,
+    COALESCE(sqlc.narg('created_at')::timestamptz, now()),
     currval((@event_sequence::text)::regclass),
     int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
@@ -85,6 +93,7 @@ INSERT INTO v2_worker_label (
 -- name: GetWorker :one
 SELECT
     id,
+    topic_id,
     tenant_id,
     namespace,
     name,
@@ -167,22 +176,67 @@ WHERE
     AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: ListActiveWorkersByNamespace :many
--- The scheduler's snapshot of a namespace: its UP workers whose dispatcher process is live.
+-- The scheduler's snapshot of a namespace: its UP workers, each with its topic (the key its
+-- events arrive under) and with whether the dispatcher process
+-- holding each one's stream is live. A worker UP on a dead process (the process died without
+-- writing WORKER_DOWN) is loaded too: it is already silent, and the owner's first pass downs it
+-- through the ordinary heartbeat verdict, so its row does not stay is_active forever. A row UP
+-- with no action-stream process (only its durable stream connected) is left out, as before: the
+-- verdict's guard needs the process, and such a worker takes no assignment.
 SELECT
     w.id,
+    w.topic_id,
     w.process_id,
     w.durable_process_id,
     w.last_event_id,
-    w.is_paused
+    w.is_paused,
+    COALESCE(p.expires_at > now(), false)::boolean AS process_live
 FROM
     v2_worker w
-JOIN
+LEFT JOIN
     v2_process p ON p.process_id = w.process_id
 WHERE
     w.tenant_id = @tenant_id::uuid
     AND w.namespace = @namespace::text
     AND w.is_active
-    AND p.expires_at > now();
+    AND w.process_id IS NOT NULL;
+
+-- name: DeleteInactiveWorkers :batchone
+-- The scheduler's sweep of a partition's worker rows that have been down longer than the
+-- retention window (the API's list stops showing them at 24 hours): one bounded batch, oldest
+-- first through v2_worker_inactive_updated_at_idx, taking only rows nobody holds (SKIP LOCKED,
+-- so the sweep never waits on a registration, a heartbeat or a WORKER_DOWN and cannot be a party
+-- to a deadlock), deleted in the same statement; the actions, labels and slot configs cascade.
+-- Runs behind the partition's fence, which locks v2_partition before any worker row, the order
+-- every write takes them in.
+WITH candidates AS (
+    SELECT
+        w.id
+    FROM
+        v2_worker w
+    JOIN
+        v2_tenant_namespace tp ON tp.tenant_id = w.tenant_id AND tp.namespace = w.namespace
+    WHERE
+        tp.partition_id = @partition_id::smallint
+        AND NOT w.is_active
+        AND w.updated_at < @cutoff::timestamptz
+    ORDER BY
+        w.updated_at
+    LIMIT @batch::integer
+    FOR UPDATE OF w SKIP LOCKED
+), deleted AS (
+    DELETE FROM
+        v2_worker w
+    USING
+        candidates c
+    WHERE
+        w.id = c.id
+    RETURNING w.id
+)
+SELECT
+    count(*)::integer AS deleted
+FROM
+    deleted;
 
 -- name: ListWorkerActions :many
 SELECT
@@ -220,57 +274,70 @@ WHERE
     AND namespace = @namespace::text
     AND worker_id = ANY(@worker_ids::uuid[]);
 
--- name: ListTenantWorkers :many
--- The API's worker list: a tenant's workers in every namespace, with their actions, newest first.
--- worker_ids narrows it to the given workers.
-WITH actions AS (
-    SELECT
-        worker_id,
-        array_agg(action_id ORDER BY action_id)::text[] AS action_ids
-    FROM
-        v2_worker_action
-    WHERE
-        tenant_id = @tenant_id::uuid
-    GROUP BY
-        worker_id
-), labels AS (
-    SELECT
-        worker_id,
-        jsonb_agg(jsonb_build_object('key', key, 'value', COALESCE(str_value, int_value::text), 'created_at', created_at) ORDER BY key) AS labels
-    FROM
-        v2_worker_label
-    WHERE
-        tenant_id = @tenant_id::uuid
-    GROUP BY
-        worker_id
-)
+-- name: ListWorkersForAPI :many
+-- The API's worker list (05b-olap-core.md, REST reads): the tenant's workers with their actions,
+-- labels and slot limits folded in, newest first. A worker is ACTIVE while it is UP on a live
+-- dispatcher process, PAUSED when it is up but paused, and INACTIVE otherwise; a worker down for
+-- more than a day is left out, as v1 leaves out a worker whose last heartbeat is a day old.
 SELECT
     w.id,
+    w.tenant_id,
     w.namespace,
     w.name,
     w.created_at,
     w.updated_at,
-    w.is_active,
-    w.is_paused,
+    w.process_id,
+    w.operator_id,
     w.language,
     w.language_version,
     w.os,
-    w.sdk_version,
     w.runtime_extra,
-    COALESCE(a.action_ids, '{}')::text[] AS action_ids,
-    COALESCE(l.labels, '[]')::jsonb AS labels
+    w.sdk_version,
+    COALESCE(w.is_active AND p.expires_at > now(), false)::boolean AS active,
+    w.is_paused,
+    COALESCE((SELECT array_agg(a.action_id ORDER BY a.action_id) FROM v2_worker_action a WHERE a.worker_id = w.id), '{}')::text[] AS actions,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('key', l.key, 'str_value', l.str_value, 'int_value', l.int_value, 'created_at', l.created_at, 'updated_at', l.updated_at) ORDER BY l.id) FROM v2_worker_label l WHERE l.worker_id = w.id), '[]')::jsonb AS labels,
+    COALESCE((SELECT jsonb_object_agg(s.slot_type, s.max_units) FROM v2_worker_slot_config s WHERE s.worker_id = w.id), '{}')::jsonb AS slots,
+    count(*) OVER () AS total
 FROM
     v2_worker w
 LEFT JOIN
-    actions a ON a.worker_id = w.id
-LEFT JOIN
-    labels l ON l.worker_id = w.id
+    v2_process p ON p.process_id = w.process_id
 WHERE
     w.tenant_id = @tenant_id::uuid
     AND w.deleted_at IS NULL
-    AND (sqlc.narg('worker_ids')::uuid[] IS NULL OR w.id = ANY(sqlc.narg('worker_ids')::uuid[]))
+    AND (w.is_active OR w.updated_at > now() - INTERVAL '24 hours')
+    AND (@include_operators::boolean OR w.operator_id IS NULL)
+    AND (
+        sqlc.narg('statuses')::text[] IS NULL
+        OR (CASE WHEN NOT COALESCE(w.is_active AND p.expires_at > now(), false) THEN 'INACTIVE' WHEN w.is_paused THEN 'PAUSED' ELSE 'ACTIVE' END) = ANY(sqlc.narg('statuses')::text[])
+    )
+    AND (
+        sqlc.narg('label_keys')::text[] IS NULL
+        OR (
+            SELECT bool_and(
+                EXISTS (
+                    SELECT 1
+                    FROM v2_worker_label l
+                    WHERE
+                        l.worker_id = w.id
+                        AND l.key = lf.k
+                        AND (l.str_value = lf.v OR l.int_value::text = lf.v)
+                )
+            )
+            FROM (
+                SELECT
+                    unnest(sqlc.narg('label_keys')::text[]) AS k,
+                    unnest(sqlc.narg('label_values')::text[]) AS v
+            ) AS lf
+        )
+    )
 ORDER BY
-    w.created_at DESC;
+    w.created_at DESC, w.id
+LIMIT
+    @row_limit::bigint
+OFFSET
+    @row_offset::bigint;
 
 -- name: GetWorkerTenant :one
 -- The tenant of a worker, for a caller that knows the worker's id alone.
@@ -299,3 +366,31 @@ SET
 WHERE
     id = @id::uuid
     AND last_event_id < currval((@event_sequence::text)::regclass);
+-- name: GetWorkerForAPI :one
+-- One worker as the list above shapes it, by id alone: the populator learns the tenant from the row.
+SELECT
+    w.id,
+    w.tenant_id,
+    w.namespace,
+    w.name,
+    w.created_at,
+    w.updated_at,
+    w.process_id,
+    w.operator_id,
+    w.language,
+    w.language_version,
+    w.os,
+    w.runtime_extra,
+    w.sdk_version,
+    COALESCE(w.is_active AND p.expires_at > now(), false)::boolean AS active,
+    w.is_paused,
+    COALESCE((SELECT array_agg(a.action_id ORDER BY a.action_id) FROM v2_worker_action a WHERE a.worker_id = w.id), '{}')::text[] AS actions,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('key', l.key, 'str_value', l.str_value, 'int_value', l.int_value, 'created_at', l.created_at, 'updated_at', l.updated_at) ORDER BY l.id) FROM v2_worker_label l WHERE l.worker_id = w.id), '[]')::jsonb AS labels,
+    COALESCE((SELECT jsonb_object_agg(s.slot_type, s.max_units) FROM v2_worker_slot_config s WHERE s.worker_id = w.id), '{}')::jsonb AS slots
+FROM
+    v2_worker w
+LEFT JOIN
+    v2_process p ON p.process_id = w.process_id
+WHERE
+    w.id = @id::uuid
+    AND w.deleted_at IS NULL;
