@@ -86,13 +86,14 @@ Push an event to Hatchet, triggering any workflows that listen for its key.
 
 Parameters:
 
-| Name                  | Type                                       | Description                                                                          | Default    |
-| --------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------ | ---------- |
-| `event_key`           | `str`                                      | The key of the event. Workflows declared with this key in `on_events` are triggered. | _required_ |
-| `payload`             | `JSONSerializableMapping`                  | The payload of the event, which becomes the input of the triggered runs.             | _required_ |
-| `additional_metadata` | `JSONSerializableMapping \| None`          | Additional metadata to attach to the event and to the runs it triggers.              | `None`     |
-| `priority`            | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority to give the runs triggered by the event.                                | `None`     |
-| `scope`               | `str \| None`                              | The scope of the event, used to match it against event filters.                      | `None`     |
+| Name                  | Type                                       | Description                                                                                                                                                                                                     | Default    |
+| --------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `event_key`           | `str`                                      | The key of the event. Workflows declared with this key in `on_events` are triggered.                                                                                                                            | _required_ |
+| `payload`             | `JSONSerializableMapping`                  | The payload of the event, which becomes the input of the triggered runs.                                                                                                                                        | _required_ |
+| `additional_metadata` | `JSONSerializableMapping \| None`          | Additional metadata to attach to the event and to the runs it triggers.                                                                                                                                         | `None`     |
+| `priority`            | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority to give the runs triggered by the event.                                                                                                                                                           | `None`     |
+| `scope`               | `str \| None`                              | The scope of the event, used to match it against event filters.                                                                                                                                                 | `None`     |
+| `encrypt_payload`     | `bool`                                     | Whether to encrypt the payload with the client's `payload_encryptor` before sending it to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event. | `False`    |
 
 Returns:
 
@@ -163,13 +164,14 @@ Push an event to Hatchet, triggering any workflows that listen for its key.
 
 Parameters:
 
-| Name                  | Type                                       | Description                                                                          | Default    |
-| --------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------ | ---------- |
-| `event_key`           | `str`                                      | The key of the event. Workflows declared with this key in `on_events` are triggered. | _required_ |
-| `payload`             | `JSONSerializableMapping`                  | The payload of the event, which becomes the input of the triggered runs.             | _required_ |
-| `additional_metadata` | `JSONSerializableMapping \| None`          | Additional metadata to attach to the event and to the runs it triggers.              | `None`     |
-| `priority`            | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority to give the runs triggered by the event.                                | `None`     |
-| `scope`               | `str \| None`                              | The scope of the event, used to match it against event filters.                      | `None`     |
+| Name                  | Type                                       | Description                                                                                                                                                                                                     | Default    |
+| --------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `event_key`           | `str`                                      | The key of the event. Workflows declared with this key in `on_events` are triggered.                                                                                                                            | _required_ |
+| `payload`             | `JSONSerializableMapping`                  | The payload of the event, which becomes the input of the triggered runs.                                                                                                                                        | _required_ |
+| `additional_metadata` | `JSONSerializableMapping \| None`          | Additional metadata to attach to the event and to the runs it triggers.                                                                                                                                         | `None`     |
+| `priority`            | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority to give the runs triggered by the event.                                                                                                                                                           | `None`     |
+| `scope`               | `str \| None`                              | The scope of the event, used to match it against event filters.                                                                                                                                                 | `None`     |
+| `encrypt_payload`     | `bool`                                     | Whether to encrypt the payload with the client's `payload_encryptor` before sending it to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event. | `False`    |
 
 Returns:
 

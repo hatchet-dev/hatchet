@@ -5,7 +5,6 @@ package encryption
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -191,10 +190,7 @@ func (e *PayloadEncryptor) Encrypt(serializedPayload []byte, keyName string) (ma
 		return nil, err
 	}
 
-	nonce := make([]byte, aesGCMNonceLengthBytes)
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
+	nonceAndCiphertext := gcm.Seal(nil, nil, serializedPayload, nil)
 
 	return map[string]EncryptedPayload{
 		EncryptedPayloadKey: {
@@ -202,8 +198,8 @@ func (e *PayloadEncryptor) Encrypt(serializedPayload []byte, keyName string) (ma
 			Alg:        encryptedPayloadAlgorithm,
 			Kid:        dataKey.KeyID,
 			WrappedDek: base64.StdEncoding.EncodeToString(dataKey.Wrapped),
-			Nonce:      base64.StdEncoding.EncodeToString(nonce),
-			Ct:         base64.StdEncoding.EncodeToString(gcm.Seal(nil, nonce, serializedPayload, nil)),
+			Nonce:      base64.StdEncoding.EncodeToString(nonceAndCiphertext[:aesGCMNonceLengthBytes]),
+			Ct:         base64.StdEncoding.EncodeToString(nonceAndCiphertext[aesGCMNonceLengthBytes:]),
 		},
 	}, nil
 }
@@ -239,11 +235,11 @@ func (e *PayloadEncryptor) Decrypt(encryptedPayload EncryptedPayload) ([]byte, e
 		return nil, err
 	}
 
-	if len(nonce) != gcm.NonceSize() {
-		return nil, fmt.Errorf("encrypted payload nonce is %d bytes, expected %d", len(nonce), gcm.NonceSize())
+	if len(nonce) != aesGCMNonceLengthBytes {
+		return nil, fmt.Errorf("encrypted payload nonce is %d bytes, expected %d", len(nonce), aesGCMNonceLengthBytes)
 	}
 
-	return gcm.Open(nil, nonce, ciphertext, nil)
+	return gcm.Open(nil, nil, append(nonce, ciphertext...), nil)
 }
 
 func (e *PayloadEncryptor) unwrapDataKey(keyID string, wrapped []byte) ([]byte, error) {
@@ -315,13 +311,15 @@ func (e *PayloadEncryptor) currentDataKeyForKeyName(keyName string) *currentData
 	return current
 }
 
+// newAESGCM returns an AEAD that generates the nonce itself and prepends it to the ciphertext, because Go does not
+// allow a nonce chosen by the caller in FIPS 140-only mode.
 func newAESGCM(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
 
-	return cipher.NewGCM(block)
+	return cipher.NewGCMWithRandomNonce(block)
 }
 
 // PayloadDecryptionError is returned when a task receives an encrypted payload it may not decrypt,

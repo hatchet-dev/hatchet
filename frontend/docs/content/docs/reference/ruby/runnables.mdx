@@ -25,22 +25,23 @@ wf.task(:step2, parents: [step1]) { |input, ctx|
 
 ### Methods
 
-| Name                   | Description                                                                                |
-| ---------------------- | ------------------------------------------------------------------------------------------ |
-| `task`                 | Define a task within this workflow.                                                        |
-| `durable_task`         | Define a durable task within this workflow.                                                |
-| `batch_task`           | Define a batch task within this workflow.                                                  |
-| `on_failure_task`      | Define an on_failure task for this workflow.                                               |
-| `on_success_task`      | Define an on_success task for this workflow.                                               |
-| `run`                  | Run this workflow synchronously and wait for it to complete.                               |
-| `run_no_wait`          | Trigger a workflow run without waiting for it to complete.                                 |
-| `run_many`             | Run this workflow in bulk and wait for all runs to complete.                               |
-| `run_many_no_wait`     | Run this workflow in bulk without waiting for the runs to complete.                        |
-| `create_bulk_run_item` | Create a bulk run item for this workflow, intended to be used with the `run_many` methods. |
-| `schedule`             | Schedule this workflow to run at a specific time.                                          |
-| `create_cron`          | Create a cron trigger for this workflow.                                                   |
-| `pause`                | Pause this workflow.                                                                       |
-| `unpause`              | Unpause this workflow.                                                                     |
+| Name                                  | Description                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `task`                                | Define a task within this workflow.                                                        |
+| `durable_task`                        | Define a durable task within this workflow.                                                |
+| `batch_task`                          | Define a batch task within this workflow.                                                  |
+| `on_failure_task`                     | Define an on_failure task for this workflow.                                               |
+| `on_success_task`                     | Define an on_success task for this workflow.                                               |
+| `run`                                 | Run this workflow synchronously and wait for it to complete.                               |
+| `run_no_wait`                         | Trigger a workflow run without waiting for it to complete.                                 |
+| `run_many`                            | Run this workflow in bulk and wait for all runs to complete.                               |
+| `run_many_no_wait`                    | Run this workflow in bulk without waiting for the runs to complete.                        |
+| `create_bulk_run_item`                | Create a bulk run item for this workflow, intended to be used with the `run_many` methods. |
+| `schedule`                            | Schedule this workflow to run at a specific time.                                          |
+| `create_cron`                         | Create a cron trigger for this workflow.                                                   |
+| `encrypt_input_if_payloads_encrypted` |                                                                                            |
+| `pause`                               | Pause this workflow.                                                                       |
+| `unpause`                             | Unpause this workflow.                                                                     |
 
 ### Attributes
 
@@ -83,6 +84,16 @@ Returns:
 | Type             | Description                     |
 | ---------------- | ------------------------------- |
 | `Integer \| nil` | Default priority for runs (1-4) |
+
+#### `encrypt_payloads`
+
+Whether the inputs and outputs of this workflow are encrypted.
+
+Returns:
+
+| Type      | Description                                                    |
+| --------- | -------------------------------------------------------------- |
+| `Boolean` | Whether the inputs and outputs of this workflow are encrypted. |
 
 #### `id`
 
@@ -153,6 +164,16 @@ Returns:
 | Type          | Description          |
 | ------------- | -------------------- |
 | `Task \| nil` | The on_success task. |
+
+#### `payload_encryptor`
+
+The client's encryptor if `encrypt_payloads` is set, otherwise nil. Workers only decrypt this workflow's inputs, parent outputs, and event payloads with it.
+
+Returns:
+
+| Type                      | Description                                                                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PayloadEncryptor \| nil` | The client's encryptor if `encrypt_payloads` is set, otherwise nil. Workers only decrypt this workflow's inputs, parent outputs, and event payloads with it. |
 
 #### `sticky`
 
@@ -444,6 +465,20 @@ Raises:
 | Type             | Description                                   |
 | ---------------- | --------------------------------------------- |
 | `Hatchet::Error` | If no client is associated with the workflow. |
+
+#### `encrypt_input_if_payloads_encrypted`
+
+Parameters:
+
+| Name    | Type   | Description                      | Default    |
+| ------- | ------ | -------------------------------- | ---------- |
+| `input` | `Hash` | The input data for the workflow. | _required_ |
+
+Returns:
+
+| Type   | Description                                                                                |
+| ------ | ------------------------------------------------------------------------------------------ |
+| `Hash` | The encrypted input if this workflow sets `encrypt_payloads`, otherwise `input` unchanged. |
 
 #### `pause`
 

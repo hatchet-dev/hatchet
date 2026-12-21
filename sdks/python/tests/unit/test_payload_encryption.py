@@ -48,7 +48,7 @@ class PerCustomerXorKeyProvider(KeyProvider):
         self.wrapping_keys_by_customer_id = wrapping_keys_by_customer_id
 
     def get_key_name(self, input: dict[str, Any]) -> str:
-        return input["customer_id"]  # type: ignore[no-any-return]
+        return str(input["customer_id"])
 
     def generate_data_key(self, key_name: str) -> DataKey:
         return XorKeyProvider(

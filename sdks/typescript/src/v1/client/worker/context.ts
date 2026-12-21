@@ -1488,7 +1488,7 @@ export class DurableContext<T, K = {}> extends Context<T, K> {
           }
           return (await decryptRunOutput(
             result.payload || {},
-            this.v1?.config.payload_encryptor
+            this.v1?.config?.payload_encryptor
           )) as P;
         })
       )

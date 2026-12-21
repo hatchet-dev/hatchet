@@ -542,19 +542,20 @@ Fields:
 
 Options for `Client.NewWorkflow` (and standalone task constructors):
 
-| Name                          | Signature                                                   | Description                                                                                |
-| ----------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `WithDefaultFilters`          | `WithDefaultFilters(filters ...DefaultFilter)`              | WithDefaultFilters sets default filters for event-triggered workflows or standalone tasks. |
-| `WithWorkflowConcurrency`     | `WithWorkflowConcurrency(concurrency ...Concurrency)`       | WithWorkflowConcurrency sets concurrency controls for the workflow.                        |
-| `WithWorkflowCron`            | `WithWorkflowCron(cronExpressions ...string)`               | WithWorkflowCron configures the workflow to run on a cron schedule.                        |
-| `WithWorkflowCronInput`       | `WithWorkflowCronInput(input any)`                          | WithWorkflowCronInput sets the input for cron workflows.                                   |
-| `WithWorkflowDefaultPriority` | `WithWorkflowDefaultPriority(priority RunPriority)`         | WithWorkflowDefaultPriority sets the default priority for the workflow.                    |
-| `WithWorkflowDescription`     | `WithWorkflowDescription(description string)`               | WithWorkflowDescription sets a human-readable description for the workflow.                |
-| `WithWorkflowEvents`          | `WithWorkflowEvents(events ...string)`                      | WithWorkflowEvents configures the workflow to trigger on specific events.                  |
-| `WithWorkflowIdempotency`     | `WithWorkflowIdempotency(config IdempotencyConfig)`         | WithWorkflowIdempotency configures idempotency for the workflow.                           |
-| `WithWorkflowStickyStrategy`  | `WithWorkflowStickyStrategy(stickyStrategy StickyStrategy)` | WithWorkflowStickyStrategy sets the sticky strategy for the workflow.                      |
-| `WithWorkflowTaskDefaults`    | `WithWorkflowTaskDefaults(defaults *TaskDefaults)`          | WithWorkflowTaskDefaults sets the default configuration for all tasks in the workflow.     |
-| `WithWorkflowVersion`         | `WithWorkflowVersion(version string)`                       | WithWorkflowVersion sets the version identifier for the workflow.                          |
+| Name                          | Signature                                                   | Description                                                                                                                                                                              |
+| ----------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WithDefaultFilters`          | `WithDefaultFilters(filters ...DefaultFilter)`              | WithDefaultFilters sets default filters for event-triggered workflows or standalone tasks.                                                                                               |
+| `WithEncryptedPayloads`       | `WithEncryptedPayloads()`                                   | WithEncryptedPayloads encrypts the inputs and outputs of the workflow or standalone task with the client's payload encryptor (see WithPayloadEncryptor) before they are sent to Hatchet. |
+| `WithWorkflowConcurrency`     | `WithWorkflowConcurrency(concurrency ...Concurrency)`       | WithWorkflowConcurrency sets concurrency controls for the workflow.                                                                                                                      |
+| `WithWorkflowCron`            | `WithWorkflowCron(cronExpressions ...string)`               | WithWorkflowCron configures the workflow to run on a cron schedule.                                                                                                                      |
+| `WithWorkflowCronInput`       | `WithWorkflowCronInput(input any)`                          | WithWorkflowCronInput sets the input for cron workflows.                                                                                                                                 |
+| `WithWorkflowDefaultPriority` | `WithWorkflowDefaultPriority(priority RunPriority)`         | WithWorkflowDefaultPriority sets the default priority for the workflow.                                                                                                                  |
+| `WithWorkflowDescription`     | `WithWorkflowDescription(description string)`               | WithWorkflowDescription sets a human-readable description for the workflow.                                                                                                              |
+| `WithWorkflowEvents`          | `WithWorkflowEvents(events ...string)`                      | WithWorkflowEvents configures the workflow to trigger on specific events.                                                                                                                |
+| `WithWorkflowIdempotency`     | `WithWorkflowIdempotency(config IdempotencyConfig)`         | WithWorkflowIdempotency configures idempotency for the workflow.                                                                                                                         |
+| `WithWorkflowStickyStrategy`  | `WithWorkflowStickyStrategy(stickyStrategy StickyStrategy)` | WithWorkflowStickyStrategy sets the sticky strategy for the workflow.                                                                                                                    |
+| `WithWorkflowTaskDefaults`    | `WithWorkflowTaskDefaults(defaults *TaskDefaults)`          | WithWorkflowTaskDefaults sets the default configuration for all tasks in the workflow.                                                                                                   |
+| `WithWorkflowVersion`         | `WithWorkflowVersion(version string)`                       | WithWorkflowVersion sets the version identifier for the workflow.                                                                                                                        |
 
 ## Task options
 
@@ -758,6 +759,26 @@ Returns:
 | ----------- |
 | `ClientOpt` |
 
+##### `WithPayloadEncryptor`
+
+WithPayloadEncryptor sets the PayloadEncryptor that encrypts the inputs and outputs of workflows declared with WithEncryptedPayloads and the payloads of events pushed with WithEncryptedEventPayload, and decrypts them in tasks and when waiting for a run's result.
+
+```go
+func WithPayloadEncryptor(payloadEncryptor *PayloadEncryptor) ClientOpt
+```
+
+Parameters:
+
+| Name               | Type                |
+| ------------------ | ------------------- |
+| `payloadEncryptor` | `*PayloadEncryptor` |
+
+Returns:
+
+| Type        |
+| ----------- |
+| `ClientOpt` |
+
 ##### `WithSharedMeta`
 
 WithSharedMeta sets metadata that is attached to every event pushed by the client.
@@ -954,6 +975,10 @@ Returns:
 | Type        |
 | ----------- |
 | `Condition` |
+
+### DataKey
+
+DataKey is a data key generated by a KeyProvider: the plaintext key used for AES-256-GCM, the same key wrapped with your wrapping key (e.g. a KMS key), and the id of that wrapping key.
 
 ### DefaultFilter
 
@@ -1242,6 +1267,10 @@ Returns:
 | `*DynamicDag` |
 | `error`       |
 
+### EncryptedPayload
+
+EncryptedPayload is the value stored under the "\_\_hatchet_encrypted_payload" key of an encrypted payload.
+
 ### EventClient
 
 EventClient sends events to Hatchet, triggering any workflows subscribed to the event key. Obtain one from Client.Events().
@@ -1499,6 +1528,28 @@ Fields:
 
 IdempotencyMethod determines how the lifetime of an idempotency key is managed.
 
+### KeyNameProvider
+
+KeyNameProvider can be implemented by a KeyProvider to choose which key encrypts each run, e.g. the key of the customer the run belongs to. Every run uses the same key if the KeyProvider does not implement it.
+
+GetKeyName is called with the input when a run is triggered, and again on the worker to encrypt the outputs of the run's tasks, so it must always return the same name for the same input. It is called with the payload when an encrypted event is pushed. Return an error if the input does not identify a key: the run is then not triggered, or its task fails before it starts.
+
+A GetKeyName method with a different signature is ignored, so check it at compile time:
+
+```go
+var _ hatchet.KeyNameProvider = (*MyKeyProvider)(nil)
+```
+
+### KeyProvider
+
+KeyProvider wraps and unwraps data keys with a key you control (e.g. a KMS key). Its methods are called synchronously while tasks run and while clients wait for results, so give the KMS client a short timeout.
+
+Rotating the wrapping key: every encrypted payload stores the KeyID of the wrapping key its data key was wrapped with, and Hatchet never re-encrypts a stored payload. To rotate, return the new wrapping key's id from GenerateDataKey and keep unwrapping with whichever key UnwrapDataKey is asked for.
+
+- Deploy the ability to unwrap with the new key to every process that reads payloads (workers and clients that wait for run results) before any process starts wrapping with it.
+- Keep an old wrapping key usable for as long as Hatchet retains payloads encrypted under it. A payload whose wrapping key is deleted can never be decrypted.
+- A process keeps data keys in memory for up to their maximum age (see WithDataKeyMaxAge), so a running process can keep encrypting and decrypting for that long after a wrapping key is disabled.
+
 ### MiddlewareFunc
 
 MiddlewareFunc is a middleware function invoked around each task run execution. It receives the task's Context and a next function that continues the chain.
@@ -1555,11 +1606,112 @@ Returns:
 
 NonRetryableError marks a task failure as non-retryable: the task fails immediately without consuming any remaining retries.
 
+### PayloadDecryptionError
+
+PayloadDecryptionError is returned when a task receives an encrypted payload it may not decrypt, or when a client without a payload encryptor waits for the result of a run with encrypted payloads. It is a NonRetryableError. Only tasks and waiting for a run's result (Run, WorkflowRunRef.Result) decrypt payloads; Runs(), Crons(), Schedules(), and the events API return encrypted payloads as stored.
+
+### PayloadEncryptor
+
+PayloadEncryptor encrypts task inputs and outputs with AES-256-GCM before they leave the process, so the Hatchet engine only stores ciphertext.
+
+Each process generates one data key per key name (see KeyNameProvider) and reuses it for encryption. The first encryption after the key is older than the data key refresh interval (one hour by default) generates a new one. If the key provider fails then, the process logs the error and keeps the key it has for another refresh interval, until the key reaches its maximum age (two hours by default). After that, or when it has no key yet, it returns an error.
+
+Only the inputs of runs triggered through a workflow or standalone task declared with WithEncryptedPayloads and their task outputs are encrypted. Inputs sent any other way (Client.Run with a workflow name, Crons().Create, Schedules().Create, events pushed without WithEncryptedEventPayload, the dashboard) are sent in plain text, and the worker runs them with a warning. Logs, streams, additional metadata, filter payloads, and the messages of errors returned by your tasks are also sent in plain text.
+
+Set it with WithPayloadEncryptor on every worker and client that reads payloads before any workflow sets WithEncryptedPayloads, because a process without one fails every encrypted payload it receives. Payloads are only decrypted where a task reads them and where a client waits for a run's result (e.g. Run, WorkflowRunRef.Result). Everything else that fetches runs, events, crons, or scheduled runs (e.g. Runs().Get, Runs().List) returns the encrypted form as stored. A worker only decrypts inputs, parent outputs, and event payloads in tasks of workflows that set WithEncryptedPayloads, so that the engine cannot get a decrypted value back in a plain text output by sending a ciphertext to another workflow. A task of any other workflow fails if one of those is encrypted. Any task can read the result of a child it spawned.
+
+Decrypting costs one key provider call per data key the process has not unwrapped within the maximum age.
+
+Create one with NewPayloadEncryptor and pass it to NewClient with WithPayloadEncryptor.
+
+#### Functions
+
+##### `NewPayloadEncryptor`
+
+NewPayloadEncryptor creates a PayloadEncryptor that generates and unwraps data keys with keyProvider.
+
+```go
+func NewPayloadEncryptor(keyProvider KeyProvider, options ...PayloadEncryptorOption) *PayloadEncryptor
+```
+
+Parameters:
+
+| Name          | Type                        |
+| ------------- | --------------------------- |
+| `keyProvider` | `KeyProvider`               |
+| `options`     | `...PayloadEncryptorOption` |
+
+Returns:
+
+| Type                |
+| ------------------- |
+| `*PayloadEncryptor` |
+
+### PayloadEncryptorOption
+
+PayloadEncryptorOption configures a PayloadEncryptor.
+
+#### Functions
+
+##### `WithDataKeyMaxAge`
+
+WithDataKeyMaxAge sets how long a PayloadEncryptor can use a data key, for encryption or decryption, without the key provider generating or unwrapping it again. This is how long a running process can keep using a wrapping key after access to it is revoked. Zero calls the key provider for every payload. Defaults to two hours.
+
+```go
+func WithDataKeyMaxAge(maxAge time.Duration) PayloadEncryptorOption
+```
+
+Parameters:
+
+| Name     | Type            |
+| -------- | --------------- |
+| `maxAge` | `time.Duration` |
+
+Returns:
+
+| Type                     |
+| ------------------------ |
+| `PayloadEncryptorOption` |
+
+##### `WithDataKeyRefreshInterval`
+
+WithDataKeyRefreshInterval sets how long a PayloadEncryptor uses a data key for encryption before it generates a new one. Defaults to one hour.
+
+```go
+func WithDataKeyRefreshInterval(interval time.Duration) PayloadEncryptorOption
+```
+
+Parameters:
+
+| Name       | Type            |
+| ---------- | --------------- |
+| `interval` | `time.Duration` |
+
+Returns:
+
+| Type                     |
+| ------------------------ |
+| `PayloadEncryptorOption` |
+
 ### PushOpFunc
 
 PushOpFunc configures a single event pushed via EventClient.Push.
 
 #### Functions
+
+##### `WithEncryptedEventPayload`
+
+WithEncryptedEventPayload encrypts the event's payload with the client's payload encryptor before it is sent to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event. For EventClient.BulkPush, set EncryptPayload on each event instead.
+
+```go
+func WithEncryptedEventPayload() PushOpFunc
+```
+
+Returns:
+
+| Type         |
+| ------------ |
+| `PushOpFunc` |
 
 ##### `WithEventMetadata`
 

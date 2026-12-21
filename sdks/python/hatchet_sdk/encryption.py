@@ -185,7 +185,9 @@ class PayloadEncryptor:
     def get_key_name(self, input: dict[str, Any]) -> str:
         key_name = self._key_provider.get_key_name(input)
 
-        if not isinstance(key_name, str):
+        if not isinstance(
+            key_name, str
+        ):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise TypeError(
                 f"`get_key_name` must return a string, but it returned a value of type {type(key_name).__name__}"
             )
