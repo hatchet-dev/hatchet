@@ -1,3 +1,4 @@
+import { formatInvoiceAmount } from '../invoice-formatters';
 import { formatDay, formatDollars, formatRuns, formatTerm } from './format';
 import type { ReservationTerm } from './types';
 import { Button } from '@/components/v1/ui/button';
@@ -18,7 +19,9 @@ export interface PlanReservation {
 
 export interface PayAsYouGoPlanCardProps {
   periodToDateCents?: number;
+  currency?: string;
   nextChargeAt?: string;
+  endsAt?: string;
   reservation?: PlanReservation;
   onReserve?: () => void;
   reserveLoading?: boolean;
@@ -28,7 +31,9 @@ export interface PayAsYouGoPlanCardProps {
 
 export function PayAsYouGoPlanCard({
   periodToDateCents,
+  currency,
   nextChargeAt,
+  endsAt,
   reservation,
   onReserve,
   reserveLoading = false,
@@ -79,12 +84,17 @@ export function PayAsYouGoPlanCard({
                 'No reservation. Usage billed at standard rates.'
               )}
             </p>
+            {endsAt ? (
+              <p className="mt-1 text-sm text-muted-foreground">
+                Service ends on {formatDay(endsAt)}
+              </p>
+            ) : null}
           </div>
           <div className="shrink-0 text-right">
             {periodToDateCents !== undefined ? (
               <>
                 <span className="text-2xl font-bold tabular-nums text-foreground">
-                  {formatDollars(periodToDateCents)}
+                  {formatInvoiceAmount(periodToDateCents, currency)}
                 </span>
                 <p className="mt-1 text-sm text-muted-foreground">
                   billing period to date

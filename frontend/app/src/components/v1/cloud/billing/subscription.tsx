@@ -316,7 +316,9 @@ export const Subscription: React.FC<SubscriptionProps> = ({
                   plans={plans}
                   reservation={active?.reservation}
                   periodToDateCents={nextInvoice?.totalCents}
+                  currency={nextInvoice?.currency}
                   nextChargeAt={nextInvoice?.invoiceAt}
+                  endsAt={active?.endsAt}
                   contactSalesUrl={enterpriseContactUrl}
                   onManageBilling={manageClicked}
                   onViewBreakdown={() => setInvoicePreviewOpen(true)}
