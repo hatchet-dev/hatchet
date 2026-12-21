@@ -18,6 +18,77 @@ var (
 	ErrBatchAlreadyClosed = errors.New("batch already closed")
 )
 
+const insertDAGStep = `-- name: InsertDAGStep :batchexec
+INSERT INTO v2_dag_step (
+    dag_task_version_id,
+    readable_id,
+    task_version_id,
+    position,
+    parent_readable_ids,
+    is_on_failure
+) VALUES (
+    $1::uuid,
+    $2::text,
+    $3::uuid,
+    $4::smallint,
+    $5::text[],
+    $6::boolean
+)
+`
+
+type InsertDAGStepBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertDAGStepParams struct {
+	DagTaskVersionID  uuid.UUID `json:"dag_task_version_id"`
+	ReadableID        string    `json:"readable_id"`
+	TaskVersionID     uuid.UUID `json:"task_version_id"`
+	Position          int16     `json:"position"`
+	ParentReadableIds []string  `json:"parent_readable_ids"`
+	IsOnFailure       bool      `json:"is_on_failure"`
+}
+
+func (q *Queries) InsertDAGStep(ctx context.Context, db DBTX, arg []InsertDAGStepParams) *InsertDAGStepBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.DagTaskVersionID,
+			a.ReadableID,
+			a.TaskVersionID,
+			a.Position,
+			a.ParentReadableIds,
+			a.IsOnFailure,
+		}
+		batch.Queue(insertDAGStep, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertDAGStepBatchResults{br, len(arg), false}
+}
+
+func (b *InsertDAGStepBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertDAGStepBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const insertTaskVersionConcurrency = `-- name: InsertTaskVersionConcurrency :batchexec
 INSERT INTO v2_task_version_concurrency (
     task_version_id,
