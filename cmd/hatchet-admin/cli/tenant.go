@@ -24,13 +24,14 @@ var tenantOptInV2Cmd = &cobra.Command{
 	Use:   "opt-in-v2",
 	Short: "opt-in-v2 moves a tenant to the v2 engine.",
 	Long: `opt-in-v2 copies a tenant from the v0 tables into the v2 tables: Tenant, its TenantMembers,
-their Users and its APITokens. The v2_tenant row is what makes the engine serve the tenant on v2;
-nothing else creates one. The copy is one-shot and idempotent.
+their Users and its APITokens, and places the tenant on a v2 partition. The v2_tenant row is what
+makes the engine serve the tenant on v2; nothing else creates one. The copy is one-shot and
+idempotent.
 
 To flip a local tenant:
 
   go run ./cmd/hatchet-migrate                              # the v0/v1 schema
-  DATABASE_URL=... task v2-schema-apply                     # the v2 schema (sql/schema/v2.sql)
+  DATABASE_URL=... task v2-schema-apply                     # the v2 schema and its partitions
   go run ./cmd/hatchet-admin quickstart                     # a tenant and a user
   go run ./cmd/hatchet-admin token create --tenant-id <id>  # a token
   go run ./cmd/hatchet-admin tenant opt-in-v2 --tenant-id <id>

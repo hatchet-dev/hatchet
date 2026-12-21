@@ -40,6 +40,10 @@ SELECT
 FROM
     v2_tenant;
 
+-- name: AssignNamespace :one
+SELECT
+    v2_assign_namespace(@tenant_id::uuid, @namespace::text)::smallint AS partition_id;
+
 -- name: UpsertUser :exec
 INSERT INTO v2_user (
     id,

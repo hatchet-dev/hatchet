@@ -12,6 +12,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const assignNamespace = `-- name: AssignNamespace :one
+SELECT
+    v2_assign_namespace($1::uuid, $2::text)::smallint AS partition_id
+`
+
+type AssignNamespaceParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+}
+
+func (q *Queries) AssignNamespace(ctx context.Context, db DBTX, arg AssignNamespaceParams) (int16, error) {
+	row := db.QueryRow(ctx, assignNamespace, arg.TenantID, arg.Namespace)
+	var partition_id int16
+	err := row.Scan(&partition_id)
+	return partition_id, err
+}
+
 const deleteAPITokensExcept = `-- name: DeleteAPITokensExcept :exec
 DELETE FROM v2_api_token
 WHERE tenant_id = $1::uuid AND NOT (id = ANY($2::uuid[]))

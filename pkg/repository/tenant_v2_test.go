@@ -46,7 +46,22 @@ func TestOptInRemovesDeletedMember(t *testing.T) {
 		require.Equal(t, want, count)
 	}
 
+	// The fault: the database has no v2 partitions, so the tenant cannot be placed.
+	require.Error(t, repo.Tenants().OptIn(ctx, tenantID))
+	var tenantRows int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM v2_tenant WHERE id = $1", tenantID).Scan(&tenantRows))
+	require.Zero(t, tenantRows, "invariant: a tenant that cannot be placed on a partition is not opted in")
+
+	_, err = pool.Exec(ctx, "SELECT v2_create_partition(p::smallint) FROM generate_series(0, 63) p")
+	require.NoError(t, err)
+
 	checkMembers(1)
+
+	var placements int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM v2_tenant_namespace WHERE tenant_id = $1 AND namespace = $2", tenantID, repov2.DefaultNamespace).Scan(&placements))
+	require.Equal(t, 1, placements, "invariant: opt-in places the tenant's default namespace on a partition")
+
 	_, err = pool.Exec(ctx, `DELETE FROM "TenantMember" WHERE "tenantId" = $1`, tenantID)
 	require.NoError(t, err)
 	checkMembers(0)

@@ -24,12 +24,18 @@ const (
 	tenantRefreshTimeout  = 5 * time.Second
 )
 
+// DefaultNamespace is the namespace of every task until SDKs send one.
+const DefaultNamespace = "default"
+
 // TenantRepository loads the v2 tenant set at startup and refreshes it every two
 // seconds in the background. Opt-in is one-way, so the set only grows.
 type TenantRepository interface {
 	// OptIn copies the tenant from the v0 tables into the v2 tables: Tenant, its
 	// TenantMembers, their Users and its APITokens. Each call mirrors the current v0 members
 	// and tokens, including deletions. Changes between calls are not synchronized.
+	//
+	// The same transaction places the tenant's default namespace on a partition, so a v2 tenant
+	// always has somewhere to write. It fails when the database has no v2 partitions.
 	OptIn(ctx context.Context, tenantID uuid.UUID) error
 
 	// IsV2 reports cached membership. Opt-ins on other processes appear within
@@ -167,6 +173,13 @@ func (r *tenantRepository) OptIn(ctx context.Context, tenantID uuid.UUID) error 
 	err = r.queries.DeleteAPITokensExcept(ctx, tx, sqlcv2.DeleteAPITokensExceptParams{TenantID: tenantID, Ids: tokenIDs})
 	if err != nil {
 		return fmt.Errorf("could not delete obsolete v2 api tokens: %w", err)
+	}
+
+	// Placement comes last: it holds a lock on the partition's row until the commit. A namespace
+	// that is already placed stays where it is.
+	_, err = r.queries.AssignNamespace(ctx, tx, sqlcv2.AssignNamespaceParams{TenantID: tenantID, Namespace: DefaultNamespace})
+	if err != nil {
+		return fmt.Errorf("could not place v2 tenant on a partition (are the v2 partitions created?): %w", err)
 	}
 
 	return tx.Commit(ctx)
