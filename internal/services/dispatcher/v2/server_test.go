@@ -4,13 +4,10 @@ package v2
 
 import (
 	"context"
-	"log"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
@@ -19,27 +16,6 @@ import (
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
 )
-
-var pool *pgxpool.Pool
-
-func TestMain(m *testing.M) {
-	os.Exit(run(m))
-}
-
-func run(m *testing.M) int {
-	p, stop, err := v2test.Start(context.Background(), true)
-
-	if err != nil {
-		log.Print(err)
-		return 1
-	}
-
-	defer stop()
-
-	pool = p
-
-	return m.Run()
-}
 
 // assignedDurableTask is a dispatcher on Postgres and one durable task of a fresh tenant, assigned
 // to a worker as the scheduler leaves it. No scheduler and no pub/sub run here.
@@ -54,6 +30,8 @@ func assignedDurableTask(ctx context.Context, t *testing.T) (d *Dispatcher, tena
 		}
 	}
 
+	pool := v2test.New(t)
+	v2test.RequireTransactionIDs(t, pool)
 	l := zerolog.Nop()
 	repo := repov2.NewRepository(pool, nil, &l)
 	tenantID, taskID = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())

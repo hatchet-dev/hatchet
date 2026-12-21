@@ -4,8 +4,6 @@ package admin
 
 import (
 	"context"
-	"log"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -22,27 +20,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
 )
 
-var pool *pgxpool.Pool
-
-func TestMain(m *testing.M) {
-	os.Exit(run(m))
-}
-
-func run(m *testing.M) int {
-	p, stop, err := v2test.Start(context.Background(), true)
-
-	if err != nil {
-		log.Print(err)
-		return 1
-	}
-
-	defer stop()
-
-	pool = p
-
-	return m.Run()
-}
-
 func noErr(t *testing.T, err error) {
 	t.Helper()
 
@@ -53,15 +30,17 @@ func noErr(t *testing.T, err error) {
 
 // durableParent is a fresh tenant with a durable task "parent", assigned to a worker as the
 // scheduler leaves it, and a definition "child" for it to spawn.
-func durableParent(ctx context.Context, t *testing.T) (repo repov2.Repository, tenantID, parentID uuid.UUID) {
+func durableParent(ctx context.Context, t *testing.T) (pool *pgxpool.Pool, repo repov2.Repository, tenantID, parentID uuid.UUID) {
 	t.Helper()
 
 	return parentOfKind(ctx, t, true)
 }
 
-func parentOfKind(ctx context.Context, t *testing.T, durable bool) (repo repov2.Repository, tenantID, parentID uuid.UUID) {
+func parentOfKind(ctx context.Context, t *testing.T, durable bool) (pool *pgxpool.Pool, repo repov2.Repository, tenantID, parentID uuid.UUID) {
 	t.Helper()
 
+	pool = v2test.New(t)
+	v2test.RequireTransactionIDs(t, pool)
 	l := zerolog.Nop()
 	repo = repov2.NewRepository(pool, nil, &l)
 	tenantID, parentID = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -97,7 +76,7 @@ func parentOfKind(ctx context.Context, t *testing.T, durable bool) (repo repov2.
 	noErr(t, err)
 	noErr(t, v2test.Assign(ctx, pool, tenantID, parentID, uuid.New()))
 
-	return repo, tenantID, parentID
+	return pool, repo, tenantID, parentID
 }
 
 // spawnChild is a trigger request for the parent's child at an index, with a key when one is given.
@@ -107,7 +86,7 @@ func spawnChild(parentID uuid.UUID, index int32, key *string) *v1contracts.Trigg
 	return &v1contracts.TriggerWorkflowRequest{Name: "child", Input: `{}`, ParentTaskRunExternalId: &parent, ChildIndex: &index, ChildKey: key}
 }
 
-func children(ctx context.Context, t *testing.T, parentID uuid.UUID) []uuid.UUID {
+func children(ctx context.Context, t *testing.T, pool *pgxpool.Pool, parentID uuid.UUID) []uuid.UUID {
 	t.Helper()
 
 	var ids []uuid.UUID
@@ -119,7 +98,7 @@ func children(ctx context.Context, t *testing.T, parentID uuid.UUID) []uuid.UUID
 
 // newInvocation is what the scheduler does to a durable task's log row when it assigns the task
 // again.
-func newInvocation(ctx context.Context, t *testing.T, parentID uuid.UUID) {
+func newInvocation(ctx context.Context, t *testing.T, pool *pgxpool.Pool, parentID uuid.UUID) {
 	t.Helper()
 
 	_, err := pool.Exec(ctx, `UPDATE v2_durable_task SET invocation_count = invocation_count + 1 WHERE task_id = $1`, parentID)
@@ -191,7 +170,7 @@ func TestConcurrentTriggersOfOneChild(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 
-			repo, tenantID, parentID := durableParent(ctx, t)
+			pool, repo, tenantID, parentID := durableParent(ctx, t)
 
 			endParent := func() {
 				_, err := repo.Views().FinalizeTask(ctx, tenantID, repov2.DefaultNamespace, repov2.FinalizeTaskOpts{TaskID: parentID, Status: repov2.TaskFinalStatusCompleted, IsDurable: true})
@@ -231,7 +210,7 @@ func TestConcurrentTriggersOfOneChild(t *testing.T) {
 				t.Fatal("the first request never ran")
 			}
 
-			if got := children(ctx, t, parentID); len(got) != 1 || got[0].String() != first.runID() {
+			if got := children(ctx, t, pool, parentID); len(got) != 1 || got[0].String() != first.runID() {
 				t.Errorf("parent %s has children %v, want the one the first request created, %s", parentID, got, first.runID())
 			}
 
@@ -261,9 +240,9 @@ func TestBulkTriggerOfOneChildTwice(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		repo, tenantID, parentID := durableParent(ctx, t)
+		pool, repo, tenantID, parentID := durableParent(ctx, t)
 		runs := bulk(ctx, &AdminServiceImpl{repov2: repo}, tenantID, parentID)
-		got := children(ctx, t, parentID)
+		got := children(ctx, t, pool, parentID)
 
 		if len(got) != 1 {
 			t.Fatalf("parent %s has children %v, want one", parentID, got)
@@ -280,7 +259,7 @@ func TestBulkTriggerOfOneChildTwice(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		repo, tenantID, parentID := parentOfKind(ctx, t, false)
+		pool, repo, tenantID, parentID := parentOfKind(ctx, t, false)
 
 		var other *v2Trigger
 
@@ -301,7 +280,7 @@ func TestBulkTriggerOfOneChildTwice(t *testing.T) {
 			t.Fatal("the other request never ran")
 		}
 
-		if got := children(ctx, t, parentID); len(got) != 1 || got[0].String() != other.runID() {
+		if got := children(ctx, t, pool, parentID); len(got) != 1 || got[0].String() != other.runID() {
 			t.Errorf("parent %s has children %v, want the one the other request created, %s", parentID, got, other.runID())
 		}
 
@@ -327,18 +306,18 @@ func TestTriggerFromSupersededInvocation(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		repo, tenantID, parentID := durableParent(ctx, t)
+		pool, repo, tenantID, parentID := durableParent(ctx, t)
 		a := &AdminServiceImpl{repov2: repo}
 
 		trigger, err := a.newV2Trigger(ctx, tenantID, spawnChild(parentID, 0, nil))
 		noErr(t, err)
 
-		newInvocation(ctx, t, parentID)
+		newInvocation(ctx, t, pool, parentID)
 
 		_, _, err = a.createV2(ctx, tenantID, []*v2Trigger{trigger})
 		refusedForInvocation(t, err)
 
-		if got := children(ctx, t, parentID); len(got) != 0 {
+		if got := children(ctx, t, pool, parentID); len(got) != 0 {
 			t.Errorf("parent %s has children %v, want none", parentID, got)
 		}
 	})
@@ -349,7 +328,7 @@ func TestTriggerFromSupersededInvocation(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		repo, tenantID, parentID := durableParent(ctx, t)
+		pool, repo, tenantID, parentID := durableParent(ctx, t)
 
 		var other *v2Trigger
 
@@ -365,7 +344,7 @@ func TestTriggerFromSupersededInvocation(t *testing.T) {
 				_, _, err = one.createV2(ctx, tenantID, []*v2Trigger{other})
 				noErr(t, err)
 			},
-			afterSpawn: func() { newInvocation(ctx, t, parentID) },
+			afterSpawn: func() { newInvocation(ctx, t, pool, parentID) },
 		}}
 
 		trigger, err := two.newV2Trigger(ctx, tenantID, spawnChild(parentID, 0, nil))
@@ -378,7 +357,7 @@ func TestTriggerFromSupersededInvocation(t *testing.T) {
 			t.Fatal("the other request never ran")
 		}
 
-		if got := children(ctx, t, parentID); len(got) != 1 || got[0].String() != other.runID() {
+		if got := children(ctx, t, pool, parentID); len(got) != 1 || got[0].String() != other.runID() {
 			t.Errorf("parent %s has children %v, want only the other request's, %s", parentID, got, other.runID())
 		}
 	})

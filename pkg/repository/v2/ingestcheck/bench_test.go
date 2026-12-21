@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
 )
 
-// The benchmarks time one ingestion command each, one caller at a time, against the package's
+// The benchmarks time one ingestion command each, one caller at a time, against a private
 // Postgres: a regression check for the write batches, not a capacity number. Everything a command
-// needs is created before the timer starts, and commits do not wait for the disk (see run). Compare
+// needs is created before the timer starts, and commits do not wait for the disk. Compare
 // two commits with benchstat:
 //
 //	go test ./pkg/repository/v2/ingestcheck/ -run '^$' -bench . -count 10 | tee new.txt
@@ -22,7 +24,7 @@ func benchDriver(b *testing.B) (context.Context, Driver) {
 	b.Helper()
 
 	ctx := context.Background()
-	d, err := newViewControllerDriver(ctx, pool, uuid.Must(uuid.NewV7()))
+	d, err := newViewControllerDriver(ctx, v2test.NewAsyncCommit(b), uuid.Must(uuid.NewV7()))
 
 	if err != nil {
 		b.Fatal(err)

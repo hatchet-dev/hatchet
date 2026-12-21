@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
 )
 
 // A namespace the process's copy does not hold is read from the database by the lookup that
@@ -17,7 +19,7 @@ func TestPartitionCache_UnknownNamespace_IsReadFromTheDatabase(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	pool := startPostgres(t)
+	pool := v2test.New(t)
 
 	tenantID := uuid.New()
 	newTenant(t, pool, tenantID)

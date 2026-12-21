@@ -30,7 +30,7 @@ type writeEnv struct {
 func newWriteEnv(t *testing.T) *writeEnv {
 	t.Helper()
 
-	pool := startPostgres(t)
+	pool := v2test.New(t)
 
 	return newWriteEnvOn(t, pool, newTestRepository(pool))
 }
