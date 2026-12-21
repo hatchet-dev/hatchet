@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
+	"github.com/hatchet-dev/hatchet/pkg/testing/harnessv2"
 )
 
 // The benchmarks time one ingestion command each, one caller at a time, against a private
@@ -24,11 +24,7 @@ func benchDriver(b *testing.B) (context.Context, Driver) {
 	b.Helper()
 
 	ctx := context.Background()
-	d, err := newViewControllerDriver(ctx, v2test.NewAsyncCommit(b), uuid.Must(uuid.NewV7()))
-
-	if err != nil {
-		b.Fatal(err)
-	}
+	d := newViewControllerDriver(harnessv2.New(b))
 
 	for _, def := range []TaskDef{{Name: "plain", EventKey: "plain"}, {Name: "parent", Durable: true, EventKey: "parent"}, {Name: "child"}} {
 		if err := d.RegisterTask(ctx, def); err != nil {

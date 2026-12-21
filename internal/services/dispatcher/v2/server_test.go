@@ -12,56 +12,9 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
-	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
+	"github.com/hatchet-dev/hatchet/pkg/testing/harnessv2"
 )
-
-// assignedDurableTask is a dispatcher on Postgres and one durable task of a fresh tenant, assigned
-// to a worker as the scheduler leaves it. No scheduler and no pub/sub run here.
-func assignedDurableTask(ctx context.Context, t *testing.T) (d *Dispatcher, tenantID, taskID uuid.UUID) {
-	t.Helper()
-
-	noErr := func(err error) {
-		t.Helper()
-
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	pool := v2test.New(t)
-	v2test.RequireTransactionIDs(t, pool)
-	l := zerolog.Nop()
-	repo := repov2.NewRepository(pool, nil, &l)
-	tenantID, taskID = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	namespace := repov2.DefaultNamespace
-
-	// placing a namespace is the scheduler's job
-	_, err := sqlcv2.New().AssignNamespace(ctx, pool, sqlcv2.AssignNamespaceParams{TenantID: tenantID, Namespace: namespace})
-	noErr(err)
-	noErr(repo.Partitions().Refresh(ctx))
-
-	cfg, err := repo.Configs().PutTaskConfig(ctx, tenantID, namespace, repov2.PutTaskConfigOpts{
-		Name:            "durable",
-		Checksum:        uuid.NewString(),
-		DefaultPriority: 1,
-		Sticky:          sqlcv2.V2StickyStrategyNONE,
-		TaskConfigOpts: repov2.TaskConfigOpts{
-			ActionID:         "action:durable",
-			IsDurable:        true,
-			ScheduleTimeout:  5 * time.Minute,
-			ExecutionTimeout: time.Minute,
-		},
-	})
-	noErr(err)
-
-	_, err = repo.Views().CreateTasks(ctx, tenantID, namespace, nil, []repov2.CreateTaskOpts{{ID: taskID, Config: cfg, Input: []byte(`{}`), RootTaskID: taskID}})
-	noErr(err)
-	noErr(v2test.Assign(ctx, pool, tenantID, taskID, uuid.New()))
-
-	return New(repo, nil, &l), tenantID, taskID
-}
 
 // TestHeldStartIsWrittenWhenItsClaimFails: the start report is the acknowledgement the scheduler's
 // timeout looks for. A durable request that claims it and then fails must leave the start
@@ -70,7 +23,11 @@ func TestHeldStartIsWrittenWhenItsClaimFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	d, tenantID, taskID := assignedDurableTask(ctx, t)
+	h := harnessv2.New(t)
+	tenantID := h.TenantID
+	taskID := h.AssignedTask(t, h.Task(t, "durable", true))
+	l := zerolog.Nop()
+	d := New(h.Repo, nil, &l)
 
 	// the held report is released by the claim, never by the timer
 	d.SetStartLinger(time.Minute)
@@ -100,7 +57,7 @@ func TestHeldStartIsWrittenWhenItsClaimFails(t *testing.T) {
 
 	// Another writer advances the log after the dispatcher read it. The spawn must reach
 	// the write with the held start before the guard refuses its stale node.
-	parent := repov2.DurableSpawn{TaskID: taskID}
+	parent := repov2.DurableSpawn{TaskID: taskID, InvocationCount: 1}
 	if err := d.repo.Views().CreateMemo(ctx, tenantID, repov2.DefaultNamespace, parent, 1, []byte("race"), nil); err != nil {
 		t.Fatal(err)
 	}

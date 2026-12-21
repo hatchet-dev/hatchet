@@ -20,23 +20,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
-	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
+	"github.com/hatchet-dev/hatchet/pkg/testing/harnessv2"
 )
 
 // newTenant is a fresh tenant: nothing in the log or the views belongs to it yet.
-func newTenant(ctx context.Context, t *testing.T) (*pgxpool.Pool, uuid.UUID, Driver) {
+func newTenant(t *testing.T) (*pgxpool.Pool, uuid.UUID, Driver) {
 	t.Helper()
 
-	pool := v2test.New(t)
-	v2test.RequireTransactionIDs(t, pool)
-	tenantID := uuid.Must(uuid.NewV7())
-	d, err := newViewControllerDriver(ctx, pool, tenantID)
-
-	if err != nil {
-		t.Fatalf("could not set up the driver: %v", err)
-	}
-
-	return pool, tenantID, d
+	h := harnessv2.New(t)
+	return h.Pool, h.TenantID, newViewControllerDriver(h)
 }
 
 func noErr(t *testing.T, err error) {
@@ -53,7 +45,7 @@ func TestFlows(t *testing.T) {
 	defer cancel()
 
 	t.Run("push_creates_task_from_trigger", func(t *testing.T) {
-		pool, tenantID, d := newTenant(ctx, t)
+		pool, tenantID, d := newTenant(t)
 
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "plain", Priority: 3, EventKey: "order.created"}))
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "untriggered", Priority: 1}))
@@ -95,7 +87,7 @@ func TestFlows(t *testing.T) {
 	})
 
 	t.Run("start_then_complete", func(t *testing.T) {
-		pool, tenantID, d := newTenant(ctx, t)
+		pool, tenantID, d := newTenant(t)
 
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "plain", EventKey: "k"}))
 		pushed, err := d.PushEvent(ctx, "k", []byte(`{}`), nil)
@@ -138,7 +130,7 @@ func TestFlows(t *testing.T) {
 	})
 
 	t.Run("start_then_fail", func(t *testing.T) {
-		pool, tenantID, d := newTenant(ctx, t)
+		pool, tenantID, d := newTenant(t)
 
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "plain", EventKey: "k"}))
 		pushed, err := d.PushEvent(ctx, "k", []byte(`{}`), nil)
@@ -165,7 +157,7 @@ func TestFlows(t *testing.T) {
 	})
 
 	t.Run("durable_spawn_child_satisfies_parent", func(t *testing.T) {
-		pool, tenantID, d := newTenant(ctx, t)
+		pool, tenantID, d := newTenant(t)
 
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -264,7 +256,7 @@ func TestFlows(t *testing.T) {
 	})
 
 	t.Run("worker_registers_then_heartbeats", func(t *testing.T) {
-		pool, tenantID, d := newTenant(ctx, t)
+		pool, tenantID, d := newTenant(t)
 
 		worker, err := d.RegisterWorker(ctx, "worker")
 		noErr(t, err)
@@ -297,7 +289,7 @@ func TestLateChild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	pool, tenantID, d := newTenant(ctx, t)
+	pool, tenantID, d := newTenant(t)
 
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -346,7 +338,7 @@ func TestWaitConditionPointer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	pool, tenantID, d := newTenant(ctx, t)
+	pool, tenantID, d := newTenant(t)
 
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -377,7 +369,7 @@ func TestTaskCreatedHeader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	pool, tenantID, d := newTenant(ctx, t)
+	pool, tenantID, d := newTenant(t)
 
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -461,7 +453,7 @@ func TestStartedOnce(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			pool, tenantID, d := newTenant(ctx, t)
+			pool, tenantID, d := newTenant(t)
 
 			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -607,7 +599,7 @@ func TestReportNeedsAssignment(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			pool, tenantID, d := newTenant(ctx, t)
+			pool, tenantID, d := newTenant(t)
 
 			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -718,7 +710,7 @@ func TestConcurrency(t *testing.T) {
 
 	t.Logf("seed %d (rerun with INGEST_CHECK_SEED=%d), %d parents, %d at a time", seed, seed, parents, parallel)
 
-	pool, tenantID, d := newTenant(ctx, t)
+	pool, tenantID, d := newTenant(t)
 
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "parent"}))
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
