@@ -197,7 +197,8 @@ type TaskIdInsertedAtSignalKey struct {
 type CompleteTaskOpts struct {
 	*TaskIdInsertedAtRetryCount
 
-	// (required) the output bytes for the task
+	// the output bytes for the task. Empty with a PayloadReferenceId means the completion event
+	// payload is already stored under that id
 	Output []byte
 
 	// (optional) when set, the completion event payload is stored under this id so the OLAP
@@ -1055,8 +1056,11 @@ func (r *TaskRepositoryImpl) CompleteTasks(ctx context.Context, tenantId uuid.UU
 
 		reportTaskIdRetryCounts[i] = *report.TaskIdInsertedAtRetryCount
 		releasedTaskPerReport[i] = releasedTask
-		outputs[i] = NewCompletedTaskOutputEvent(releasedTask, report.Output).Bytes()
 		payloadReferenceIds[i] = report.PayloadReferenceId
+
+		if len(report.Output) > 0 || report.PayloadReferenceId == nil {
+			outputs[i] = NewCompletedTaskOutputEvent(releasedTask, report.Output).Bytes()
+		}
 	}
 
 	internalEvents, satisfiedEntries, err := r.createTaskEventsAfterRelease(
@@ -4008,9 +4012,24 @@ func (r *sharedRepository) createTaskEventsAfterRelease(
 		}
 
 		if IsOperatorStepChild(releasedTasks[i]) {
-			outputEvent := &TaskOutputEvent{}
+			payload := NewPayload[TaskCompletionEventShape](datas[i])
 
-			if err := json.Unmarshal(datas[i], outputEvent); err != nil {
+			if payload.IsEmpty() && payloadReferenceIds != nil && payloadReferenceIds[i] != nil {
+				var err error
+
+				payload, err = r.payloadStore.TaskCompletionEvents().RetrieveOne(ctx, tx, PayloadRef[TaskCompletionEventShape]{
+					TenantId:           tenantId,
+					PayloadReferenceId: payloadReferenceIds[i],
+				})
+
+				if err != nil {
+					return nil, nil, fmt.Errorf("failed to read stored output event for operator step child %s: %w", releasedTasks[i].ExternalID, err)
+				}
+			}
+
+			outputEvent, err := DecodeTaskCompletionEventPayload(payload)
+
+			if err != nil {
 				return nil, nil, fmt.Errorf("failed to decode output event for operator step child %s: %w", releasedTasks[i].ExternalID, err)
 			}
 
@@ -4183,7 +4202,8 @@ func (r *sharedRepository) createTaskEvents(
 			}
 		}
 
-		publishByPayloadReference := r.publishInternalEventsByPayloadReference && payloadReferenceIds[i] != uuid.Nil && !NewPayload[TaskCompletionEventShape](eventDatas[i]).IsEmpty()
+		isAlreadyStored := len(eventDatas[i]) == 0
+		publishByPayloadReference := payloadReferenceIds[i] != uuid.Nil && (isAlreadyStored || r.payloadStore.PublishTaskOutputsByPayloadReferenceEnabled())
 
 		internalTaskEvent := InternalTaskEvent{
 			TaskID:         task.Id,

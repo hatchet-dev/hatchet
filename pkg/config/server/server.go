@@ -1037,7 +1037,7 @@ type PayloadStoreConfig struct {
 	// no bytes.
 	EnablePayloadConsolidation bool `mapstructure:"enablePayloadConsolidation" json:"enablePayloadConsolidation,omitempty" default:"false"`
 
-	PublishInternalEventsByPayloadReference bool `mapstructure:"publishInternalEventsByPayloadReference" json:"publishInternalEventsByPayloadReference,omitempty" default:"false"`
+	PublishTaskOutputsByPayloadReference bool `mapstructure:"publishTaskOutputsByPayloadReference" json:"publishTaskOutputsByPayloadReference,omitempty" default:"false"`
 }
 
 func (c *ServerConfig) HasService(name string) bool {
@@ -1399,7 +1399,7 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("payloadStore.enableWindowSizeOptimization", "SERVER_PAYLOAD_STORE_ENABLE_WINDOW_SIZE_OPTIMIZATION")
 	_ = v.BindEnv("payloadStore.wrapTaskInputInStepRunData", "SERVER_PAYLOAD_STORE_WRAP_TASK_INPUT_IN_STEP_RUN_DATA")
 	_ = v.BindEnv("payloadStore.enablePayloadConsolidation", "SERVER_PAYLOAD_STORE_ENABLE_PAYLOAD_CONSOLIDATION")
-	_ = v.BindEnv("payloadStore.publishInternalEventsByPayloadReference", "SERVER_PAYLOAD_STORE_PUBLISH_INTERNAL_EVENTS_BY_PAYLOAD_REFERENCE")
+	_ = v.BindEnv("payloadStore.publishTaskOutputsByPayloadReference", "SERVER_PAYLOAD_STORE_PUBLISH_TASK_OUTPUTS_BY_PAYLOAD_REFERENCE")
 
 	// cron operations options
 	_ = v.BindEnv("cronOperations.taskAnalyzeCronInterval", "SERVER_CRON_OPERATIONS_TASK_ANALYZE_CRON_INTERVAL")

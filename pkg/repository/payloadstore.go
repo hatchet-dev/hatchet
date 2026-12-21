@@ -296,6 +296,7 @@ type PayloadStoreRepository interface {
 	DurableEventLogEntryData() TypedPayloadStore[DurableEventLogEntryDataShape]
 	DurableEventLogEntryResultData() TypedPayloadStore[DurableEventLogEntryResultDataShape]
 	PayloadConsolidationEnabled() bool
+	PublishTaskOutputsByPayloadReferenceEnabled() bool
 	RetrieveFromExternal(ctx context.Context, opts ...RetrieveFromExternalOpts) (map[RetrieveFromExternalOpts][]byte, error)
 	OverwriteExternalStore(store ExternalStore)
 	ExternalCutoverProcessInterval() time.Duration
@@ -321,6 +322,7 @@ type payloadStoreRepositoryImpl struct {
 	externalCutoverNumConcurrentOffloads int32
 	enableWindowSizeOptimization         bool
 	enablePayloadConsolidation           bool
+	publishTaskOutputsByPayloadReference bool
 }
 
 type PayloadStoreRepositoryOpts struct {
@@ -331,8 +333,7 @@ type PayloadStoreRepositoryOpts struct {
 	EnableWindowSizeOptimization         bool
 	WrapTaskInputInStepRunData           bool
 	EnablePayloadConsolidation           bool
-
-	PublishInternalEventsByPayloadReference bool
+	PublishTaskOutputsByPayloadReference bool
 }
 
 func NewPayloadStoreRepository(
@@ -354,11 +355,16 @@ func NewPayloadStoreRepository(
 		externalCutoverNumConcurrentOffloads: opts.ExternalCutoverNumConcurrentOffloads,
 		enableWindowSizeOptimization:         opts.EnableWindowSizeOptimization,
 		enablePayloadConsolidation:           opts.EnablePayloadConsolidation,
+		publishTaskOutputsByPayloadReference: opts.PublishTaskOutputsByPayloadReference,
 	}
 }
 
 func (p *payloadStoreRepositoryImpl) PayloadConsolidationEnabled() bool {
 	return p.enablePayloadConsolidation
+}
+
+func (p *payloadStoreRepositoryImpl) PublishTaskOutputsByPayloadReferenceEnabled() bool {
+	return p.publishTaskOutputsByPayloadReference
 }
 
 type PayloadUniqueKey struct {
@@ -389,6 +395,10 @@ func payloadUniqueKeyFromRow(payload *sqlcv1.V1Payload) PayloadUniqueKey {
 func (p *payloadStoreRepositoryImpl) Store(ctx context.Context, tx sqlcv1.DBTX, payloads ...StorePayloadOpts) error {
 	if len(payloads) == 0 {
 		return nil
+	}
+
+	if tx == nil {
+		tx = p.defaultHandle(enumerables.Map(payloads, func(payload StorePayloadOpts) RetrievePayloadOpts { return payload.key }))
 	}
 
 	taskIds := make([]int64, 0, len(payloads))
@@ -485,13 +495,13 @@ func (p *payloadStoreRepositoryImpl) OverwriteExisting(ctx context.Context, tx s
 
 func (p *payloadStoreRepositoryImpl) Retrieve(ctx context.Context, tx sqlcv1.DBTX, opts ...RetrievePayloadOpts) (map[RetrievePayloadOpts][]byte, error) {
 	if tx == nil {
-		tx = p.defaultRetrieveHandle(opts)
+		tx = p.defaultHandle(opts)
 	}
 
 	return p.retrieve(ctx, tx, opts...)
 }
 
-func (p *payloadStoreRepositoryImpl) defaultRetrieveHandle(opts []RetrievePayloadOpts) sqlcv1.DBTX {
+func (p *payloadStoreRepositoryImpl) defaultHandle(opts []RetrievePayloadOpts) sqlcv1.DBTX {
 	if len(opts) == 0 {
 		return p.pool.ForShared()
 	}
@@ -587,7 +597,7 @@ func (p *payloadStoreRepositoryImpl) retrieve(ctx context.Context, tx sqlcv1.DBT
 
 func (p *payloadStoreRepositoryImpl) Resolve(ctx context.Context, tx sqlcv1.DBTX, rows []*sqlcv1.V1Payload, opts ...RetrievePayloadOpts) (map[RetrievePayloadOpts][]byte, error) {
 	if tx == nil {
-		tx = p.defaultRetrieveHandle(opts)
+		tx = p.defaultHandle(opts)
 	}
 
 	return p.resolve(ctx, tx, rows, opts...)
