@@ -2,10 +2,10 @@ import { cn } from '@/lib/utils';
 import type { ReactNode } from 'react';
 
 export function MainContent({
-  contentPadding,
+  contentPadding = 'default',
   children,
 }: {
-  contentPadding?: 'none';
+  contentPadding?: 'default' | 'none';
   children: ReactNode;
 }) {
   return (
@@ -13,7 +13,7 @@ export function MainContent({
       <div
         className={cn(
           'h-full overflow-y-auto',
-          contentPadding !== 'none' &&
+          contentPadding === 'default' &&
             'p-4 [scrollbar-gutter:stable_both-edges]',
         )}
       >

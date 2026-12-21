@@ -1252,7 +1252,7 @@ declare module '@tanstack/react-router' {
     router: typeof router;
   }
   interface StaticDataRouteOption {
-    contentPadding?: 'none';
+    contentPadding?: 'default' | 'none';
   }
 }
 

@@ -69,7 +69,7 @@ export function MainShell({ children }: { children?: ReactNode }) {
     select: (matches) =>
       matches.some((m) => m.staticData.contentPadding === 'none')
         ? 'none'
-        : undefined,
+        : 'default',
   });
 
   const childCtx = useContextFromParent({

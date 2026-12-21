@@ -28,11 +28,11 @@ import { useState } from 'react';
 function RunsPageHarness({
   children,
   width,
-  flush,
+  contentPadding,
 }: {
   children: ReactNode;
   width?: number;
-  flush: boolean;
+  contentPadding: 'default' | 'none';
 }) {
   // A client per story, so one variant's cached runs never show in another.
   const [queryClient] = useState(
@@ -68,7 +68,7 @@ function RunsPageHarness({
   return (
     <QueryClientProvider client={queryClient}>
       <div className="h-[860px]" style={{ width }}>
-        <MainContent contentPadding={flush ? 'none' : undefined}>
+        <MainContent contentPadding={contentPadding}>
           <RouterProvider router={router} />
         </MainContent>
       </div>
@@ -81,7 +81,9 @@ const withRunsPage: Decorator = (Story, context) => {
   return (
     <RunsPageHarness
       width={typeof width === 'number' ? width : undefined}
-      flush={context.args.flush !== false}
+      contentPadding={
+        context.args.contentPadding === 'default' ? 'default' : 'none'
+      }
     >
       <Story />
     </RunsPageHarness>
@@ -92,13 +94,14 @@ const meta = {
   title: 'Pages/Runs/RunsTable',
   component: RunsTable,
   decorators: [withRunsPage],
-  render: ({ flush }) => (
+  render: ({ contentPadding }) => (
     <RunsProvider tableKey="workflow-runs-story">
-      <RunsTable flush={flush} />
+      <RunsTable contentPadding={contentPadding} />
     </RunsProvider>
   ),
-  args: { flush: true },
+  args: { contentPadding: 'none' },
   argTypes: {
+    contentPadding: { control: 'inline-radio', options: ['default', 'none'] },
     leftLabel: { table: { disable: true } },
   },
   parameters: {
@@ -113,7 +116,7 @@ export const WithRuns: Story = {};
 
 export const Embedded: Story = {
   tags: ['!test'],
-  args: { flush: false },
+  args: { contentPadding: 'default' },
 };
 
 export const Empty: Story = {
@@ -129,8 +132,11 @@ export const Loading: Story = {
 };
 
 // Below the 900px container breakpoint the filters collapse into a rail.
-export const NarrowWidth: StoryObj<{ width: number; flush: boolean }> = {
-  args: { width: 760, flush: true },
+export const NarrowWidth: StoryObj<{
+  width: number;
+  contentPadding: 'default' | 'none';
+}> = {
+  args: { width: 760, contentPadding: 'none' },
   argTypes: {
     width: { control: { type: 'range', min: 320, max: 1400, step: 10 } },
   },

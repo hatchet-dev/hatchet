@@ -96,10 +96,10 @@ const GetWorkflowChart = () => {
 
 export function RunsTable({
   leftLabel,
-  flush = false,
+  contentPadding = 'default',
 }: {
   leftLabel?: string;
-  flush?: boolean;
+  contentPadding?: 'default' | 'none';
 }) {
   const { tenantId } = useCurrentTenantId();
   const sidePanel = useSidePanel();
@@ -371,12 +371,17 @@ export function RunsTable({
 
   return (
     <div className="h-full @container">
-      <div className={cn('relative flex h-full', !flush && 'gap-3')}>
-        <RunsFilterSidebar flush={flush} />
+      <div
+        className={cn(
+          'relative flex h-full',
+          contentPadding === 'default' && 'gap-3',
+        )}
+      >
+        <RunsFilterSidebar contentPadding={contentPadding} />
         <div
           className={cn(
             'flex min-h-0 min-w-0 flex-1 flex-col gap-y-2 overflow-hidden',
-            flush && 'p-4',
+            contentPadding === 'none' && 'p-4',
           )}
         >
           {content}

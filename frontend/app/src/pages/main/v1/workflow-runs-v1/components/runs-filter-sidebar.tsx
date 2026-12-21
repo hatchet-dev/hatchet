@@ -641,7 +641,11 @@ function IdempotencyKeyBlock() {
   );
 }
 
-export function RunsFilterSidebar({ flush = false }: { flush?: boolean }) {
+export function RunsFilterSidebar({
+  contentPadding = 'default',
+}: {
+  contentPadding?: 'default' | 'none';
+}) {
   const {
     filters,
     toolbarFilters,
@@ -740,7 +744,7 @@ export function RunsFilterSidebar({ flush = false }: { flush?: boolean }) {
         type="button"
         className={cn(
           'flex w-9 shrink-0 cursor-pointer flex-col bg-background py-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[open=true]:bg-muted data-[open=true]:text-foreground @4xl:hidden',
-          flush ? 'border-r' : 'rounded-lg border',
+          contentPadding === 'none' ? 'border-r' : 'rounded-lg border',
         )}
         data-open={open}
         aria-label={
@@ -766,7 +770,7 @@ export function RunsFilterSidebar({ flush = false }: { flush?: boolean }) {
         id={drawerId}
         aria-label="Filters"
         className={cn(
-          flush ? 'left-9' : 'left-12',
+          contentPadding === 'none' ? 'left-9' : 'left-12',
           'pointer-events-none absolute inset-y-0 right-0 z-30 transition-[opacity,transform] duration-150 ease-out',
           !open &&
             'invisible -translate-x-3 opacity-0 transition-[opacity,transform,visibility] motion-reduce:translate-x-0',
@@ -788,7 +792,7 @@ export function RunsFilterSidebar({ flush = false }: { flush?: boolean }) {
           <div
             className={cn(
               'h-full overflow-y-auto bg-background shadow-lg shadow-black/25 @4xl:shadow-none',
-              flush ? 'border-r' : 'rounded-lg border',
+              contentPadding === 'none' ? 'border-r' : 'rounded-lg border',
             )}
           >
             <div className="flex items-center justify-between border-b px-3.5 py-2.5">
