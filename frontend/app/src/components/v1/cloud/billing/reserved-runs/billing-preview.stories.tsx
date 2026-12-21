@@ -93,13 +93,27 @@ function BillingPreview({
         onReview={(selection) => {
           setQuote(null);
           setTimeout(
-            () => setQuote(quoteFor(selection, reservation?.lockedUntil)),
+            () =>
+              setQuote(
+                quoteFor(selection, planReservation ? reservation : undefined),
+              ),
             300,
           );
         }}
         onConfirm={(selection) => {
-          const next = quoteFor(selection, reservation?.lockedUntil);
-          setReservation({ ...selection, lockedUntil: next.commitmentEndsAt });
+          const next = quoteFor(
+            selection,
+            planReservation ? reservation : undefined,
+          );
+          if (
+            !next.effectiveAt ||
+            next.effectiveAt !== reservation?.lockedUntil
+          ) {
+            setReservation({
+              ...selection,
+              lockedUntil: next.commitmentEndsAt,
+            });
+          }
           setOpen(false);
         }}
         onContactSales={() => undefined}

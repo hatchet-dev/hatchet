@@ -1,5 +1,6 @@
 import type {
   AddOn,
+  CurrentReservation,
   ReservationOption,
   ReservationQuote,
   ReservationSelection,
@@ -72,17 +73,34 @@ function addMonths(date: Date, months: number): string {
 
 export function quoteFor(
   selection: ReservationSelection,
-  lockedUntil?: string,
+  current?: CurrentReservation,
 ): ReservationQuote {
   const option = OPTIONS.find((o) => o.id === selection.optionId) ?? OPTIONS[0];
   const base = option.monthlyBaseCents[selection.term];
+  const currentRuns =
+    OPTIONS.find((o) => o.id === current?.optionId)?.reservedRuns ?? 0;
+  const termEnd =
+    current?.lockedUntil && option.reservedRuns < currentRuns
+      ? current.lockedUntil
+      : undefined;
 
   if (option.reservedRuns === 0) {
     return {
       dueTodayCents: 0,
       recurringCents: 0,
       recurringInterval: 'month',
-      effectiveAt: lockedUntil ?? '2027-01-01T00:00:00Z',
+      effectiveAt: termEnd ?? NOW.toISOString(),
+    };
+  }
+
+  if (termEnd) {
+    const prepaid = selection.term === 'prepaid_annual';
+    return {
+      dueTodayCents: 0,
+      recurringCents: prepaid ? base * 12 : base,
+      recurringInterval: prepaid ? 'year' : 'month',
+      effectiveAt: termEnd,
+      commitmentEndsAt: addMonths(new Date(termEnd), 12),
     };
   }
 
