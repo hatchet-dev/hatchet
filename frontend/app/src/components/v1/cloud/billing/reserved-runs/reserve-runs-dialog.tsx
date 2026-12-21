@@ -101,16 +101,12 @@ function ReserveRunsFlow({
 }: Omit<ReserveRunsDialogProps, 'open' | 'onOpenChange'> & {
   onCancel: () => void;
 }) {
+  const reserved = current?.optionId === PAYG_OPTION_ID ? undefined : current;
   const [optionId, setOptionId] = useState(
-    (current?.optionId === PAYG_OPTION_ID ? undefined : current?.optionId) ??
-      recommendedOptionId ??
-      current?.optionId ??
-      options[0]?.id,
+    reserved?.optionId ?? recommendedOptionId ?? PAYG_OPTION_ID,
   );
   const [term, setTerm] = useState<ReservationTerm>(
-    current && current.optionId !== PAYG_OPTION_ID
-      ? current.term
-      : 'prepaid_annual',
+    reserved?.term ?? 'prepaid_annual',
   );
   const [step, setStep] = useState<'pick' | 'confirm'>('pick');
   const [accepted, setAccepted] = useState(false);
