@@ -188,6 +188,8 @@ type TenantRepository interface {
 
 	DeleteTenant(ctx context.Context, id uuid.UUID) error
 
+	OptInToV2(ctx context.Context, id uuid.UUID) error
+
 	GetTenantUsageData(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.GetTenantUsageDataRow, error)
 
 	CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error)
@@ -1006,6 +1008,20 @@ func (r *tenantRepository) DeleteTenant(ctx context.Context, id uuid.UUID) error
 
 	for _, cb := range r.deleteCallbacks {
 		cb.Do(r.l, tenant)
+	}
+
+	return nil
+}
+
+func (r *tenantRepository) OptInToV2(ctx context.Context, id uuid.UUID) error {
+	updated, err := r.queries.OptInTenantToV2(ctx, r.pool.ForTenant(id), id)
+
+	if err != nil {
+		return err
+	}
+
+	if updated == 0 {
+		return fmt.Errorf("tenant %s does not exist or is deleted", id)
 	}
 
 	return nil

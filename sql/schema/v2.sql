@@ -1796,7 +1796,6 @@ CREATE TYPE v2_invite_link_status AS ENUM (
     'REJECTED'
 );
 
--- a row here is what opts a tenant into v2.
 CREATE TABLE v2_tenant (
     id                   uuid                NOT NULL,
     created_at           timestamptz         NOT NULL DEFAULT CURRENT_TIMESTAMP,

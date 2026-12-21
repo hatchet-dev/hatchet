@@ -656,6 +656,14 @@ RETURNING *;
 DELETE FROM "TenantMember"
 WHERE "id" = @id::uuid;
 
+-- name: OptInTenantToV2 :execrows
+-- A repeated opt-in keeps the original timestamp.
+UPDATE "Tenant"
+SET "v2OptedInAt" = COALESCE("v2OptedInAt", CURRENT_TIMESTAMP)
+WHERE
+    "id" = @id::uuid
+    AND "deletedAt" IS NULL;
+
 -- name: DeleteTenant :one
 UPDATE "Tenant"
 SET "deletedAt" = NOW(),
