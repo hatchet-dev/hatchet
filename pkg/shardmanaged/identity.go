@@ -17,46 +17,8 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/shardpair"
 )
-
-// Only the identity fields below cross the snapshot boundary. In particular,
-// credentials and email verification state stay local.
-type user struct {
-	ID        uuid.UUID  `json:"id"`
-	Email     string     `json:"email"`
-	Name      *string    `json:"name"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	DeletedAt *time.Time `json:"deleted_at"`
-}
-
-type tenant struct {
-	ID        uuid.UUID  `json:"id"`
-	Name      string     `json:"name"`
-	Slug      string     `json:"slug"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	DeletedAt *time.Time `json:"deleted_at"`
-}
-
-type member struct {
-	ID              uuid.UUID              `json:"id"`
-	TenantID        uuid.UUID              `json:"tenant_id"`
-	UserID          uuid.UUID              `json:"user_id"`
-	Role            enums.TenantMemberRole `json:"role"`
-	CanViewPayloads bool                   `json:"can_view_payloads"`
-	CreatedAt       time.Time              `json:"created_at"`
-	UpdatedAt       time.Time              `json:"updated_at"`
-}
-
-type snapshot struct {
-	Users   []user   `json:"users"`
-	Tenants []tenant `json:"tenants"`
-	Members []member `json:"members"`
-}
-
-// Matches maxItems for each collection in the control-plane ShardIdentitySnapshot schema.
-const maxSnapshotRows = 10_000
 
 var ErrSnapshotTooLarge = errors.New("Cloud enrollment snapshot is too large")
 
@@ -70,7 +32,7 @@ func Snapshot(ctx context.Context, repo repository.SyncRepository) (json.RawMess
 	return json.Marshal(data)
 }
 
-func readSnapshot(ctx context.Context, repo repository.SyncRepository) (*snapshot, error) {
+func readSnapshot(ctx context.Context, repo repository.SyncRepository) (*shardpair.Snapshot, error) {
 	tx, err := repo.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin shard snapshot: %w", err)
@@ -93,31 +55,31 @@ func readSnapshot(ctx context.Context, repo repository.SyncRepository) (*snapsho
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit shard snapshot: %w", err)
 	}
-	if max(len(users), len(tenants), len(members)) > maxSnapshotRows {
+	if max(len(users), len(tenants), len(members)) > shardpair.MaxSnapshotRows {
 		return nil, fmt.Errorf("%w: limit is %d per collection, found %d users, %d tenants and %d memberships",
-			ErrSnapshotTooLarge, maxSnapshotRows, len(users), len(tenants), len(members))
+			ErrSnapshotTooLarge, shardpair.MaxSnapshotRows, len(users), len(tenants), len(members))
 	}
 
 	// An empty collection is an array, not a missing part of the snapshot.
-	data := &snapshot{
-		Users:   make([]user, len(users)),
-		Tenants: make([]tenant, len(tenants)),
-		Members: make([]member, len(members)),
+	data := &shardpair.Snapshot{
+		Users:   make([]shardpair.User, len(users)),
+		Tenants: make([]shardpair.Tenant, len(tenants)),
+		Members: make([]shardpair.Member, len(members)),
 	}
 	for i, row := range users {
-		data.Users[i] = user{
+		data.Users[i] = shardpair.User{
 			ID: row.ID, Email: row.Email, Name: sqlchelpers.TextToPtr(row.Name),
 			CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time, DeletedAt: deletedAt(row.DeletedAt),
 		}
 	}
 	for i, row := range tenants {
-		data.Tenants[i] = tenant{
+		data.Tenants[i] = shardpair.Tenant{
 			ID: row.ID, Name: row.Name, Slug: row.Slug,
 			CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time, DeletedAt: deletedAt(row.DeletedAt),
 		}
 	}
 	for i, row := range members {
-		data.Members[i] = member{
+		data.Members[i] = shardpair.Member{
 			ID: row.ID, TenantID: row.TenantId, UserID: row.UserId,
 			Role: row.Role, CanViewPayloads: row.CanViewPayloads,
 			CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
@@ -145,8 +107,8 @@ var ErrIncompleteOwnerAccess = errors.New("the control plane did not return comp
 // OwnerAccess carries only Cloud-authoritative organization owners and their
 // memberships. These are applied in the same transaction as the local bind.
 type OwnerAccess struct {
-	Users   []user   `json:"users"`
-	Members []member `json:"members"`
+	Users   []shardpair.User   `json:"users"`
+	Members []shardpair.Member `json:"members"`
 }
 
 // Apply installs the Cloud owner bypass without importing any verification flags.
