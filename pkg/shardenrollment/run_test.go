@@ -25,6 +25,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/encryption"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
+	"github.com/hatchet-dev/hatchet/pkg/shardmanaged"
 	"github.com/hatchet-dev/hatchet/pkg/shardpair"
 )
 
@@ -182,6 +183,22 @@ func TestBootstrapHandoff(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, proof)
 	require.NotContains(t, proof, token)
+	// A committed import without a complete owner handoff must stay pending.
+	for _, incomplete := range []any{nil, map[string]any{"users": access["users"], "members": []any{}}} {
+		check("", func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/challenge") {
+				return cloud(req)
+			}
+			return reply(http.StatusOK, map[string]any{"shardId": c.ShardID, "status": "already_imported", "ownerAccess": incomplete})
+		}, false, shardmanaged.ErrIncompleteOwnerAccess)
+		locked(true)
+		cfg, err := ManagedConfig(ctx, repo)
+		require.NoError(t, err)
+		require.Nil(t, cfg)
+		var saved bool
+		require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM "User" WHERE id=$1) OR EXISTS(SELECT FROM shard_stream_credential)`, owner).Scan(&saved))
+		require.False(t, saved)
+	}
 	// A local credential write failure must roll back the verifier and binding.
 	_, err = pool.Exec(ctx, `ALTER TABLE shard_stream_credential ADD CONSTRAINT fail_write CHECK (false)`)
 	require.NoError(t, err)

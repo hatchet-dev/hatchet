@@ -38,7 +38,7 @@ func Bind(ctx context.Context, repo repository.SyncRepository, enc encryption.En
 		}
 		if !errors.Is(err, errBusy) {
 			// Transport and database errors may include request or query data.
-			logger.Warn().Msg("Cloud enrollment incomplete; retrying the same attempt")
+			logger.Warn().Msg(enrollmentFailure(err) + " Retrying the same setup automatically.")
 		}
 		select {
 		case <-ctx.Done():
@@ -48,6 +48,21 @@ func Bind(ctx context.Context, repo repository.SyncRepository, enc encryption.En
 		backoff = min(30*time.Second, 2*backoff)
 	}
 	return false
+}
+
+func enrollmentFailure(err error) string {
+	switch {
+	case errors.Is(err, shardmanaged.ErrIncompleteOwnerAccess):
+		return "Owner access is incomplete. Check the organization owners and their tenant grants."
+	case errors.Is(err, repository.ErrShardIdentityEmailTaken):
+		return "A different local user already has an organization owner’s email address. Resolve the conflict before continuing."
+	case errors.Is(err, repository.ErrShardIdentityMemberRetarget):
+		return "An owner membership ID belongs to a different local user or tenant."
+	case errors.Is(err, errUncertain):
+		return "The control plane did not confirm enrollment. Check outbound HTTPS and keep the existing setup token."
+	default:
+		return "Could not save enrollment locally. Check the installation database and encryption keys."
+	}
 }
 
 var errBusy = errors.New("another replica is enrolling")

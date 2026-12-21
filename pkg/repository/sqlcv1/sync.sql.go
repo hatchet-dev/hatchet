@@ -93,19 +93,6 @@ func (q *Queries) GetShardEnrollmentProof(ctx context.Context, db DBTX) (pgtype.
 	return enrollment_proof, err
 }
 
-const getShardIdentityUserEmail = `-- name: GetShardIdentityUserEmail :one
-SELECT email
-FROM "User"
-WHERE id = $1::uuid
-`
-
-func (q *Queries) GetShardIdentityUserEmail(ctx context.Context, db DBTX, id uuid.UUID) (string, error) {
-	row := db.QueryRow(ctx, getShardIdentityUserEmail, id)
-	var email string
-	err := row.Scan(&email)
-	return email, err
-}
-
 const getShardIdentityUserIDByEmail = `-- name: GetShardIdentityUserIDByEmail :one
 SELECT id
 FROM "User"

@@ -8,7 +8,6 @@ import (
 
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
-	"github.com/hatchet-dev/hatchet/pkg/shardmanaged"
 	"github.com/hatchet-dev/hatchet/pkg/shardstream"
 )
 
@@ -34,9 +33,7 @@ func (h *shard) membershipHandlers() map[string]shardstream.Handler {
 // fleet functions must not implicitly become available to a paired installation.
 func Enrolled(sc *server.ServerConfig) map[string]shardstream.Handler {
 	h := &shard{server: sc}
-	functions := shardmanaged.NewIdentity(sc.V1.Sync(), sc.Logger).Handlers()
-	maps.Copy(functions, h.membershipHandlers())
-	return functions
+	return h.membershipHandlers()
 }
 
 // New binds the operator's wire names to a shard's local dependencies.

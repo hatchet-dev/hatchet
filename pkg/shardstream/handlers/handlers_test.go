@@ -22,8 +22,6 @@ func (enrolledRepository) Sync() repository.SyncRepository { return nil }
 func TestEnrolledHandlersOnlyManageIdentity(t *testing.T) {
 	sc := &server.ServerConfig{Layer: &database.Layer{V1: enrolledRepository{}}}
 	require.ElementsMatch(t, []string{
-		"read-shard-identity",
-		"apply-shard-identity",
 		"sync-shard-membership",
 		"accept-shard-tenant-invite",
 		"confirm-accept-shard-tenant-invite",

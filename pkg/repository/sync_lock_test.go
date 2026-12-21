@@ -128,7 +128,7 @@ func TestShardIdentityLock(t *testing.T) {
 		require.Error(t, repo.LockShardIdentity(ctx, pool, ""))
 	})
 
-	t.Run("email collision keeps the current address and verification follows the email", func(t *testing.T) {
+	t.Run("email collisions fail and verification follows the email", func(t *testing.T) {
 		now := sqlchelpers.TimestampFromTime(time.Now().UTC())
 		kept := uuid.New()
 		holder := uuid.New()
@@ -146,7 +146,7 @@ func TestShardIdentityLock(t *testing.T) {
 
 		_, err = pool.Exec(ctx, `UPDATE "User" SET "emailVerified" = true WHERE id = $1`, kept)
 		require.NoError(t, err)
-		require.NoError(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(kept, "holder@example.com", now)))
+		require.ErrorIs(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(kept, "holder@example.com", now)), ErrShardIdentityEmailTaken)
 		require.Equal(t, "moved@example.com", userEmail(t, ctx, pool, kept))
 		require.True(t, emailVerified(t, ctx, pool, kept))
 

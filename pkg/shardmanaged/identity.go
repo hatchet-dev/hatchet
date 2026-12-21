@@ -1,9 +1,10 @@
-// Package shardmanaged serves identity operations on an outbound shard stream.
+// Package shardmanaged handles the initial owner handoff for an enrolled installation.
 package shardmanaged
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -16,34 +17,10 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
-	"github.com/hatchet-dev/hatchet/pkg/shardstream"
 )
 
-// Identity operates on the local shard only. It has no control-plane client.
-type Identity struct {
-	repo repository.SyncRepository
-	l    *zerolog.Logger
-}
-
-// NewIdentity binds identity operations to the shard's repository.
-func NewIdentity(repo repository.SyncRepository, l *zerolog.Logger) *Identity {
-	if l == nil {
-		nop := zerolog.Nop()
-		l = &nop
-	}
-	return &Identity{repo: repo, l: l}
-}
-
-// Handlers returns the identity functions available on a managed shard.
-func (s *Identity) Handlers() map[string]shardstream.Handler {
-	return map[string]shardstream.Handler{
-		"read-shard-identity":  shardstream.JSONHandler(s.Read),
-		"apply-shard-identity": shardstream.JSONHandler(s.Apply),
-	}
-}
-
 // Only the identity fields below cross the snapshot boundary. In particular,
-// neither credentials nor email verification state are part of a diff.
+// credentials and email verification state stay local.
 type user struct {
 	ID        uuid.UUID  `json:"id"`
 	Email     string     `json:"email"`
@@ -79,7 +56,7 @@ type snapshot struct {
 }
 
 // Snapshot returns the unwrapped enrollment snapshot. All three queries must
-// see the same rows even when a membership is created during a drift check.
+// see the same rows even when a membership is created during enrollment.
 func Snapshot(ctx context.Context, repo repository.SyncRepository) (json.RawMessage, error) {
 	data, err := readSnapshot(ctx, repo)
 	if err != nil {
@@ -154,62 +131,7 @@ func optionalTimestamp(t *time.Time) pgtype.Timestamp {
 	return sqlchelpers.TimestampFromTime(*t)
 }
 
-// ReadOutput is the stream and worker response envelope.
-type ReadOutput struct {
-	Snapshot *snapshot `json:"snapshot"`
-}
-
-// Read includes soft-deleted users and tenants in drift comparisons.
-func (s *Identity) Read(ctx context.Context, _ struct{}) (*ReadOutput, error) {
-	data, err := readSnapshot(ctx, s.repo)
-	if err != nil {
-		return nil, err
-	}
-	return &ReadOutput{Snapshot: data}, nil
-}
-
-type change struct {
-	Kind   string  `json:"kind"`
-	User   *user   `json:"user,omitempty"`
-	Tenant *tenant `json:"tenant,omitempty"`
-	Member *member `json:"member,omitempty"`
-}
-
-// ApplyInput contains the downward identity diff for this shard.
-type ApplyInput struct {
-	Changes []change `json:"changes"`
-}
-
-// Apply commits a whole diff or none of it. Users and tenants must exist
-// before their memberships, regardless of the order in the payload.
-func (s *Identity) Apply(ctx context.Context, input ApplyInput) (*struct{}, error) {
-	var rows snapshot
-	for _, c := range input.Changes {
-		switch {
-		case c.Kind == "user" && c.User != nil:
-			rows.Users = append(rows.Users, *c.User)
-		case c.Kind == "tenant" && c.Tenant != nil:
-			rows.Tenants = append(rows.Tenants, *c.Tenant)
-		case c.Kind == "member" && c.Member != nil:
-			rows.Members = append(rows.Members, *c.Member)
-		default:
-			return nil, fmt.Errorf("apply shard identity: invalid change %q", c.Kind)
-		}
-	}
-	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, s.repo.Pool(), s.l)
-	if err != nil {
-		return nil, fmt.Errorf("apply shard identity: %w", err)
-	}
-	defer rollback()
-
-	if err := applyRows(ctx, s.repo, tx, rows); err != nil {
-		return nil, err
-	}
-	if err := commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit shard identity: %w", err)
-	}
-	return &struct{}{}, nil
-}
+var ErrIncompleteOwnerAccess = errors.New("the control plane did not return complete owner access for this installation")
 
 // OwnerAccess carries only Cloud-authoritative organization owners and their
 // memberships. These are applied in the same transaction as the local bind.
@@ -220,11 +142,16 @@ type OwnerAccess struct {
 
 // Apply installs the Cloud owner bypass without importing any verification flags.
 func (a OwnerAccess) Apply(ctx context.Context, repo repository.SyncRepository, tx pgx.Tx) error {
-	return applyRows(ctx, repo, tx, snapshot{Users: a.Users, Members: a.Members})
-}
-
-func applyRows(ctx context.Context, repo repository.SyncRepository, tx pgx.Tx, rows snapshot) error {
-	for _, u := range rows.Users {
+	if a.Users == nil || a.Members == nil {
+		return ErrIncompleteOwnerAccess
+	}
+	tenants, err := repo.ListShardIdentityTenants(ctx, tx)
+	if err != nil {
+		return err
+	}
+	owners := make(map[uuid.UUID]bool, len(a.Users))
+	for _, u := range a.Users {
+		owners[u.ID] = true
 		if err := repo.UpsertShardIdentityUser(ctx, tx, sqlcv1.UpsertShardIdentityUserParams{
 			ID:        u.ID,
 			Email:     u.Email,
@@ -236,19 +163,17 @@ func applyRows(ctx context.Context, repo repository.SyncRepository, tx pgx.Tx, r
 			return fmt.Errorf("upsert user %s: %w", u.ID, err)
 		}
 	}
-	for _, t := range rows.Tenants {
-		if err := repo.UpsertShardIdentityTenant(ctx, tx, sqlcv1.UpsertShardIdentityTenantParams{
-			ID:        t.ID,
-			Name:      t.Name,
-			Slug:      t.Slug,
-			Createdat: sqlchelpers.TimestampFromTime(t.CreatedAt),
-			Updatedat: sqlchelpers.TimestampFromTime(t.UpdatedAt),
-			DeletedAt: optionalTimestamp(t.DeletedAt),
-		}); err != nil {
-			return fmt.Errorf("upsert tenant %s: %w", t.ID, err)
+	granted := make(map[uuid.UUID]bool)
+	for _, t := range tenants {
+		if !t.DeletedAt.Valid {
+			granted[t.ID] = false
 		}
 	}
-	for _, m := range rows.Members {
+	for _, m := range a.Members {
+		if _, active := granted[m.TenantID]; !active || !owners[m.UserID] || m.Role != enums.TenantMemberRoleOWNER || !m.CanViewPayloads {
+			return ErrIncompleteOwnerAccess
+		}
+		granted[m.TenantID] = true
 		if err := repo.UpsertShardIdentityMember(ctx, tx, sqlcv1.UpsertShardIdentityMemberParams{
 			ID:              m.ID,
 			Tenantid:        m.TenantID,
@@ -259,6 +184,11 @@ func applyRows(ctx context.Context, repo repository.SyncRepository, tx pgx.Tx, r
 			Updatedat:       sqlchelpers.TimestampFromTime(m.UpdatedAt),
 		}); err != nil {
 			return fmt.Errorf("upsert member %s: %w", m.ID, err)
+		}
+	}
+	for _, ok := range granted {
+		if !ok {
+			return ErrIncompleteOwnerAccess
 		}
 	}
 	return nil

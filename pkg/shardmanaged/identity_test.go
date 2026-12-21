@@ -62,23 +62,4 @@ func TestEmptySnapshotUsesOneRepeatableRead(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, repo.tx.committed)
 	require.JSONEq(t, empty, string(data))
-
-	read := NewIdentity(repo, nil).Handlers()["read-shard-identity"]
-	out, err := read(t.Context(), "read-shard-identity", nil)
-	require.NoError(t, err)
-	require.True(t, repo.tx.committed)
-	require.JSONEq(t, `{"snapshot":`+empty+`}`, string(out))
-}
-
-func TestInvalidChangeRejectedBeforeWriting(t *testing.T) {
-	apply := NewIdentity(nil, nil).Handlers()["apply-shard-identity"]
-	for _, input := range []string{
-		`{"changes":[{"kind":"unknown"}]}`,
-		`{"changes":[{"kind":"user","tenant":{}}]}`,
-		`{"changes":[{"kind":"member"}]}`,
-		`{"changes":[{"kind":"tenant"}]}`,
-	} {
-		_, err := apply(t.Context(), "apply-shard-identity", []byte(input))
-		require.ErrorContains(t, err, "invalid change")
-	}
 }

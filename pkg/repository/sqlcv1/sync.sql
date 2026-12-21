@@ -314,11 +314,6 @@ SELECT id
 FROM "User"
 WHERE email = @email::text;
 
--- name: GetShardIdentityUserEmail :one
-SELECT email
-FROM "User"
-WHERE id = @id::uuid;
-
 -- emailVerified starts false. An apply keeps a verification when the email
 -- stays, and clears it when the email changes.
 -- name: UpsertShardIdentityUser :exec

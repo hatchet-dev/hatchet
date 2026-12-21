@@ -170,7 +170,7 @@ var ErrShardIdentityLockMismatch = errors.New("shard identity lock is held by a 
 // ErrShardIdentityWritesLocked is returned when an identity write runs while the lock is closed.
 var ErrShardIdentityWritesLocked = errors.New("shard identity writes are locked")
 
-// ErrShardIdentityEmailTaken is returned when a new user adopts an email another user holds.
+// ErrShardIdentityEmailTaken is returned when a different user holds the requested address.
 var ErrShardIdentityEmailTaken = errors.New("shard identity email belongs to a different user")
 
 // ErrShardIdentityMemberRetarget is returned when a member id moves to another tenant or user.
@@ -274,16 +274,8 @@ func (r *syncRepository) UpsertShardIdentityUser(ctx context.Context, db sqlcv1.
 		return err
 	}
 	if err == nil && holder != arg.ID {
-		current, err := r.queries.GetShardIdentityUserEmail(ctx, db, arg.ID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrShardIdentityEmailTaken
-		}
-		if err != nil {
-			return err
-		}
-		// Another shard user already holds this email. Keep the current address so
-		// the unique index does not abort the rest of the apply.
-		arg.Email = current
+		// A full snapshot cannot acknowledge a partially applied profile.
+		return ErrShardIdentityEmailTaken
 	}
 	return r.queries.UpsertShardIdentityUser(ctx, db, arg)
 }

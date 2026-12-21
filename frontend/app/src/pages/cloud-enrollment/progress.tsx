@@ -288,8 +288,8 @@ export function EnrollmentProgress({
         <>
           <p>
             {status === 'importing'
-              ? 'Local changes to users, tenants and memberships are locked. Leave the deployment unchanged while the import finishes.'
-              : 'Cloud has imported your users and tenants. If the installation doesn’t connect, check the API logs and outbound network access.'}
+              ? 'The installation must save owner access and connect before dashboard access starts. If setup stalls, check the installation API logs. The API retries interrupted setup automatically.'
+              : 'The installation confirmed owner access but is now disconnected. Check the API logs and outbound network access.'}
           </p>
           <p className="text-muted-foreground">
             This page updates automatically.
