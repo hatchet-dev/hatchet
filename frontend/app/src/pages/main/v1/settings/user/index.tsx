@@ -27,6 +27,12 @@ import {
 } from '@/components/v1/ui/table';
 import { EXCHANGE_TOKEN_QUERY_KEY_PREFIX } from '@/lib/api/exchange-token';
 import type { MFAMethod } from '@/lib/api/mfa';
+import {
+  enrollActionBlocked,
+  enrollFailureMessage,
+  needsLoginAgain,
+  STEP_UP_MESSAGE,
+} from '@/pages/auth/mfa/mfa-error';
 import { EXPIRED_MESSAGE, leaveMfa, useMfa } from '@/pages/auth/mfa/use-mfa';
 import queryClient from '@/query-client';
 import { useState } from 'react';
@@ -232,11 +238,27 @@ export default function UserSecuritySettings() {
           'totp-enroll/start',
         ),
       );
-    } catch {
-      setError("Couldn't start setup. Try again.");
+    } catch (error_) {
+      const message = enrollFailureMessage(
+        error_,
+        enrolled,
+        "Couldn't start setup. Try again.",
+      );
+      // The step-up window can close between the proof and this start call.
+      if (enrolled && message === STEP_UP_MESSAGE) {
+        setStepUpDone(false);
+      }
+      setError(message);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function loginAgain() {
+    await run(async () => {
+      await mfaPost('cancel');
+      leaveMfa('/auth/login');
+    });
   }
 
   function choose(kind: MFAMethod['kind']) {
@@ -259,6 +281,8 @@ export default function UserSecuritySettings() {
   }
 
   const verificationExpired = error === EXPIRED_MESSAGE;
+  const loginAgainRequired = needsLoginAgain(error);
+  const addBlocked = enrollActionBlocked(error);
   // Starting setup, or a rejected code, leaves the dialog with an error and no
   // form. The dialog has no close icon, so this state needs its own actions.
   const totpSetupFailed =
@@ -491,17 +515,30 @@ export default function UserSecuritySettings() {
               <Button type="button" variant="ghost" onClick={closeAdd}>
                 Cancel
               </Button>
-              <Button
-                disabled={busy}
-                onClick={async () => {
-                  const ok = await run(() => passkeyCeremony(true));
-                  if (ok) {
-                    closeAdd();
-                  }
-                }}
-              >
-                Create passkey
-              </Button>
+              {loginAgainRequired ? (
+                <Button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void loginAgain()}
+                >
+                  {busy && <Spinner />}
+                  Log in again
+                </Button>
+              ) : (
+                !addBlocked && (
+                  <Button
+                    disabled={busy}
+                    onClick={async () => {
+                      const ok = await run(() => passkeyCeremony(true));
+                      if (ok) {
+                        closeAdd();
+                      }
+                    }}
+                  >
+                    Create passkey
+                  </Button>
+                )
+              )}
             </div>
           )}
           {!needsStepUp && addKind === 'totp' && !setup && !error && (
@@ -515,15 +552,28 @@ export default function UserSecuritySettings() {
               <Button type="button" variant="ghost" onClick={closeAdd}>
                 Cancel
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void retryVerification()}
-              >
-                {busy && <Spinner />}
-                Retry
-              </Button>
+              {loginAgainRequired ? (
+                <Button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void loginAgain()}
+                >
+                  {busy && <Spinner />}
+                  Log in again
+                </Button>
+              ) : (
+                !addBlocked && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void retryVerification()}
+                  >
+                    {busy && <Spinner />}
+                    Retry
+                  </Button>
+                )
+              )}
             </div>
           )}
           {!needsStepUp && addKind === 'totp' && setup && (
