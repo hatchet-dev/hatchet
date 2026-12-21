@@ -922,6 +922,257 @@ func (b *FinalizeTaskBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const finalizeTaskGuarded = `-- name: FinalizeTaskGuarded :batchmany
+WITH cur AS (
+    SELECT
+        t.status,
+        (t.retry_count + t.internal_retry_count)::integer AS attempt
+    FROM
+        v2_active_runs t
+    WHERE
+        t.id = $1::uuid
+        AND t.tenant_id = $2::uuid
+), guarded AS (
+    SELECT
+        cur.status
+    FROM
+        cur
+    WHERE
+        (NOT $3::boolean OR cur.status IN ('ASSIGNED', 'RUNNING'))
+        AND ($4::integer IS NULL OR cur.attempt = $4::integer)
+), input AS (
+    SELECT
+        1 AS ord,
+        $5::smallint AS kind,
+        $6::bytea AS payload
+    FROM
+        guarded
+    WHERE
+        guarded.status = 'ASSIGNED'
+        AND $6::bytea IS NOT NULL
+    UNION ALL
+    SELECT
+        2,
+        $7::smallint,
+        $8::bytea
+    FROM
+        guarded
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        $9::bigint,
+        $1::uuid,
+        input.kind,
+        input.payload
+    FROM
+        input
+    ORDER BY
+        input.ord
+    RETURNING id, kind, inserted_at
+), final_event AS (
+    SELECT
+        e.id
+    FROM
+        e
+    WHERE
+        e.kind = $7::smallint
+), released AS (
+    DELETE FROM
+        v2_idempotency_key k
+    USING
+        v2_active_runs t
+    JOIN
+        v2_task_version v ON v.id = t.task_version_id
+    JOIN
+        v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id
+    CROSS JOIN
+        final_event
+    WHERE
+        t.id = $1::uuid
+        AND t.idempotency_key IS NOT NULL
+        AND v.idempotency_method = 'STATUS'
+        AND k.tenant_id = t.tenant_id
+        AND k.namespace = ns.namespace
+        AND k.key = t.idempotency_key
+        AND k.claimed_by_task_id = t.id
+), active AS (
+    DELETE FROM
+        v2_active_runs t
+    USING
+        final_event
+    WHERE
+        t.id = $1::uuid
+    RETURNING t.tenant_id, t.tenant_namespace_id, t.last_event_id, t.chunk_ranges, t.id, t.task_version_id, t.status, t.root_task_id, t.parent_task_id, t.child_index, t.child_key, t.display_name, t.action_id, t.queue, t.priority, t.sticky, t.desired_worker_id, t.desired_worker_labels, t.concurrency_keys, t.concurrency_max_runs, t.rate_limit_keys, t.rate_limit_units, t.batch_key, t.schedule_timeout_at, t.idempotency_key, t.triggering_event_id, t.created_event_id, t.additional_metadata, t.retry_count, t.app_retry_count, t.internal_retry_count, t.retry_after, t.worker_id, t.batch_id, t.assigned_at, t.started_at, t.timeout_at, t.first_step_started_at
+), finalized AS (
+    INSERT INTO v2_finalized_runs (
+        id,
+        tenant_id,
+        tenant_namespace_id,
+        task_version_id,
+        status,
+        root_task_id,
+        parent_task_id,
+        child_index,
+        child_key,
+        display_name,
+        retry_count,
+        worker_id,
+        started_at,
+        finalized_at,
+        error_message,
+        created_event_id,
+        finalized_event_id,
+        triggering_event_id,
+        additional_metadata,
+        last_event_id,
+        chunk_ranges
+    )
+    SELECT
+        a.id,
+        a.tenant_id,
+        a.tenant_namespace_id,
+        a.task_version_id,
+        $10::v2_run_final_status,
+        a.root_task_id,
+        a.parent_task_id,
+        a.child_index,
+        a.child_key,
+        a.display_name,
+        a.retry_count,
+        a.worker_id,
+        COALESCE(a.first_step_started_at, a.started_at, CASE WHEN a.status = 'ASSIGNED' THEN $11::timestamptz END),
+        now(),
+        $12::text,
+        a.created_event_id,
+        f.id,
+        a.triggering_event_id,
+        a.additional_metadata,
+        f.id,
+        v2_append_chunk(a.chunk_ranges, $13::bigint)
+    FROM
+        active a
+    CROSS JOIN
+        final_event f
+)
+SELECT
+    cur.status,
+    cur.attempt,
+    COALESCE(e.id, 0)::bigint AS event_id,
+    COALESCE(e.kind, 0)::smallint AS event_kind,
+    e.inserted_at
+FROM
+    cur
+LEFT JOIN
+    e ON true
+`
+
+type FinalizeTaskGuardedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type FinalizeTaskGuardedParams struct {
+	ID                uuid.UUID          `json:"id"`
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	FromWorker        bool               `json:"from_worker"`
+	Attempt           pgtype.Int4        `json:"attempt"`
+	StartedKind       int16              `json:"started_kind"`
+	StartedPayload    []byte             `json:"started_payload"`
+	Kind              int16              `json:"kind"`
+	Payload           []byte             `json:"payload"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	Status            V2RunFinalStatus   `json:"status"`
+	StartedAt         pgtype.Timestamptz `json:"started_at"`
+	ErrorMessage      pgtype.Text        `json:"error_message"`
+	ChunkID           int64              `json:"chunk_id"`
+}
+
+type FinalizeTaskGuardedRow struct {
+	Status     V2RunActiveStatus  `json:"status"`
+	Attempt    int32              `json:"attempt"`
+	EventID    int64              `json:"event_id"`
+	EventKind  int16              `json:"event_kind"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// A task's final event with its guard in SQL (AssignTasksGuarded), for a task that is not durable
+// and that nothing waits on: appended only while the task is active, with its worker when
+// from_worker, on the attempt named. The carried start (started_payload) goes ahead of it while
+// the task is still ASSIGNED. The idempotency key is released and the active row moved to the
+// finalized view as ReleaseIdempotencyKey and FinalizeTask do. One row per event written, or one
+// with event_id 0 when the guard refused; no row: the task is not active.
+func (q *Queries) FinalizeTaskGuarded(ctx context.Context, db DBTX, arg []FinalizeTaskGuardedParams) *FinalizeTaskGuardedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ID,
+			a.TenantID,
+			a.FromWorker,
+			a.Attempt,
+			a.StartedKind,
+			a.StartedPayload,
+			a.Kind,
+			a.Payload,
+			a.TenantNamespaceID,
+			a.Status,
+			a.StartedAt,
+			a.ErrorMessage,
+			a.ChunkID,
+		}
+		batch.Queue(finalizeTaskGuarded, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &FinalizeTaskGuardedBatchResults{br, len(arg), false}
+}
+
+func (b *FinalizeTaskGuardedBatchResults) Query(f func(int, []*FinalizeTaskGuardedRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*FinalizeTaskGuardedRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i FinalizeTaskGuardedRow
+				if err := rows.Scan(
+					&i.Status,
+					&i.Attempt,
+					&i.EventID,
+					&i.EventKind,
+					&i.InsertedAt,
+				); err != nil {
+					return err
+				}
+				items = append(items, &i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *FinalizeTaskGuardedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const getDurableInvocation = `-- name: GetDurableInvocation :batchone
 SELECT
     invocation_count,
@@ -3929,6 +4180,167 @@ func (b *SetWorkerListenerBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *SetWorkerListenerBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const startTaskGuarded = `-- name: StartTaskGuarded :batchmany
+WITH cur AS (
+    SELECT
+        t.id,
+        t.status,
+        (t.retry_count + t.internal_retry_count)::integer AS attempt,
+        t.parent_task_id,
+        t.task_version_id
+    FROM
+        v2_active_runs t
+    WHERE
+        t.id = $1::uuid
+        AND t.tenant_id = $2::uuid
+), guarded AS (
+    SELECT
+        cur.id, cur.status, cur.attempt, cur.parent_task_id, cur.task_version_id
+    FROM
+        cur
+    WHERE
+        cur.status = 'ASSIGNED'
+        AND ($3::integer IS NULL OR cur.attempt = $3::integer)
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        $4::bigint,
+        guarded.id,
+        $5::smallint,
+        $6::bytea
+    FROM
+        guarded
+    RETURNING id, inserted_at
+), started AS (
+    UPDATE
+        v2_active_runs t
+    SET
+        status = 'RUNNING',
+        started_at = $7::timestamptz,
+        last_event_id = e.id,
+        chunk_ranges = v2_append_chunk(t.chunk_ranges, $8::bigint)
+    FROM
+        e
+    WHERE
+        t.id = $1::uuid
+), dag_run AS (
+    -- MarkDAGRunStepStarted: the first step's start sets its DAG run's first_step_started_at
+    UPDATE
+        v2_active_runs r
+    SET
+        first_step_started_at = $7::timestamptz
+    FROM
+        guarded
+    WHERE
+        r.id = guarded.parent_task_id
+        AND r.first_step_started_at IS NULL
+        AND EXISTS (SELECT 1 FROM v2_dag_step ds WHERE ds.task_version_id = guarded.task_version_id)
+)
+SELECT
+    cur.status,
+    cur.attempt,
+    COALESCE(e.id, 0)::bigint AS event_id,
+    e.inserted_at
+FROM
+    cur
+LEFT JOIN
+    e ON true
+`
+
+type StartTaskGuardedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type StartTaskGuardedParams struct {
+	ID                uuid.UUID          `json:"id"`
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	Attempt           pgtype.Int4        `json:"attempt"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	Kind              int16              `json:"kind"`
+	Payload           []byte             `json:"payload"`
+	StartedAt         pgtype.Timestamptz `json:"started_at"`
+	ChunkID           int64              `json:"chunk_id"`
+}
+
+type StartTaskGuardedRow struct {
+	Status     V2RunActiveStatus  `json:"status"`
+	Attempt    int32              `json:"attempt"`
+	EventID    int64              `json:"event_id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// A worker's TASK_STARTED with its guard in SQL (AssignTasksGuarded), so a batch of reports goes in
+// one round trip: appended, and projected on the task's row and its DAG run's, only while the task
+// is ASSIGNED on the attempt the worker named. The row is the task's status and attempt as the
+// statement found them, with the event when it was written (event_id 0: refused, or already
+// started); no row: the task is not active.
+func (q *Queries) StartTaskGuarded(ctx context.Context, db DBTX, arg []StartTaskGuardedParams) *StartTaskGuardedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ID,
+			a.TenantID,
+			a.Attempt,
+			a.TenantNamespaceID,
+			a.Kind,
+			a.Payload,
+			a.StartedAt,
+			a.ChunkID,
+		}
+		batch.Queue(startTaskGuarded, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &StartTaskGuardedBatchResults{br, len(arg), false}
+}
+
+func (b *StartTaskGuardedBatchResults) Query(f func(int, []*StartTaskGuardedRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*StartTaskGuardedRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i StartTaskGuardedRow
+				if err := rows.Scan(
+					&i.Status,
+					&i.Attempt,
+					&i.EventID,
+					&i.InsertedAt,
+				); err != nil {
+					return err
+				}
+				items = append(items, &i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *StartTaskGuardedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

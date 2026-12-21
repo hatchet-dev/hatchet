@@ -1267,6 +1267,7 @@ type reportBatcher struct {
 type reportRequest struct {
 	tenantID uuid.UUID
 	place    Placement
+	taskID   uuid.UUID
 	op       *writeOp
 	// taken is set once a writer has the request; done is closed once its write has returned
 	taken bool
@@ -1953,7 +1954,9 @@ type writeOp struct {
 	// guard checks the op against the locked rows and moves them on (transitions.go); an error
 	// refuses the op, which then queues nothing. nil always holds.
 	guard func(s *lockedRows) error
-	// queue queues the op's statements and events; it may read the locked rows
+	// queue queues the op's statements and events. Only an op with a guard or a prepare may read
+	// the locked rows here: a write of ops with neither queues them with its locks, before the
+	// rows are read
 	queue func(s *lockedRows, p *Pipeline, w *wakeup) error
 	// read reads the op's own results once the batch has run. Its statements must come after the
 	// op's last event: the events are read first.

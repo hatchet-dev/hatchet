@@ -19,6 +19,11 @@ import (
 //     later op of the batch sees the earlier ones; the statements of the ops that hold are sent
 //     with COMMIT. An op whose guard does not hold writes nothing and the rest go on.
 //
+// A write none of whose ops decides on the locked rows (no guard, no prepare: each statement
+// checks its own rows) goes in one round trip instead, its statements queued after its locks.
+// Such an op's statement moves its rows on where no guard sees it, so a write that has both kinds
+// must not have two ops on one task.
+//
 // So only events that took effect are in the log, the views are written in the same transaction,
 // and a topic's ids are handed out in commit order (its row is locked before any of them is taken).
 
@@ -82,17 +87,18 @@ func (r *viewController) writeGroups(ctx context.Context, fence *writeFence, gro
 	}()
 
 	p := NewPipeline()
+	readLocked, err := r.queueLocks(ctx, p, fence, groups)
 
-	// a scheduler's write whose ops all guard themselves in SQL goes in one round trip, locks and
-	// statements together; finishLocks reads the locks' results then
-	var finishLocks func() error
+	if err != nil {
+		return err
+	}
 
-	if fence != nil && guardsInSQL(groups) {
-		if finishLocks, err = r.queueLocks(ctx, p, fence, groups); err != nil {
+	if needsLockedRows(groups) {
+		// an op decides on the locked rows: they go in a round trip of their own, read before any
+		// op is queued. Otherwise the ops' statements go with the locks.
+		if p, err = r.sendLocks(ctx, conn, p, readLocked); err != nil {
 			return err
 		}
-	} else if err := r.lock(ctx, conn, fence, groups); err != nil {
-		return err
 	}
 
 	for _, g := range groups {
@@ -151,11 +157,9 @@ func (r *viewController) writeGroups(ctx context.Context, fence *writeFence, gro
 		return err
 	}
 
-	if finishLocks != nil {
-		if err := finishLocks(); err != nil {
-			_ = p.Close()
-			return err
-		}
+	if err := readLocked(); err != nil {
+		_ = p.Close()
+		return err
 	}
 
 	var readErr error
@@ -216,18 +220,18 @@ func (r *viewController) writeGroups(ctx context.Context, fence *writeFence, gro
 	return nil
 }
 
-// guardsInSQL reports whether no op of the write guards or prepares in Go, so its statements can be
-// sent with its locks.
-func guardsInSQL(groups []*writeGroup) bool {
+// needsLockedRows reports whether an op of the write decides on the locked rows, with a guard or a
+// prepare.
+func needsLockedRows(groups []*writeGroup) bool {
 	for _, g := range groups {
 		for _, op := range g.ops {
 			if op.guard != nil || op.prepare != nil {
-				return false
+				return true
 			}
 		}
 	}
 
-	return true
+	return false
 }
 
 func firstErr(a, b error) error {
@@ -254,36 +258,29 @@ func rollback(ctx context.Context, conn *pgxpool.Conn) {
 	}
 }
 
-// lock is the first round trip: BEGIN, the fence, and every group's rows locked and read into
-// its locked rows.
-func (r *viewController) lock(ctx context.Context, conn *pgxpool.Conn, fence *writeFence, groups []*writeGroup) error {
-	p := NewPipeline()
-
-	finish, err := r.queueLocks(ctx, p, fence, groups)
-
-	if err != nil {
-		return err
-	}
-
+// sendLocks sends p, which holds the locks and nothing after them, as a round trip of its own and
+// reads the locked rows; the write's statements go on the pipeline it returns.
+func (r *viewController) sendLocks(ctx context.Context, conn *pgxpool.Conn, p *Pipeline, readLocked func() error) (*Pipeline, error) {
 	// the next round trip's pipeline starts from the pool's mode
 	p.planCache(false)
 
 	if err := p.Send(ctx, conn); err != nil {
-		return err
+		return nil, err
 	}
 
-	err = finish()
+	err := readLocked()
 
 	if closeErr := p.Close(); err == nil {
 		err = closeErr
 	}
 
-	return err
+	return NewPipeline(), err
 }
 
-// queueLocks queues BEGIN, the fence and the lock queries on p; finish reads their results once p
-// is sent, before anything queued after them.
-func (r *viewController) queueLocks(ctx context.Context, p *Pipeline, fence *writeFence, groups []*writeGroup) (finish func() error, err error) {
+// queueLocks queues BEGIN, the fence and the lock queries on p. readLocked reads their results into
+// each group's locked once p is sent, before anything queued after them is read; it reads them
+// once, and does nothing when called again.
+func (r *viewController) queueLocks(ctx context.Context, p *Pipeline, fence *writeFence, groups []*writeGroup) (readLocked func() error, err error) {
 	p.queue("BEGIN")
 
 	var fenced func() error
@@ -341,7 +338,15 @@ func (r *viewController) queueLocks(ctx context.Context, p *Pipeline, fence *wri
 		})
 	}
 
+	read := false
+
 	return func() error {
+		if read {
+			return nil
+		}
+
+		read = true
+
 		var err error
 
 		if fenced != nil {

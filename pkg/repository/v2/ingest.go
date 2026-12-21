@@ -880,7 +880,7 @@ func (r *viewController) startTask(ctx context.Context, tenantID uuid.UUID, name
 
 	// a refusal (the task finished before its start was recorded, is not assigned, or the attempt
 	// is not the worker's) comes back as is: IsTaskNotActive
-	return r.reports.write(ctx, tenantID, place, r.startOp(ctx, place, taskID, attempt, time.Now()))
+	return r.reports.write(ctx, tenantID, place, taskID, r.startOp(ctx, place, taskID, attempt, time.Now()))
 }
 
 func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (entry *SatisfiedEntry, err error) {
@@ -909,6 +909,20 @@ func (r *viewController) finalizeTask(ctx context.Context, tenantID uuid.UUID, n
 
 // finalize writes the task's final event and its projections, and returns the rows it appended.
 func (r *viewController) finalize(ctx context.Context, tenantID uuid.UUID, place Placement, opts FinalizeTaskOpts) (*SatisfiedEntry, []EventRow, error) {
+	if opts.Waiter == nil && !opts.IsDurable {
+		op, err := r.finalizeStandaloneOp(ctx, place, opts)
+
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if err := r.reports.write(ctx, tenantID, place, opts.TaskID, op); err != nil {
+			return nil, nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, err)
+		}
+
+		return nil, op.rows(), nil
+	}
+
 	op, entry, err := r.finalizeOp(ctx, tenantID, place, opts)
 
 	if err != nil {
@@ -916,7 +930,7 @@ func (r *viewController) finalize(ctx context.Context, tenantID uuid.UUID, place
 	}
 
 	// a refusal (already final, not assigned, or not the worker's attempt) comes back as is: IsTaskNotActive
-	if err := r.reports.write(ctx, tenantID, place, op); err != nil {
+	if err := r.reports.write(ctx, tenantID, place, opts.TaskID, op); err != nil {
 		return nil, nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, err)
 	}
 

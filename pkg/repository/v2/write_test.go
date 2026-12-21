@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,6 +133,9 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 	ctx := context.Background()
 	ps := &pass{PassContext: PassContext{Placement: e.place, Namespace: Namespace{TenantID: e.tenantID, Namespace: DefaultNamespace}, Now: time.Now()}, vc: e.vc, r: e.sched, messages: map[uuid.UUID][]*DispatchMessage{}}
 
+	// the same rule, kept for a standalone task (finalizeStandaloneOp)
+	const standalone taskWrite = " standalone"
+
 	writes := map[taskWrite]func(id uuid.UUID) *writeOp{
 		taskAssign: func(id uuid.UUID) *writeOp {
 			return ps.assign(ctx, Assignment{TaskID: id, WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID})
@@ -158,6 +162,16 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 			require.NoError(t, err)
 			return op
 		},
+		taskReport + standalone: func(id uuid.UUID) *writeOp {
+			op, err := e.vc.finalizeStandaloneOp(ctx, e.place, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCompleted, FromWorker: true})
+			require.NoError(t, err)
+			return op
+		},
+		taskFinalize + standalone: func(id uuid.UUID) *writeOp {
+			op, err := e.vc.finalizeStandaloneOp(ctx, e.place, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCancelled})
+			require.NoError(t, err)
+			return op
+		},
 		taskFinalize: func(id uuid.UUID) *writeOp {
 			op, _, err := e.vc.finalizeOp(ctx, e.tenantID, e.place, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCancelled})
 			require.NoError(t, err)
@@ -168,11 +182,12 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 		},
 	}
 
-	for write, op := range writes {
+	for name, op := range writes {
+		write := taskWrite(strings.TrimSuffix(string(name), string(standalone)))
 		rule := taskRules[write]
 
 		for _, from := range []string{"QUEUED", "ASSIGNED", "RUNNING", "FINAL"} {
-			t.Run(fmt.Sprintf("%s from %s", write, from), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s from %s", name, from), func(t *testing.T) {
 				id := e.task(t, from)
 				before := e.events(t, id)
 
