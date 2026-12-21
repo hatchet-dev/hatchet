@@ -155,10 +155,18 @@ func bootstrap(ctx context.Context, repo repository.SyncRepository, enc encrypti
 	}
 	snapshot, err := shardmanaged.Snapshot(ctx, repo)
 	if err != nil {
-		if !recovering {
-			if unlockErr := repo.UnlockShardIdentity(ctx, session, fence); unlockErr != nil {
-				return false, unlockErr
+		// A fresh challenge invalidates older submissions. Only release a
+		// recovered fence if Cloud also confirmed no earlier import committed.
+		if recovering {
+			if !errors.Is(err, shardmanaged.ErrSnapshotTooLarge) {
+				return false, err
 			}
+			if !c.unconsumed {
+				return false, errUncertain
+			}
+		}
+		if unlockErr := repo.UnlockShardIdentity(ctx, session, fence); unlockErr != nil {
+			return false, unlockErr
 		}
 		return false, err
 	}

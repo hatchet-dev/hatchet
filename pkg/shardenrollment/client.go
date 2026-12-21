@@ -44,6 +44,7 @@ type challenge struct {
 	ShardID        uuid.UUID `json:"shardId"`
 	Challenge      string    `json:"challenge"`
 	StreamURL      string    `json:"streamUrl"`
+	unconsumed     bool
 }
 
 type attempt struct {
@@ -96,6 +97,9 @@ func (a attempt) post(ctx context.Context, path string, body, response any) erro
 		return errInvalidSetup
 	case http.StatusOK:
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(response); err == nil {
+			if c, ok := response.(*challenge); ok {
+				c.unconsumed = resp.Header.Get("X-Hatchet-Enrollment") == "unconsumed"
+			}
 			return nil
 		}
 	}

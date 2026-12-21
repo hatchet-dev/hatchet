@@ -124,6 +124,32 @@ func TestBootstrapHandoff(t *testing.T) {
 	require.ErrorContains(t, err, "limit is 10000 per collection")
 	require.ErrorContains(t, err, "10001 tenants")
 	locked(false)
+
+	// Simulate a restart after locking writes but before building the snapshot.
+	fence, err := enc.EncryptString(token, pendingLabel)
+	require.NoError(t, err)
+	require.NoError(t, repo.LockShardIdentity(ctx, pool, fence))
+	recoverOversized := func(state string) roundTrip {
+		return func(req *http.Request) (*http.Response, error) {
+			require.True(t, strings.HasSuffix(req.URL.Path, "/challenge"))
+			c.Challenge = randomValue()
+			res, err := reply(http.StatusOK, c)
+			res.Header.Set("X-Hatchet-Enrollment", state)
+			return res, err
+		}
+	}
+	check("", recoverOversized(""), false, errUncertain)
+	locked(true)
+	check("", recoverOversized("unconsumed"), false, shardmanaged.ErrSnapshotTooLarge)
+	locked(false)
+
+	require.NoError(t, repo.LockShardIdentity(ctx, pool, fence))
+	check("", func(*http.Request) (*http.Response, error) {
+		res, err := reply(http.StatusUnauthorized, nil)
+		res.Header.Set("X-Hatchet-Enrollment", "inactive")
+		return res, err
+	}, false, errInactive)
+	locked(false)
 	_, err = pool.Exec(ctx, `DELETE FROM "Tenant" WHERE slug LIKE 'extra-%'`)
 	require.NoError(t, err)
 
