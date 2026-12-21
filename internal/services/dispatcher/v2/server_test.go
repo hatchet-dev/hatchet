@@ -86,9 +86,8 @@ func assignedDurableTask(ctx context.Context, t *testing.T) (d *Dispatcher, tena
 }
 
 // TestHeldStartIsWrittenWhenItsClaimFails: the start report is the acknowledgement the scheduler's
-// timeout looks for, so the task must end up RUNNING whatever happens to the request that claimed
-// the held report. Here a durable task's first TriggerRuns claims it and then fails on a workflow
-// name nobody registered.
+// timeout looks for. A durable request that claims it and then fails must leave the start
+// handler to write it, so the task reaches RUNNING.
 func TestHeldStartIsWrittenWhenItsClaimFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -121,31 +120,40 @@ func TestHeldStartIsWrittenWhenItsClaimFails(t *testing.T) {
 		}
 	}
 
+	// Another writer advances the log after the dispatcher read it. The spawn must reach
+	// the write with the held start before the guard refuses its stale node.
+	parent := repov2.DurableSpawn{TaskID: taskID}
+	if err := d.repo.Views().CreateMemo(ctx, tenantID, repov2.DefaultNamespace, parent, 1, []byte("race"), nil); err != nil {
+		t.Fatal(err)
+	}
+
 	session := &durableSession{sendFn: func(*v1contracts.DurableTaskResponse) error { return nil }}
 
 	_, err := d.handleTriggerRuns(ctx, tenantID, taskID, session, &v1contracts.DurableTaskTriggerRunsRequest{
 		DurableTaskExternalId: taskID.String(),
-		TriggerOpts:           []*v1contracts.TriggerWorkflowRequest{{Name: "not-registered"}},
+		InvocationCount:       parent.InvocationCount,
+		TriggerOpts:           []*v1contracts.TriggerWorkflowRequest{{Name: "durable"}},
 	})
 
-	if err == nil {
-		t.Fatal("TriggerRuns for a workflow nobody registered succeeded, want it refused")
+	if !repov2.IsDurableLogMoved(err) {
+		t.Fatalf("TriggerRuns returned %v, want the write refused for a moved log", err)
 	}
 
-	if err := <-started; err != nil {
-		t.Errorf("the start report returned %v, want it acknowledged", err)
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatalf("the start report returned %v, want it acknowledged", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the failed spawn did not release the held start")
 	}
 
-	var (
-		status    string
-		startedAt *time.Time
-	)
-
-	if err := pool.QueryRow(ctx, `SELECT status::text, started_at FROM v2_active_runs WHERE id = $1`, taskID).Scan(&status, &startedAt); err != nil {
+	runs, err := d.repo.Views().LookupRuns(ctx, tenantID, []uuid.UUID{taskID})
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if status != "RUNNING" || startedAt == nil {
-		t.Errorf("task %s is %s with started_at %v, want RUNNING with its start time: TASK_STARTED was not written", taskID, status, startedAt)
+	if len(runs) != 1 || runs[0].Status != "RUNNING" || runs[0].StartedAt == nil {
+		t.Errorf("task %s must be RUNNING with its start time after the failed spawn", taskID)
 	}
 }
