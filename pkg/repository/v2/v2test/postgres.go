@@ -6,8 +6,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +14,8 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/hatchet-dev/hatchet/internal/v2schema"
 )
 
 // Start runs a Postgres container, loads the v2 schema as `go run ./hack/v2-schema` does on an empty
@@ -100,9 +100,7 @@ END;
 $$`
 
 func loadSchema(ctx context.Context, url string, requireTransactionIDs bool) error {
-	_, file, _, _ := runtime.Caller(0)
-
-	schema, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "..", "..", "sql", "schema", "v2.sql"))
+	schema, err := os.ReadFile(v2schema.DefaultPath())
 
 	if err != nil {
 		return err
@@ -120,16 +118,8 @@ func loadSchema(ctx context.Context, url string, requireTransactionIDs bool) err
 		return err
 	}
 
-	if _, err := conn.Exec(ctx, `SELECT v2_create_partition(p::smallint) FROM generate_series(0, 63) p`); err != nil {
+	if err := v2schema.Bootstrap(ctx, conn); err != nil {
 		return err
-	}
-
-	for d := -1; d <= 2; d++ {
-		day := time.Now().UTC().AddDate(0, 0, d).Format("2006-01-02")
-
-		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_finalized_runs', $1::date)`, day); err != nil {
-			return err
-		}
 	}
 
 	if !requireTransactionIDs {

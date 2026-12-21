@@ -5,7 +5,7 @@
 //
 //	DATABASE_URL=postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet go run ./hack/v2-schema
 //	go run ./hack/v2-schema --reset        # drop every v2_* object (and the hatchet_* domains) first, then load again
-//	go run ./hack/v2-schema --no-bootstrap # load the file only
+//	go run ./hack/v2-schema --bootstrap=false # load the file only
 //
 // The database must be reachable with DATABASE_URL. Nothing outside objects named v2_* is touched.
 package main
@@ -15,38 +15,24 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-)
 
-const partitionCount = 64
+	"github.com/hatchet-dev/hatchet/internal/v2schema"
+)
 
 func main() {
 	reset := flag.Bool("reset", false, "drop every object named v2_* and the hatchet_* domains before loading the schema")
 	bootstrap := flag.Bool("bootstrap", true, "create the 64 partitions and the finalized view's daily partitions after loading")
-	schemaPath := flag.String("schema", defaultSchemaPath(), "path to v2.sql")
+	schemaPath := flag.String("schema", v2schema.DefaultPath(), "path to v2.sql")
 	flag.Parse()
 
 	if err := run(*reset, *bootstrap, *schemaPath); err != nil {
 		fmt.Fprintln(os.Stderr, "v2-schema:", err)
 		os.Exit(1)
 	}
-}
-
-// defaultSchemaPath resolves sql/schema/v2.sql relative to this file, so the command works from any
-// working directory inside the repository.
-func defaultSchemaPath() string {
-	_, file, _, ok := runtime.Caller(0)
-
-	if !ok {
-		return "sql/schema/v2.sql"
-	}
-
-	return filepath.Join(filepath.Dir(file), "..", "..", "sql", "schema", "v2.sql")
 }
 
 func run(reset, bootstrap bool, schemaPath string) error {
@@ -105,23 +91,11 @@ func run(reset, bootstrap bool, schemaPath string) error {
 		return nil
 	}
 
-	if _, err := conn.Exec(ctx, `SELECT v2_create_partition(p::smallint) FROM generate_series(0, $1) p`, partitionCount-1); err != nil {
-		return fmt.Errorf("could not create partitions: %w", err)
+	if err := v2schema.Bootstrap(ctx, conn); err != nil {
+		return err
 	}
 
-	for d := -1; d <= 2; d++ {
-		day := time.Now().UTC().AddDate(0, 0, d).Format("2006-01-02")
-
-		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_finalized_runs', $1::date)`, day); err != nil {
-			return fmt.Errorf("could not create the finalized view partition for %s: %w", day, err)
-		}
-
-		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70), create_v2_uuid7_range_partition('v2_olap_event', $1::date), create_v2_range_partition('v2_olap_run_minute', $1::date, 70), create_v2_range_partition('v2_olap_run_event_minute', $1::date, 70), create_v2_range_partition('v2_olap_event_minute', $1::date, 70), create_v2_range_partition('v2_olap_stream_bytes_minute', $1::date, 70), create_v2_uuid7_range_partition('v2_log_line', $1::date), create_v2_range_partition('v2_log_line_minute', $1::date, 70), create_v2_range_partition('v2_otel_span', $1::date), create_v2_uuid7_range_partition('v2_otel_trace_lookup', $1::date)`, day); err != nil {
-			return fmt.Errorf("could not create the OLAP partitions for %s: %w", day, err)
-		}
-	}
-
-	fmt.Printf("bootstrapped %d partitions and the finalized view and event list partitions for yesterday through the day after tomorrow\n", partitionCount)
+	fmt.Println("bootstrapped the log, finalized view and OLAP partitions")
 
 	return nil
 }
