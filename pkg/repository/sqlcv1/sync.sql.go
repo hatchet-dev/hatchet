@@ -293,26 +293,6 @@ func (q *Queries) LockShardIdentity(ctx context.Context, db DBTX, enrollmentproo
 	return result.RowsAffected(), nil
 }
 
-const retainShardIdentityLock = `-- name: RetainShardIdentityLock :execrows
-UPDATE shard_identity_write_lock
-SET state = 'bound',
-    enrollment_proof = NULL
-WHERE id = true
-  AND (
-    (state = 'importing' AND enrollment_proof = $1::text)
-    OR state = 'bound'
-  )
-`
-
-// Commits this import. A row that is already bound stays bound.
-func (q *Queries) RetainShardIdentityLock(ctx context.Context, db DBTX, enrollmentproof string) (int64, error) {
-	result, err := db.Exec(ctx, retainShardIdentityLock, enrollmentproof)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const shardIdentityWriteLockForShare = `-- name: ShardIdentityWriteLockForShare :one
 SELECT state <> 'standalone' AS locked
 FROM shard_identity_write_lock
@@ -988,50 +968,6 @@ func (q *Queries) UpsertShardIdentityMember(ctx context.Context, db DBTX, arg Up
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const upsertShardIdentityTenant = `-- name: UpsertShardIdentityTenant :exec
-INSERT INTO "Tenant" (
-    "id",
-    "createdAt",
-    "updatedAt",
-    "deletedAt",
-    "name",
-    "slug"
-) VALUES (
-    $1::uuid,
-    $2::timestamp,
-    $3::timestamp,
-    $4::timestamp,
-    $5::text,
-    $6::text
-) ON CONFLICT ("id") DO UPDATE SET
-    "createdAt" = EXCLUDED."createdAt",
-    "updatedAt" = EXCLUDED."updatedAt",
-    "deletedAt" = EXCLUDED."deletedAt",
-    "name" = EXCLUDED."name",
-    "slug" = EXCLUDED."slug"
-`
-
-type UpsertShardIdentityTenantParams struct {
-	ID        uuid.UUID        `json:"id"`
-	Createdat pgtype.Timestamp `json:"createdat"`
-	Updatedat pgtype.Timestamp `json:"updatedat"`
-	DeletedAt pgtype.Timestamp `json:"deletedAt"`
-	Name      string           `json:"name"`
-	Slug      string           `json:"slug"`
-}
-
-func (q *Queries) UpsertShardIdentityTenant(ctx context.Context, db DBTX, arg UpsertShardIdentityTenantParams) error {
-	_, err := db.Exec(ctx, upsertShardIdentityTenant,
-		arg.ID,
-		arg.Createdat,
-		arg.Updatedat,
-		arg.DeletedAt,
-		arg.Name,
-		arg.Slug,
-	)
-	return err
 }
 
 const upsertShardIdentityUser = `-- name: UpsertShardIdentityUser :exec

@@ -236,17 +236,6 @@ WHERE id = true
   AND state = 'importing'
   AND enrollment_proof = @enrollmentProof::text;
 
--- name: RetainShardIdentityLock :execrows
--- Commits this import. A row that is already bound stays bound.
-UPDATE shard_identity_write_lock
-SET state = 'bound',
-    enrollment_proof = NULL
-WHERE id = true
-  AND (
-    (state = 'importing' AND enrollment_proof = @enrollmentProof::text)
-    OR state = 'bound'
-  );
-
 -- name: GetShardEnrollmentProof :one
 SELECT enrollment_proof
 FROM shard_identity_write_lock
@@ -340,28 +329,6 @@ INSERT INTO "User" (
     "email" = EXCLUDED."email",
     "emailVerified" = "User"."emailVerified" AND "User"."email" = EXCLUDED."email",
     "name" = EXCLUDED."name";
-
--- name: UpsertShardIdentityTenant :exec
-INSERT INTO "Tenant" (
-    "id",
-    "createdAt",
-    "updatedAt",
-    "deletedAt",
-    "name",
-    "slug"
-) VALUES (
-    @id::uuid,
-    @createdAt::timestamp,
-    @updatedAt::timestamp,
-    sqlc.narg('deletedAt')::timestamp,
-    @name::text,
-    @slug::text
-) ON CONFLICT ("id") DO UPDATE SET
-    "createdAt" = EXCLUDED."createdAt",
-    "updatedAt" = EXCLUDED."updatedAt",
-    "deletedAt" = EXCLUDED."deletedAt",
-    "name" = EXCLUDED."name",
-    "slug" = EXCLUDED."slug";
 
 -- tenantId and userId stay as inserted. A member id that moves to another
 -- tenant or user is a conflict and never an update.

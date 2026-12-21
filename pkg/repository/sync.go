@@ -60,9 +60,6 @@ type SyncRepository interface {
 	LockShardIdentity(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error
 	// UnlockShardIdentity clears the lock when enrollmentProof is the one importing.
 	UnlockShardIdentity(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error
-	// RetainShardIdentityLock commits the import that holds enrollmentProof.
-	// It also succeeds when that import is already bound.
-	RetainShardIdentityLock(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error
 	// GetShardEnrollmentProof returns "" unless an import is in progress.
 	GetShardEnrollmentProof(ctx context.Context, db sqlcv1.DBTX) (string, error)
 	// ShardIdentityWritesLocked reports whether identity writes must be rejected.
@@ -72,7 +69,6 @@ type SyncRepository interface {
 	ListShardIdentityTenants(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityTenantsRow, error)
 	ListShardIdentityMembers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityMembersRow, error)
 	UpsertShardIdentityUser(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityUserParams) error
-	UpsertShardIdentityTenant(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityTenantParams) error
 	UpsertShardIdentityMember(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityMemberParams) error
 
 	// SetShardStreamCredential stores the credential the API uses to dial the control plane.
@@ -211,20 +207,6 @@ func (r *syncRepository) UnlockShardIdentity(ctx context.Context, db sqlcv1.DBTX
 	return nil
 }
 
-func (r *syncRepository) RetainShardIdentityLock(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error {
-	if enrollmentProof == "" {
-		return errors.New("enrollment proof is required")
-	}
-	n, err := r.queries.RetainShardIdentityLock(ctx, db, enrollmentProof)
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return ErrShardIdentityLockMismatch
-	}
-	return nil
-}
-
 func (r *syncRepository) GetShardEnrollmentProof(ctx context.Context, db sqlcv1.DBTX) (string, error) {
 	proof, err := r.queries.GetShardEnrollmentProof(ctx, db)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -278,10 +260,6 @@ func (r *syncRepository) UpsertShardIdentityUser(ctx context.Context, db sqlcv1.
 		return ErrShardIdentityEmailTaken
 	}
 	return r.queries.UpsertShardIdentityUser(ctx, db, arg)
-}
-
-func (r *syncRepository) UpsertShardIdentityTenant(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityTenantParams) error {
-	return r.queries.UpsertShardIdentityTenant(ctx, db, arg)
 }
 
 func (r *syncRepository) UpsertShardIdentityMember(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityMemberParams) error {

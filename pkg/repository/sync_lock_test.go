@@ -110,9 +110,11 @@ func TestShardIdentityLock(t *testing.T) {
 		require.NoError(t, repo.LockShardIdentity(ctx, pool, "first"))
 		require.NoError(t, repo.UnlockShardIdentity(ctx, pool, "first"))
 		require.NoError(t, repo.LockShardIdentity(ctx, pool, "second"))
-		require.ErrorIs(t, repo.RetainShardIdentityLock(ctx, pool, "first"), ErrShardIdentityLockMismatch)
-		require.NoError(t, repo.RetainShardIdentityLock(ctx, pool, "second"))
-		require.NoError(t, repo.RetainShardIdentityLock(ctx, pool, "second"))
+		n, err := queries.BindCloudInstallation(ctx, pool, sqlcv1.BindCloudInstallationParams{
+			ShardID: uuid.New(), PublicKeyset: "keyset", Issuer: "issuer", Audience: "audience", Attempt: "second",
+		})
+		require.NoError(t, err)
+		require.EqualValues(t, 1, n)
 		_, err = users.CreateUser(ctx, user)
 		require.ErrorIs(t, err, ErrShardIdentityWritesLocked)
 
@@ -162,11 +164,11 @@ func TestShardIdentityLock(t *testing.T) {
 		member := uuid.New()
 		require.NoError(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(userA, userA.String()+"@example.com", now)))
 		require.NoError(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(userB, userB.String()+"@example.com", now)))
-		require.NoError(t, repo.UpsertShardIdentityTenant(ctx, pool, tenantParams(tenantA, now)))
-		require.NoError(t, repo.UpsertShardIdentityTenant(ctx, pool, tenantParams(tenantB, now)))
+		_, err := pool.Exec(ctx, `INSERT INTO "Tenant" (id, name, slug) VALUES ($1, 'a', 'a'), ($2, 'b', 'b')`, tenantA, tenantB)
+		require.NoError(t, err)
 		require.NoError(t, repo.UpsertShardIdentityMember(ctx, pool, memberParams(member, tenantA, userA, now)))
 
-		err := repo.UpsertShardIdentityMember(ctx, pool, memberParams(member, tenantB, userB, now))
+		err = repo.UpsertShardIdentityMember(ctx, pool, memberParams(member, tenantB, userB, now))
 		require.ErrorIs(t, err, ErrShardIdentityMemberRetarget)
 
 		var gotTenant, gotUser uuid.UUID
@@ -189,16 +191,6 @@ func userParams(id uuid.UUID, email string, now pgtype.Timestamp) sqlcv1.UpsertS
 		Createdat: now,
 		Updatedat: now,
 		Email:     email,
-	}
-}
-
-func tenantParams(id uuid.UUID, now pgtype.Timestamp) sqlcv1.UpsertShardIdentityTenantParams {
-	return sqlcv1.UpsertShardIdentityTenantParams{
-		ID:        id,
-		Createdat: now,
-		Updatedat: now,
-		Name:      "tenant",
-		Slug:      id.String(),
 	}
 }
 
