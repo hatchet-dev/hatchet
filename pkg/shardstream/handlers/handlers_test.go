@@ -10,24 +10,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/hatchet-dev/hatchet/pkg/config/database"
-	"github.com/hatchet-dev/hatchet/pkg/config/server"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 )
 
-type enrolledRepository struct{ repository.Repository }
-
-func (enrolledRepository) Sync() repository.SyncRepository { return nil }
-
 func TestEnrolledHandlersOnlyManageIdentity(t *testing.T) {
-	sc := &server.ServerConfig{Layer: &database.Layer{V1: enrolledRepository{}}}
 	require.ElementsMatch(t, []string{
 		"sync-shard-membership",
 		"accept-shard-tenant-invite",
 		"confirm-accept-shard-tenant-invite",
 		"update-shard-tenant-member",
 		"delete-shard-tenant-member",
-	}, slices.Collect(maps.Keys(Enrolled(sc))))
+	}, slices.Collect(maps.Keys(Enrolled(nil))))
 }
 
 func TestShardStreamHandlers(t *testing.T) {

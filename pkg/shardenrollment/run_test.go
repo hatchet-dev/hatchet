@@ -2,6 +2,7 @@ package shardenrollment
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,6 +26,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/encryption"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/shardmanaged"
 	"github.com/hatchet-dev/hatchet/pkg/shardpair"
 )
@@ -42,6 +44,21 @@ func randomValue() string {
 	var buf [32]byte
 	rand.Read(buf[:])
 	return base64.RawURLEncoding.EncodeToString(buf[:])
+}
+
+type insertTenantDuringSnapshot struct {
+	repository.SyncRepository
+	tenant uuid.UUID
+}
+
+func (r insertTenantDuringSnapshot) ListShardIdentityUsers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityUsersRow, error) {
+	users, err := r.SyncRepository.ListShardIdentityUsers(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	// Commit on a separate connection between the snapshot's user and tenant reads.
+	_, err = r.Pool().Exec(ctx, `INSERT INTO "Tenant" (id, name, slug, "updatedAt") VALUES ($1, 'Example', 'example', now())`, r.tenant)
+	return users, err
 }
 
 func TestBootstrapHandoff(t *testing.T) {
@@ -100,8 +117,9 @@ func TestBootstrapHandoff(t *testing.T) {
 	locked(false)
 
 	tenant, owner, member := uuid.New(), uuid.New(), uuid.New()
-	_, err = pool.Exec(ctx, `INSERT INTO "Tenant" (id, name, slug, "updatedAt") VALUES ($1, 'Example', 'example', now())`, tenant)
+	empty, err := shardmanaged.Snapshot(ctx, insertTenantDuringSnapshot{repo, tenant})
 	require.NoError(t, err)
+	require.JSONEq(t, `{"users":[],"tenants":[],"members":[]}`, string(empty))
 	now := time.Now().UTC()
 	access := map[string]any{
 		"users":   []any{map[string]any{"id": owner, "email": "owner@example.test", "created_at": now, "updated_at": now}},
