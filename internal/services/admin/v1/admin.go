@@ -13,6 +13,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/validator"
 
 	"github.com/rs/zerolog"
@@ -41,6 +42,8 @@ type AdminServiceImpl struct {
 	pubBuffer *msgqueue.MQPubBuffer
 
 	maxInternalRetryCount int32
+
+	repov2 repov2.Repository
 }
 
 type AdminServiceOpt func(*AdminServiceOpts)
@@ -63,6 +66,14 @@ type AdminServiceOpts struct {
 	promGate *prometheus.Gate
 
 	maxInternalRetryCount int32
+
+	repov2 repov2.Repository
+}
+
+func WithRepositoryV2(r repov2.Repository) AdminServiceOpt {
+	return func(opts *AdminServiceOpts) {
+		opts.repov2 = r
+	}
 }
 
 func defaultAdminServiceOpts() *AdminServiceOpts {
@@ -195,6 +206,7 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		tw:                    tw,
 		pubBuffer:             pubBuffer,
 		maxInternalRetryCount: opts.maxInternalRetryCount,
+		repov2:                opts.repov2,
 	}, nil
 }
 
