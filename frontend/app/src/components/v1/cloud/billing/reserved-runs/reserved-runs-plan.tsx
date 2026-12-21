@@ -30,7 +30,9 @@ export interface ReservedRunsPlanProps {
   plans?: SubscriptionPlan[];
   reservation?: OrganizationReservation;
   periodToDateCents?: number;
+  currency?: string;
   nextChargeAt?: string;
+  endsAt?: string;
   contactSalesUrl: string;
   onManageBilling: () => void;
   onViewBreakdown: () => void;
@@ -72,7 +74,9 @@ export function ReservedRunsPlan({
   plans,
   reservation,
   periodToDateCents,
+  currency,
   nextChargeAt,
+  endsAt,
   contactSalesUrl,
   onManageBilling,
   onViewBreakdown,
@@ -172,7 +176,9 @@ export function ReservedRunsPlan({
     <>
       <PayAsYouGoPlanCard
         periodToDateCents={periodToDateCents}
+        currency={currency}
         nextChargeAt={nextChargeAt}
+        endsAt={endsAt}
         reservation={
           reservation
             ? {
