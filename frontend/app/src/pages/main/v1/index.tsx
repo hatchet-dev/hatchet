@@ -66,7 +66,8 @@ export function MainShell({ children }: { children?: ReactNode }) {
   );
 
   const flush = useMatches({
-    select: (matches) => matches.some((m) => m.staticData.flushContent),
+    select: (matches) =>
+      matches.some((m) => m.staticData.contentPadding === 'none'),
   });
 
   const childCtx = useContextFromParent({
