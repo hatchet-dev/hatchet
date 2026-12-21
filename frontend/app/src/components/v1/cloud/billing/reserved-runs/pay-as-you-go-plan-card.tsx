@@ -11,7 +11,7 @@ import { Spinner } from '@/components/v1/ui/loading';
 
 export interface PlanReservation {
   reservedRuns: number;
-  monthlyBaseCents: number;
+  monthlyBaseCents?: number;
   term: ReservationTerm;
   lockedUntil?: string;
 }
@@ -123,7 +123,10 @@ function ReservationLine({ reservation }: { reservation: PlanReservation }) {
       <span className="font-medium text-foreground">
         {formatRuns(reservation.reservedRuns)} runs reserved
       </span>{' '}
-      · {formatDollars(reservation.monthlyBaseCents)}/mo,{' '}
+      ·{' '}
+      {reservation.monthlyBaseCents === undefined
+        ? ''
+        : `${formatDollars(reservation.monthlyBaseCents)}/mo, `}
       {formatTerm(reservation.term)}
       {reservation.lockedUntil
         ? ` · committed until ${formatDay(reservation.lockedUntil)}`

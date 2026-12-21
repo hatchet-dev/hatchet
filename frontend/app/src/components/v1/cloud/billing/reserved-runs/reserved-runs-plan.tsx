@@ -180,7 +180,7 @@ export function ReservedRunsPlan({
                 monthlyBaseCents:
                   reservedOption?.monthlyBaseCents[
                     reservation.term as ReservationTerm
-                  ] ?? 0,
+                  ],
                 term: reservation.term as ReservationTerm,
                 lockedUntil: current.lockedUntil,
               }
