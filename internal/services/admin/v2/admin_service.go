@@ -6,12 +6,15 @@ import (
 	"github.com/google/uuid"
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
-type AdminService struct{}
+type AdminService struct {
+	repo repov2.Repository
+}
 
-func (s *AdminService) PutWorkflow(ctx context.Context, tenantID uuid.UUID, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateWorkflowVersionResponse, error) {
-	return nil, errUnimplemented
+func NewAdminService(repo repov2.Repository) *AdminService {
+	return &AdminService{repo: repo}
 }
 
 func (s *AdminService) CancelTasks(ctx context.Context, tenantID uuid.UUID, req *contracts.CancelTasksRequest) (*contracts.CancelTasksResponse, error) {

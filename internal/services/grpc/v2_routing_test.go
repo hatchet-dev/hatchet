@@ -62,13 +62,21 @@ func TestEveryRPCSendsOptedInTenantsToV2(t *testing.T) {
 		}
 	}
 
+	// The v2 handlers that are implemented answer the empty request with a validation error.
+	implemented := map[string]string{"/v1.AdminService/PutWorkflow": "a workflow needs at least one task"}
+
 	for _, procedure := range procedures {
+		want, ok := implemented[procedure]
+		if !ok {
+			want = "the v2 engine does not serve this RPC yet"
+		}
+
 		stream, err := conn.NewStream(authCtx(t, optedInToken), &grpcgo.StreamDesc{ClientStreams: true, ServerStreams: true}, procedure)
 		require.NoError(t, err, procedure)
 		_ = stream.SendMsg(&emptypb.Empty{})
 		_ = stream.CloseSend()
 
 		err = stream.RecvMsg(&emptypb.Empty{})
-		assert.Equal(t, "the v2 engine does not serve this RPC yet", status.Convert(err).Message(), procedure)
+		assert.Equal(t, want, status.Convert(err).Message(), procedure)
 	}
 }
