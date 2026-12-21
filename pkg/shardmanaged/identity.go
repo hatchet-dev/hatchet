@@ -55,6 +55,11 @@ type snapshot struct {
 	Members []member `json:"members"`
 }
 
+// Matches maxItems for each collection in the control-plane ShardIdentitySnapshot schema.
+const maxSnapshotRows = 10_000
+
+var ErrSnapshotTooLarge = errors.New("Cloud enrollment snapshot is too large")
+
 // Snapshot returns the unwrapped enrollment snapshot. All three queries must
 // see the same rows even when a membership is created during enrollment.
 func Snapshot(ctx context.Context, repo repository.SyncRepository) (json.RawMessage, error) {
@@ -87,6 +92,10 @@ func readSnapshot(ctx context.Context, repo repository.SyncRepository) (*snapsho
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit shard snapshot: %w", err)
+	}
+	if max(len(users), len(tenants), len(members)) > maxSnapshotRows {
+		return nil, fmt.Errorf("%w: limit is %d per collection, found %d users, %d tenants and %d memberships",
+			ErrSnapshotTooLarge, maxSnapshotRows, len(users), len(tenants), len(members))
 	}
 
 	// An empty collection is an array, not a missing part of the snapshot.

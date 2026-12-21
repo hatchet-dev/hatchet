@@ -29,7 +29,7 @@ func Bind(ctx context.Context, repo repository.SyncRepository, enc encryption.En
 		if err == nil {
 			return bound
 		}
-		if errors.Is(err, errRejected) || errors.Is(err, errConflict) {
+		if errors.Is(err, errRejected) || errors.Is(err, errConflict) || errors.Is(err, shardmanaged.ErrSnapshotTooLarge) {
 			logger.Error().Msg(err.Error())
 			return false
 		}
@@ -112,7 +112,7 @@ func bootstrap(ctx context.Context, repo repository.SyncRepository, enc encrypti
 	}
 	key, err := installationKey(row, enc)
 	if err != nil {
-		return false, errRejected
+		return false, errInvalidSetup
 	}
 	fence := row.EnrollmentProof.String
 	recovering := row.State == "importing"
@@ -126,7 +126,7 @@ func bootstrap(ctx context.Context, repo repository.SyncRepository, enc encrypti
 		}
 	}
 	if !strings.HasPrefix(token, "hse_") || len(token) != 47 {
-		return false, errRejected
+		return false, errInvalidSetup
 	}
 	a := newAttempt(transport, key, token)
 	c, err := a.preflight(ctx)
@@ -156,7 +156,9 @@ func bootstrap(ctx context.Context, repo repository.SyncRepository, enc encrypti
 	snapshot, err := shardmanaged.Snapshot(ctx, repo)
 	if err != nil {
 		if !recovering {
-			return false, errors.Join(err, repo.UnlockShardIdentity(ctx, session, fence))
+			if unlockErr := repo.UnlockShardIdentity(ctx, session, fence); unlockErr != nil {
+				return false, unlockErr
+			}
 		}
 		return false, err
 	}

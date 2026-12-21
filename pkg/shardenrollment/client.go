@@ -31,10 +31,11 @@ const (
 )
 
 var (
-	errRejected  = errors.New("Cloud rejected the enrollment; verify the installation and reissue the token")
-	errInactive  = fmt.Errorf("%w: token expired, cancelled or replaced", errRejected)
-	errConflict  = errors.New("Cloud reported identity conflicts; resolve them before retrying setup")
-	errUncertain = errors.New("could not confirm Cloud enrollment")
+	errRejected     = errors.New("Cloud rejected the enrollment")
+	errInvalidSetup = fmt.Errorf("%w. Verify the installation and reissue the token.", errRejected)
+	errInactive     = fmt.Errorf("%w: token expired, cancelled or replaced", errRejected)
+	errConflict     = errors.New("Cloud reported identity conflicts; resolve them before retrying setup")
+	errUncertain    = errors.New("could not confirm Cloud enrollment")
 )
 
 type challenge struct {
@@ -88,9 +89,11 @@ func (a attempt) post(ctx context.Context, path string, body, response any) erro
 		if resp.Header.Get("X-Hatchet-Enrollment") == "inactive" {
 			return errInactive
 		}
-		return errRejected
-	case http.StatusBadRequest, http.StatusForbidden, http.StatusConflict, http.StatusRequestEntityTooLarge:
-		return errRejected
+		return errInvalidSetup
+	case http.StatusRequestEntityTooLarge:
+		return fmt.Errorf("%w. The request exceeds the server's size limit (HTTP 413).", errRejected)
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusConflict:
+		return errInvalidSetup
 	case http.StatusOK:
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(response); err == nil {
 			return nil

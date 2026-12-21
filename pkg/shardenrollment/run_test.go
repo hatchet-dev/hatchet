@@ -110,6 +110,34 @@ func TestBootstrapHandoff(t *testing.T) {
 	c := challenge{OrganizationID: uuid.New(), ShardID: uuid.New(), StreamURL: streamURL,
 		ExchangeConfig: ExchangeConfig{PublicKeyset: string(public), Issuer: cloudOrigin, FrontendURL: "https://dashboard.example"}}
 	c.Audience = shardpair.Audience(cloudOrigin, c.ShardID)
+	// A fresh oversized import must stop before submission and reopen local writes.
+	_, err = pool.Exec(ctx, `INSERT INTO "Tenant" (id, name, slug, "updatedAt")
+		SELECT gen_random_uuid(), 'extra', 'extra-' || i, now() FROM generate_series(1, 10000) i`)
+	require.NoError(t, err)
+	bound, err := bootstrap(ctx, repo, enc, token, roundTrip(func(req *http.Request) (*http.Response, error) {
+		require.True(t, strings.HasSuffix(req.URL.Path, "/challenge"))
+		c.Challenge = randomValue()
+		return reply(http.StatusOK, c)
+	}))
+	require.False(t, bound)
+	require.ErrorIs(t, err, shardmanaged.ErrSnapshotTooLarge)
+	require.ErrorContains(t, err, "limit is 10000 per collection")
+	require.ErrorContains(t, err, "10001 tenants")
+	locked(false)
+	_, err = pool.Exec(ctx, `DELETE FROM "Tenant" WHERE slug LIKE 'extra-%'`)
+	require.NoError(t, err)
+
+	_, err = bootstrap(ctx, repo, enc, token, roundTrip(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/challenge") {
+			return reply(http.StatusOK, c)
+		}
+		return reply(http.StatusRequestEntityTooLarge, nil)
+	}))
+	require.ErrorIs(t, err, errRejected)
+	require.ErrorContains(t, err, "HTTP 413")
+	require.NotContains(t, err.Error(), "reissue")
+	locked(false)
+
 	for _, bad := range []string{"http://dashboard.example", "https://user@dashboard.example", "https://*.example", "https://dashboard.example/path", "https://dashboard.example?next=other"} {
 		invalid := c
 		invalid.FrontendURL = bad
