@@ -31,7 +31,7 @@ const TimePickerInput = React.forwardRef<
       value,
       id,
       name,
-      date = new Date(new Date().setHours(0, 0, 0, 0)),
+      date: dateProp,
       setDate,
       onChange,
       onKeyDown,
@@ -43,6 +43,10 @@ const TimePickerInput = React.forwardRef<
     },
     ref,
   ) => {
+    const [midnight] = React.useState(
+      () => new Date(new Date().setHours(0, 0, 0, 0)),
+    );
+    const date = dateProp ?? midnight;
     const [flag, setFlag] = React.useState<boolean>(false);
     const [prevIntKey, setPrevIntKey] = React.useState<string>('0');
 
