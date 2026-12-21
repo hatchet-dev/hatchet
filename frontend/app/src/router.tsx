@@ -670,6 +670,7 @@ export const tenantOnboardingRoute = createRoute({
 const tenantRunsRoute = createRoute({
   getParentRoute: () => tenantRoute,
   path: 'runs',
+  staticData: { contentPadding: 'none' },
   component: lazyRouteComponent(
     () => import('./pages/main/v1/workflow-runs-v1/index.tsx'),
     'default',
@@ -1249,6 +1250,9 @@ export const router = createRouter({
 declare module '@tanstack/react-router' {
   interface Register {
     router: typeof router;
+  }
+  interface StaticDataRouteOption {
+    contentPadding?: 'default' | 'none';
   }
 }
 

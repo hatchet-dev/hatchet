@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -507,6 +508,52 @@ func TestQueuerQueueAfterCoalescesPendingWakes(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return len(q.notifyQueueCh) == 1
 	}, time.Second, time.Millisecond, "a request made after the pending wake fired must be delivered")
+}
+
+// An item that commits late can be missed by every read in a burst of wake-ups. Finding it takes two
+// more polls, one to recompute the queue's minimum id and one to read the item, so the burst's
+// empty reads must not back off the poll timer.
+func TestQueuer_EmptyReadsFromWakesDoNotBackOffPolling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tenantId := uuid.New()
+		repo := &lostWakeQueueRepo{}
+		repo.assigned.Store(1) // every read is empty
+
+		l := zerolog.Nop()
+		q := &Queuer{
+			repo:          repo,
+			tenantId:      tenantId,
+			queueName:     "q",
+			l:             &l,
+			s:             newTestScheduler(t, tenantId, &mockAssignmentRepo{}),
+			limit:         100,
+			resultsCh:     make(chan *QueueResults, 16),
+			notifyQueueCh: make(chan map[string]string, 1),
+			unackedMu:     newRWMu(&l),
+			unacked:       make(map[int64]struct{}),
+			unassigned:    make(map[int64]*sqlcv1.V1QueueItem),
+			unassignedMu:  newMu(&l),
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		go q.loopQueue(ctx)
+
+		const wakes = 10
+
+		for range wakes {
+			q.queue(ctx)
+			synctest.Wait()
+		}
+
+		require.EqualValues(t, wakes, repo.refills.Load())
+
+		time.Sleep(2 * (queuePollInterval + queuePollInterval/2))
+		synctest.Wait()
+
+		require.GreaterOrEqual(t, repo.refills.Load(), int64(wakes+2))
+	})
 }
 
 // failingFlushQueueRepo always has two items to hand out and fails every flush.

@@ -31,6 +31,7 @@ import { queries, V1TaskStatus } from '@/lib/api';
 import type { V1TaskSummary } from '@/lib/api';
 import { withPolling } from '@/lib/api/polling';
 import { docsPages } from '@/lib/generated/docs';
+import { cn } from '@/lib/utils';
 import { timeWindowLabel } from '@/lib/utils/retention';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -93,7 +94,13 @@ const GetWorkflowChart = () => {
   );
 };
 
-export function RunsTable({ leftLabel }: { leftLabel?: string }) {
+export function RunsTable({
+  leftLabel,
+  contentPadding = 'default',
+}: {
+  leftLabel?: string;
+  contentPadding?: 'default' | 'none';
+}) {
   const { tenantId } = useCurrentTenantId();
   const sidePanel = useSidePanel();
   const { setIsFrozen } = useRefetchInterval();
@@ -364,9 +371,19 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
 
   return (
     <div className="h-full @container">
-      <div className="relative flex h-full gap-3">
-        <RunsFilterSidebar />
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-y-2 overflow-hidden">
+      <div
+        className={cn(
+          'relative flex h-full',
+          contentPadding === 'default' && 'gap-3',
+        )}
+      >
+        <RunsFilterSidebar contentPadding={contentPadding} />
+        <div
+          className={cn(
+            'flex min-h-0 min-w-0 flex-1 flex-col gap-y-2 overflow-hidden',
+            contentPadding === 'none' && 'p-4',
+          )}
+        >
           {content}
         </div>
       </div>

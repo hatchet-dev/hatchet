@@ -1,3 +1,4 @@
+import os
 from collections.abc import AsyncGenerator, Generator
 from subprocess import Popen
 from typing import cast
@@ -6,7 +7,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
-from hatchet_sdk import Hatchet
+from hatchet_sdk import DesiredWorkerLabel, Hatchet
 from hatchet_sdk.engine_version import MinEngineVersion, semver_less_than
 from tests.worker_fixture import get_free_port, hatchet_worker
 
@@ -62,6 +63,20 @@ def worker() -> Generator[Popen[bytes], None, None]:
 
     with hatchet_worker(command, get_free_port()) as proc:
         yield proc
+
+
+@pytest.fixture(scope="session")
+def own_worker_label() -> DesiredWorkerLabel:
+    """
+    Keeps a run on the worker started by this pytest process. Each xdist process
+    stops its worker when it runs out of tests, which evicts and replays any
+    durable run waiting on that worker, including runs from other processes.
+    """
+    return DesiredWorkerLabel(
+        key="pytest-process",
+        value=os.getenv("PYTEST_XDIST_WORKER", "main"),
+        required=True,
+    )
 
 
 def _on_demand_worker_fixture(

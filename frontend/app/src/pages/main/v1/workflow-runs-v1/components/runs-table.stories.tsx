@@ -6,6 +6,7 @@ import {
   runsHandlers,
   STORY_TENANT_ID,
 } from './runs-table.fixtures';
+import { MainContent } from '@/components/layout/main-content';
 import { RefetchIntervalProvider } from '@/contexts/refetch-interval-context';
 import { SidePanelProvider } from '@/hooks/use-side-panel';
 import { AppContextProvider } from '@/providers/app-context';
@@ -27,9 +28,11 @@ import { useState } from 'react';
 function RunsPageHarness({
   children,
   width,
+  contentPadding,
 }: {
   children: ReactNode;
   width?: number;
+  contentPadding: 'default' | 'none';
 }) {
   // A client per story, so one variant's cached runs never show in another.
   const [queryClient] = useState(
@@ -65,7 +68,9 @@ function RunsPageHarness({
   return (
     <QueryClientProvider client={queryClient}>
       <div className="h-[860px]" style={{ width }}>
-        <RouterProvider router={router} />
+        <MainContent contentPadding={contentPadding}>
+          <RouterProvider router={router} />
+        </MainContent>
       </div>
     </QueryClientProvider>
   );
@@ -74,7 +79,12 @@ function RunsPageHarness({
 const withRunsPage: Decorator = (Story, context) => {
   const width: unknown = context.args.width;
   return (
-    <RunsPageHarness width={typeof width === 'number' ? width : undefined}>
+    <RunsPageHarness
+      width={typeof width === 'number' ? width : undefined}
+      contentPadding={
+        context.args.contentPadding === 'default' ? 'default' : 'none'
+      }
+    >
       <Story />
     </RunsPageHarness>
   );
@@ -84,12 +94,14 @@ const meta = {
   title: 'Pages/Runs/RunsTable',
   component: RunsTable,
   decorators: [withRunsPage],
-  render: () => (
+  render: ({ contentPadding }) => (
     <RunsProvider tableKey="workflow-runs-story">
-      <RunsTable />
+      <RunsTable contentPadding={contentPadding} />
     </RunsProvider>
   ),
+  args: { contentPadding: 'none' },
   argTypes: {
+    contentPadding: { control: 'inline-radio', options: ['default', 'none'] },
     leftLabel: { table: { disable: true } },
   },
   parameters: {
@@ -101,6 +113,11 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const WithRuns: Story = {};
+
+export const Embedded: Story = {
+  tags: ['!test'],
+  args: { contentPadding: 'default' },
+};
 
 export const Empty: Story = {
   parameters: {
@@ -115,8 +132,11 @@ export const Loading: Story = {
 };
 
 // Below the 900px container breakpoint the filters collapse into a rail.
-export const NarrowWidth: StoryObj<{ width: number }> = {
-  args: { width: 760 },
+export const NarrowWidth: StoryObj<{
+  width: number;
+  contentPadding: 'default' | 'none';
+}> = {
+  args: { width: 760, contentPadding: 'none' },
   argTypes: {
     width: { control: { type: 'range', min: 320, max: 1400, step: 10 } },
   },

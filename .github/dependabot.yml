@@ -44,6 +44,8 @@ updates:
       # See https://github.com/hatchet-dev/hatchet/pull/3748
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Only provides types: @monaco-editor/loader fetches its own pinned monaco from the CDN at runtime.
+      - dependency-name: "monaco-editor"
     open-pull-requests-limit: 3
     groups:
       npm-deps:

@@ -275,7 +275,6 @@ interface PreparedSchema {
   uiSchema: UiSchema;
 }
 
-// oxlint-disable-next-line quality/no-object-parameters -- accepts any JSON Schema object
 export function prepareSchema(schema: object): PreparedSchema {
   // both passes return copies, so the deletes below leave `schema` alone
   const prepared = seedStringDefaults(collapseNullable({ ...schema }));
