@@ -29,22 +29,11 @@ func (c *PartitionCache) Run(ctx context.Context, interval time.Duration) {
 
 	defer c.running.Store(false)
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		if c.tenants.Any(ctx) {
-			if err := c.Refresh(ctx); err != nil && ctx.Err() == nil {
-				c.shared.l.Error().Err(err).Msg("v2: could not refresh partition cache")
-			}
+	TickIfAnyTenant(ctx, c.tenants, interval, func(ctx context.Context) {
+		if err := c.Refresh(ctx); err != nil && ctx.Err() == nil {
+			c.shared.l.Error().Err(err).Msg("v2: could not refresh partition cache")
 		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	})
 }
 
 func (c *PartitionCache) Refresh(ctx context.Context) error {

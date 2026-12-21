@@ -210,20 +210,7 @@ func (c *OLAPController) maintain(ctx context.Context) {
 	case <-time.After(phase):
 	}
 
-	ticker := time.NewTicker(c.maintenanceInterval)
-	defer ticker.Stop()
-
-	for {
-		if c.repo.Tenants().Any(ctx) {
-			c.maintainPartitions(ctx)
-		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	repov2.TickIfAnyTenant(ctx, c.repo.Tenants(), c.maintenanceInterval, c.maintainPartitions)
 }
 
 // maintainPartitions is one pass: the upcoming day partitions created, the days older than the

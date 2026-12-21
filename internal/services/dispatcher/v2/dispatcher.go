@@ -135,9 +135,7 @@ type Dispatcher struct {
 	pubsub    msgqueue.PubSub
 	l         *zerolog.Logger
 	processID uuid.UUID
-
-	// registered is set once the process row exists; only then is there anything to clean up
-	registered atomic.Bool
+	process   *repov2.ProcessRegistration
 
 	// startLinger is how long a worker's start report is held back before it is written. A
 	// short task's final report arrives within microseconds of its start report, and the two
@@ -167,6 +165,7 @@ type Dispatcher struct {
 // no assignment can reach it.
 func New(repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger) *Dispatcher {
 	d := &Dispatcher{repo: repo, pubsub: pubsub, l: l, processID: uuid.New(), startLinger: DefaultStartLinger}
+	d.process = repov2.NewProcessRegistration(repo.Scheduler(), d.processID, repov2.ProcessKindDispatcher)
 	d.runs = newRunWatcher(d)
 
 	return d
@@ -199,21 +198,7 @@ func (d *Dispatcher) Start(ctx context.Context) (func() error, error) {
 
 	go func() {
 		defer wg.Done()
-
-		ticker := time.NewTicker(processHeartbeatInterval)
-		defer ticker.Stop()
-
-		for {
-			if d.repo.Tenants().Any(ctx) {
-				d.heartbeat(ctx)
-			}
-
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
+		repov2.TickIfAnyTenant(ctx, d.repo.Tenants(), processHeartbeatInterval, d.heartbeat)
 	}()
 
 	go func() {
@@ -255,25 +240,14 @@ func (d *Dispatcher) Start(ctx context.Context) (func() error, error) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 
-		// a process that never registered (no v2 tenant) has no row to delete
-		if !d.registered.Load() {
-			return nil
-		}
-
-		return d.repo.Scheduler().DeleteProcess(cleanupCtx, d.processID)
+		return d.process.Delete(cleanupCtx)
 	}, nil
 }
 
 func (d *Dispatcher) heartbeat(ctx context.Context) {
-	if err := d.repo.Scheduler().HeartbeatProcess(ctx, d.processID, repov2.ProcessKindDispatcher, processTTL); err != nil {
-		if ctx.Err() == nil {
-			d.l.Error().Err(err).Msg("v2 dispatcher: heartbeat failed")
-		}
-
-		return
+	if err := d.process.Heartbeat(ctx, processTTL); err != nil && ctx.Err() == nil {
+		d.l.Error().Err(err).Msg("v2 dispatcher: heartbeat failed")
 	}
-
-	d.registered.Store(true)
 }
 
 // handleDispatch is one push on the dispatch subject. Nothing is written: an assignment is already

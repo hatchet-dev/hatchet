@@ -100,24 +100,24 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 
 	go func() {
 		defer wg.Done()
-		p.loop(ctx, p.opts.OwnershipInterval, p.reconcile)
+		repov2.TickIfAnyTenant(ctx, p.repo.Tenants(), p.opts.OwnershipInterval, p.reconcile)
 	}()
 
 	// the partitions' upkeep grows with their namespaces, so it must not hold up the lease either
 	go func() {
 		defer wg.Done()
-		p.loop(ctx, p.opts.OwnershipInterval, p.tend)
+		repov2.TickIfAnyTenant(ctx, p.repo.Tenants(), p.opts.OwnershipInterval, p.tend)
 	}()
 
 	// placement has a loop of its own: a tenant whose placement is slow must not hold up the lease
 	go func() {
 		defer wg.Done()
-		p.loop(ctx, p.opts.OwnershipInterval, p.place)
+		repov2.TickIfAnyTenant(ctx, p.repo.Tenants(), p.opts.OwnershipInterval, p.place)
 	}()
 
 	go func() {
 		defer wg.Done()
-		p.loop(ctx, p.opts.RollInterval, p.roll)
+		repov2.TickIfAnyTenant(ctx, p.repo.Tenants(), p.opts.RollInterval, p.roll)
 	}()
 
 	return func() error {
@@ -140,25 +140,6 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 
 		return p.repo.Scheduler().DeleteProcess(releaseCtx, p.processID)
 	}, nil
-}
-
-// loop runs f now and then every interval until ctx ends. While no tenant is on v2 the ticks do
-// nothing: a v1-only deployment, with or without the v2 schema, writes no v2 row.
-func (p *SchedulingPool) loop(ctx context.Context, interval time.Duration, f func(context.Context)) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		if p.repo.Tenants().Any(ctx) {
-			f(ctx)
-		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
 }
 
 func (p *SchedulingPool) ttl() time.Duration {

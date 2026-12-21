@@ -7,7 +7,6 @@ import (
 	"errors"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,21 +49,22 @@ type Follower struct {
 	l         *zerolog.Logger
 	opts      FollowerOpts
 	processID uuid.UUID
+	process   *repov2.ProcessRegistration
 
 	mu         sync.Mutex
 	partitions map[int16]*partitionFollower
-
-	// registered is set once the process row exists; only then is there anything to clean up
-	registered atomic.Bool
 }
 
 func NewFollower(repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts FollowerOpts) *Follower {
+	processID := uuid.New()
+
 	return &Follower{
 		repo:       repo,
 		pubsub:     pubsub,
 		l:          l,
 		opts:       opts,
-		processID:  uuid.New(),
+		processID:  processID,
+		process:    repov2.NewProcessRegistration(repo.Scheduler(), processID, sqlcv2.V2ProcessKindOLAP),
 		partitions: make(map[int16]*partitionFollower),
 	}
 }
@@ -82,22 +82,7 @@ func (f *Follower) Start(ctx context.Context) (func() error, error) {
 
 	go func() {
 		defer close(done)
-
-		ticker := time.NewTicker(f.opts.Interval)
-		defer ticker.Stop()
-
-		for {
-			// while no tenant is on v2 the ticks do nothing, as the scheduler's
-			if f.repo.Tenants().Any(ctx) {
-				f.tick(ctx)
-			}
-
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
+		repov2.TickIfAnyTenant(ctx, f.repo.Tenants(), f.opts.Interval, f.tick)
 	}()
 
 	return func() error {
@@ -113,18 +98,15 @@ func (f *Follower) Start(ctx context.Context) (func() error, error) {
 			pf.stop()
 		}
 
-		if !f.registered.Load() {
-			return nil
-		}
-
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stopCancel()
 
+		// a follower that never registered has no partitions to checkpoint and no row to delete
 		for _, pf := range partitions {
 			pf.checkpoint(stopCtx)
 		}
 
-		return f.repo.Scheduler().DeleteProcess(stopCtx, f.processID)
+		return f.process.Delete(stopCtx)
 	}, nil
 }
 
@@ -133,12 +115,10 @@ func (f *Follower) Start(ctx context.Context) (func() error, error) {
 func (f *Follower) tick(ctx context.Context) {
 	sched := f.repo.Scheduler()
 
-	if err := sched.HeartbeatProcess(ctx, f.processID, sqlcv2.V2ProcessKindOLAP, 3*f.opts.Interval); err != nil {
+	if err := f.process.Heartbeat(ctx, 3*f.opts.Interval); err != nil {
 		f.l.Error().Err(err).Msg("v2 olap: heartbeat failed")
 		return
 	}
-
-	f.registered.Store(true)
 
 	live, err := sched.ListLiveProcesses(ctx, sqlcv2.V2ProcessKindOLAP)
 
