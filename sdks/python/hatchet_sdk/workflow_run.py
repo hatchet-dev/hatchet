@@ -127,6 +127,11 @@ class WorkflowRunRef:
                 time.sleep(_seconds_until_next_poll(interval_seconds, deadline))
                 continue
 
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError(
+                    f"Timed out waiting for workflow run {self.workflow_run_id} to complete after {timeout}."
+                )
+
             if details.status in ["QUEUED", "RUNNING"] or details.done is False:
                 time.sleep(_seconds_until_next_poll(interval_seconds, deadline))
                 continue
