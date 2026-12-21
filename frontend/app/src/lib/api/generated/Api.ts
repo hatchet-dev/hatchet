@@ -89,10 +89,12 @@ import {
   UpdateTenantInviteRequest,
   UpdateTenantMemberRequest,
   UpdateTenantRequest,
+  UpdateUserPreferencesRequest,
   UpdateWorkerRequest,
   User,
   UserChangePasswordRequest,
   UserLoginRequest,
+  UserPreferences,
   UserRegisterRequest,
   UserTenantMembershipsList,
   V1AdditionalMetadataOperator,
@@ -2415,6 +2417,47 @@ export class Api<
       path: `/api/v1/users/current`,
       method: "GET",
       secure: true,
+      format: "json",
+      ...params,
+      xResources: [],
+    }), { resources: new Set<string>([]) });
+  /**
+   * @description Gets the preferences of the current user.
+   *
+   * @tags User
+   * @name UserGetPreferences
+   * @summary Get current user preferences
+   * @request GET:/api/v1/users/current/preferences
+   * @secure
+   */
+  userGetPreferences = Object.assign((params: RequestParams = {}) =>
+    this.request<UserPreferences, APIErrors>({
+      path: `/api/v1/users/current/preferences`,
+      method: "GET",
+      secure: true,
+      format: "json",
+      ...params,
+      xResources: [],
+    }), { resources: new Set<string>([]) });
+  /**
+   * @description Updates the preferences of the current user. Omitted preferences are left unchanged.
+   *
+   * @tags User
+   * @name UserUpdatePreferences
+   * @summary Update current user preferences
+   * @request PATCH:/api/v1/users/current/preferences
+   * @secure
+   */
+  userUpdatePreferences = Object.assign((
+    data: UpdateUserPreferencesRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<UserPreferences, APIErrors>({
+      path: `/api/v1/users/current/preferences`,
+      method: "PATCH",
+      body: data,
+      secure: true,
+      type: ContentType.Json,
       format: "json",
       ...params,
       xResources: [],

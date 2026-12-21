@@ -351,6 +351,28 @@ func (q *Queries) GetUserPassword(ctx context.Context, db DBTX, userid uuid.UUID
 	return &i, err
 }
 
+const getUserPreference = `-- name: GetUserPreference :one
+SELECT
+    user_id, created_at, updated_at, theme, timezone
+FROM
+    v1_user_preference
+WHERE
+    user_id = $1::uuid
+`
+
+func (q *Queries) GetUserPreference(ctx context.Context, db DBTX, userid uuid.UUID) (*V1UserPreference, error) {
+	row := db.QueryRow(ctx, getUserPreference, userid)
+	var i V1UserPreference
+	err := row.Scan(
+		&i.UserID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Theme,
+		&i.Timezone,
+	)
+	return &i, err
+}
+
 const getUserSession = `-- name: GetUserSession :one
 SELECT
     id, "createdAt", "updatedAt", "userId", data, "expiresAt"
@@ -553,6 +575,43 @@ func (q *Queries) UpsertUserOAuth(ctx context.Context, db DBTX, arg UpsertUserOA
 		&i.ExpiresAt,
 		&i.AccessToken,
 		&i.RefreshToken,
+	)
+	return &i, err
+}
+
+const upsertUserPreference = `-- name: UpsertUserPreference :one
+INSERT INTO v1_user_preference (
+    user_id,
+    theme,
+    timezone
+) VALUES (
+    $1::uuid,
+    COALESCE($2::v1_user_theme, 'system'),
+    COALESCE($3::text, 'UTC')
+)
+ON CONFLICT (user_id) DO UPDATE SET
+    theme = COALESCE($2::v1_user_theme, v1_user_preference.theme),
+    timezone = COALESCE($3::text, v1_user_preference.timezone),
+    updated_at = CURRENT_TIMESTAMP
+RETURNING
+    user_id, created_at, updated_at, theme, timezone
+`
+
+type UpsertUserPreferenceParams struct {
+	Userid   uuid.UUID       `json:"userid"`
+	Theme    NullV1UserTheme `json:"theme"`
+	Timezone pgtype.Text     `json:"timezone"`
+}
+
+func (q *Queries) UpsertUserPreference(ctx context.Context, db DBTX, arg UpsertUserPreferenceParams) (*V1UserPreference, error) {
+	row := db.QueryRow(ctx, upsertUserPreference, arg.Userid, arg.Theme, arg.Timezone)
+	var i V1UserPreference
+	err := row.Scan(
+		&i.UserID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Theme,
+		&i.Timezone,
 	)
 	return &i, err
 }
