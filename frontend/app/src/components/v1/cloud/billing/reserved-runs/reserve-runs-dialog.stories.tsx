@@ -23,10 +23,7 @@ function QuotingDialog(props: ReserveRunsDialogProps) {
       onReview={(selection) => {
         props.onReview(selection);
         setQuote(null);
-        setTimeout(
-          () => setQuote(quoteFor(selection, props.current?.lockedUntil)),
-          300,
-        );
+        setTimeout(() => setQuote(quoteFor(selection, props.current)), 300);
       }}
     />
   );
