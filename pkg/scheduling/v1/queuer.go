@@ -25,7 +25,7 @@ const (
 	// queuePollInterval is the base polling interval for a queue loop.
 	queuePollInterval = 1 * time.Second
 
-	// emptyPollsBeforeBackoff is the number of consecutive polls which return no queue items
+	// emptyPollsBeforeBackoff is the number of consecutive timer polls which return no queue items
 	// before the loop starts backing off. Enqueues wake the loop immediately via notifyQueueCh,
 	// so backing off only delays polls of queues with no work.
 	emptyPollsBeforeBackoff = 3
@@ -238,11 +238,13 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 
 	for {
 		var carrier map[string]string
+		isTimerPoll := false
 
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+			isTimerPoll = true
 		case carrier = <-q.notifyQueueCh:
 		}
 
@@ -538,10 +540,13 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 			).Dur("elapsed", elapsed).Int("item_count", len(qis)).Msg("queue processing took longer than 100ms")
 		}
 
-		if isEmptyPoll {
-			q.consecutiveEmptyPolls++
-		} else {
+		// A burst of wake-ups can read the queue many times within milliseconds, so only polls
+		// started by the timer count towards the backoff. ListQueueItems can miss an item that
+		// commits late, and relies on the next polls coming soon to find it.
+		if !isEmptyPoll {
 			q.consecutiveEmptyPolls = 0
+		} else if isTimerPoll {
+			q.consecutiveEmptyPolls++
 		}
 
 		resetTimer()

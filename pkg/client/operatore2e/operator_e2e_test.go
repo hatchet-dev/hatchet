@@ -7,7 +7,9 @@ package operatore2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -730,9 +732,13 @@ func TestOperatorIdRequired(t *testing.T) {
 
 	listen, err := raw.Listen(authed)
 	require.NoError(t, err)
-	require.NoError(t, listen.Send(&v1.OperatorListenRequest{Message: &v1.OperatorListenRequest_Start{
+	err = listen.Send(&v1.OperatorListenRequest{Message: &v1.OperatorListenRequest_Start{
 		Start: &v1.OperatorListenStart{WorkerId: session.Registration().WorkerId},
-	}}))
+	}})
+	// Send returns io.EOF if the server has already rejected the stream, and Recv returns the rejection.
+	if !errors.Is(err, io.EOF) {
+		require.NoError(t, err)
+	}
 	_, err = listen.Recv()
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "missing operator id on Listen: %v", err)
 
