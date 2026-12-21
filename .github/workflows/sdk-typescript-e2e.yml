@@ -6,6 +6,9 @@ defaults:
   run:
     working-directory: ./sdks/typescript
 
+permissions:
+  contents: read
+
 jobs:
   test-e2e:
     # The concurrency shard also exercises large payloads in batch assignment.

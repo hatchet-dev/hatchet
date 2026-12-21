@@ -28,6 +28,9 @@ on:
       - "cmd/hatchet-cli/cli/tui/**"
       - "cmd/hatchet-cli/cli/testharness/**"
 
+permissions:
+  contents: read
+
 jobs:
   test-templates:
     runs-on: ubicloud-standard-4
