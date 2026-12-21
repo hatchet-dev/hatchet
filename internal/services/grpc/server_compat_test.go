@@ -92,6 +92,7 @@ func (tenantRepo) GetTenantByID(_ context.Context, id uuid.UUID) (*sqlcv1.Tenant
 
 // legacyV2Repository serves every tenant from the legacy engine.
 type legacyV2Repository struct {
+	repov2.Repository
 	repov2.TenantRepository
 }
 

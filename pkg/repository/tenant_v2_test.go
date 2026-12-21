@@ -1,29 +1,30 @@
 //go:build !e2e && !load && !rampup && !integration
 
-package repository
+package repository_test
 
 import (
 	"context"
 	"os"
 	"testing"
 
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
 
 func TestOptInRemovesDeletedMember(t *testing.T) {
-	pool, cleanup := setupPostgresWithMigration(t)
+	pool, cleanup := repository.SetupPostgresWithMigration(t)
 	defer cleanup()
 
-	ctx := ctx(t)
+	ctx := repository.TestContext(t)
 	schema, err := os.ReadFile("../../sql/schema/v2.sql")
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, string(schema))
 	require.NoError(t, err)
 
-	tenantID := createLimitTestTenant(t, pool)
-	userID := createTestUser(t, pool)
+	tenantID := repository.CreateLimitTestTenant(t, pool)
+	userID := repository.CreateTestUser(t, pool)
 	_, err = pool.Exec(ctx, `INSERT INTO "TenantMember" (id, "tenantId", "userId", role)
 		VALUES (gen_random_uuid(), $1, $2, 'MEMBER')`, tenantID, userID)
 	require.NoError(t, err)
