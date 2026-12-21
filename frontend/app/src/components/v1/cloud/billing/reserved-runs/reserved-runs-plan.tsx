@@ -4,7 +4,7 @@ import {
   buildReservationOptions,
   PAYG_OPTION_ID,
   previousMonthWindow,
-  yearlyDiscountPercent,
+  prepaidDiscountPercent,
   recommendedOptionId,
   toCurrentReservation,
   toReservationQuote,
@@ -46,9 +46,9 @@ function reservationRequest(
   return {
     reservedRuns,
     term:
-      selection.term === 'yearly'
-        ? ApiReservationTerm.Yearly
-        : ApiReservationTerm.Quarterly,
+      selection.term === 'prepaid_annual'
+        ? ApiReservationTerm.PrepaidAnnual
+        : ApiReservationTerm.Annual,
   };
 }
 
@@ -208,7 +208,7 @@ export function ReservedRunsPlan({
           recommendedOptionId={
             reservation ? undefined : recommendedOptionId(options)
           }
-          yearlyDiscountPercent={yearlyDiscountPercent(options)}
+          prepaidDiscountPercent={prepaidDiscountPercent(options)}
           usage={usage}
           usageUnavailable={usageQuery.isError}
           salesTier={SALES_TIER}

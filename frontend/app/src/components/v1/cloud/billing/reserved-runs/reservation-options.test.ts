@@ -9,7 +9,7 @@ import type {
 import {
   buildReservationOptions,
   previousMonthWindow,
-  yearlyDiscountPercent,
+  prepaidDiscountPercent,
   recommendedOptionId,
   toCurrentReservation,
 } from './reservation-options';
@@ -66,7 +66,7 @@ function reservation(
     term,
     amountCents,
     interval:
-      term === ReservationTerm.Yearly
+      term === ReservationTerm.PrepaidAnnual
         ? ReservationInterval.Year
         : ReservationInterval.Month,
     runOverage: usageBased(runPrice),
@@ -76,10 +76,10 @@ function reservation(
 }
 
 const reservations = [
-  reservation(40_000_000, ReservationTerm.Quarterly, 100_000, 0.00002),
-  reservation(40_000_000, ReservationTerm.Yearly, 1_080_000, 0.00002),
-  reservation(20_000_000, ReservationTerm.Quarterly, 50_000, 0.000025),
-  reservation(20_000_000, ReservationTerm.Yearly, 540_000, 0.000025),
+  reservation(40_000_000, ReservationTerm.Annual, 100_000, 0.00002),
+  reservation(40_000_000, ReservationTerm.PrepaidAnnual, 1_020_000, 0.00002),
+  reservation(20_000_000, ReservationTerm.Annual, 50_000, 0.000025),
+  reservation(20_000_000, ReservationTerm.PrepaidAnnual, 510_000, 0.000025),
 ];
 
 const usage = { label: 'November', runs: 52_400_000, events: 3_100_000 };
@@ -92,21 +92,21 @@ test('builds pay as you go and reservation options from plan prices', () => {
     ['payg', 'reserved_20000000', 'reserved_40000000'],
   );
   assert.deepEqual(options[0].monthlyEstimateCents, {
-    quarterly: 155_250,
-    yearly: 155_250,
+    annual: 155_250,
+    prepaid_annual: 155_250,
   });
   assert.deepEqual(options[1].monthlyBaseCents, {
-    quarterly: 50_000,
-    yearly: 45_000,
+    annual: 50_000,
+    prepaid_annual: 42_500,
   });
   assert.equal(options[1].runRateCents, 2500);
   assert.equal(options[1].eventRateCents, 400);
   assert.deepEqual(options[2].monthlyEstimateCents, {
-    quarterly: 125_640,
-    yearly: 115_640,
+    annual: 125_640,
+    prepaid_annual: 110_640,
   });
   assert.equal(recommendedOptionId(options), 'reserved_40000000');
-  assert.equal(yearlyDiscountPercent(options), 10);
+  assert.equal(prepaidDiscountPercent(options), 15);
 });
 
 test('skips a size missing one of its terms', () => {
@@ -126,13 +126,13 @@ test('only locks a reservation whose commitment has not ended', () => {
 
   assert.deepEqual(toCurrentReservation(undefined, now), {
     optionId: 'payg',
-    term: 'quarterly',
+    term: 'annual',
   });
   assert.equal(
     toCurrentReservation(
       {
         reservedRuns: 20_000_000,
-        term: ReservationTerm.Quarterly,
+        term: ReservationTerm.Annual,
         committedUntil: '2027-03-18T10:16:56Z',
       },
       now,
@@ -143,7 +143,7 @@ test('only locks a reservation whose commitment has not ended', () => {
     toCurrentReservation(
       {
         reservedRuns: 20_000_000,
-        term: ReservationTerm.Quarterly,
+        term: ReservationTerm.Annual,
         committedUntil: '2027-01-18T10:16:56Z',
       },
       now,

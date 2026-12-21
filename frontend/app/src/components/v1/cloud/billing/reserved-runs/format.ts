@@ -1,3 +1,5 @@
+import type { ReservationTerm } from './types';
+
 const usd = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
@@ -35,4 +37,8 @@ export function formatDay(value: string): string {
     month: 'short',
     day: 'numeric',
   });
+}
+
+export function formatTerm(term: ReservationTerm): string {
+  return term === 'prepaid_annual' ? 'pre-paid annual' : 'annual';
 }

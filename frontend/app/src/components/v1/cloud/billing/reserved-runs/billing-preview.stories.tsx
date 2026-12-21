@@ -10,7 +10,7 @@ import {
 } from './fixtures';
 import type { PlanReservation } from './pay-as-you-go-plan-card';
 import { PayAsYouGoPlanCard } from './pay-as-you-go-plan-card';
-import { yearlyDiscountPercent } from './reservation-options';
+import { prepaidDiscountPercent } from './reservation-options';
 import { ReservationSavingsAlert } from './reservation-savings-alert';
 import { ReserveRunsDialog } from './reserve-runs-dialog';
 import type { CurrentReservation, ReservationQuote } from './types';
@@ -88,7 +88,7 @@ function BillingPreview({
         recommendedOptionId={planReservation ? undefined : RECOMMENDED_ID}
         usage={USAGE}
         salesTier={SALES_TIER}
-        yearlyDiscountPercent={yearlyDiscountPercent(OPTIONS)}
+        prepaidDiscountPercent={prepaidDiscountPercent(OPTIONS)}
         quote={quote}
         onReview={(selection) => {
           setQuote(null);
@@ -126,7 +126,7 @@ export const Reserved: Story = {
   args: {
     reservation: {
       optionId: 'reserved_40m',
-      term: 'quarterly',
+      term: 'annual',
       lockedUntil: '2027-02-02T00:00:00Z',
     },
     addOnActive: true,
@@ -134,11 +134,11 @@ export const Reserved: Story = {
   },
 };
 
-export const ReservedYearly: Story = {
+export const ReservedPrepaidAnnual: Story = {
   args: {
     reservation: {
       optionId: 'reserved_100m',
-      term: 'yearly',
+      term: 'prepaid_annual',
       lockedUntil: '2027-09-01T00:00:00Z',
     },
     addOnActive: false,

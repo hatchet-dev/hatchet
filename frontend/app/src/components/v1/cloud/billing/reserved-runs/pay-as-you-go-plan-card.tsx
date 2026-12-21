@@ -1,4 +1,4 @@
-import { formatDay, formatDollars, formatRuns } from './format';
+import { formatDay, formatDollars, formatRuns, formatTerm } from './format';
 import type { ReservationTerm } from './types';
 import { Button } from '@/components/v1/ui/button';
 import {
@@ -118,13 +118,13 @@ export function PayAsYouGoPlanCard({
 }
 
 function ReservationLine({ reservation }: { reservation: PlanReservation }) {
-  const term = reservation.term === 'yearly' ? 'yearly' : 'quarterly';
   return (
     <>
       <span className="font-medium text-foreground">
         {formatRuns(reservation.reservedRuns)} runs reserved
       </span>{' '}
-      · {formatDollars(reservation.monthlyBaseCents)}/mo, {term}
+      · {formatDollars(reservation.monthlyBaseCents)}/mo,{' '}
+      {formatTerm(reservation.term)}
       {reservation.lockedUntil
         ? ` · committed until ${formatDay(reservation.lockedUntil)}`
         : null}
