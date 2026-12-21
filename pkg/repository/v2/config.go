@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +17,11 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
+const (
+	SlotTypeDefault = "default"
+	SlotTypeDurable = "durable"
+)
+
 // TaskConfig is the part of a v2_task_version row the hot path uses.
 type TaskConfig struct {
 	ID      uuid.UUID
@@ -22,15 +29,103 @@ type TaskConfig struct {
 	Version string
 	// ActionID is the worker action the task runs as
 	ActionID string
-	// Durable: the task keeps a durable log.
+	// Durable: the task keeps a durable log. Which slot it takes is Slots.
 	Durable         bool
 	Priority        int32
 	ScheduleTimeout time.Duration
+	// Slots is what the task needs free on its worker to run: units by slot type, the version's
+	// v2_task_version_slot_request rows. Never empty for a registered version (DefaultSlots fills
+	// it when a client sends none).
+	Slots map[string]int32
 }
 
 // IsDurable: the task keeps a durable log.
 func (c *TaskConfig) IsDurable() bool {
 	return c.Durable
+}
+
+// SlotType is the slot type a task takes by convention when it requests none: durable for a
+// durable task, default otherwise.
+func (c *TaskConfig) SlotType() string {
+	if c.IsDurable() {
+		return SlotTypeDurable
+	}
+
+	return SlotTypeDefault
+}
+
+// DefaultSlots is the slot request of a task that declares none: one unit of the durable slot type
+// for a durable task, one of the default type otherwise, which is what every SDK sends in that case.
+func DefaultSlots(durable bool) map[string]int32 {
+	if durable {
+		return map[string]int32{SlotTypeDurable: 1}
+	}
+
+	return map[string]int32{SlotTypeDefault: 1}
+}
+
+// effectiveSlotRequests is the slot rows a registration writes for a task: what it requested, or
+// DefaultSlots when it requested nothing. A request of no units is refused here and by the
+// table's CHECK.
+func effectiveSlotRequests(opts TaskConfigOpts) (map[string]int32, error) {
+	if len(opts.SlotRequests) == 0 {
+		return DefaultSlots(opts.IsDurable), nil
+	}
+
+	for slotType, units := range opts.SlotRequests {
+		if slotType == "" {
+			return nil, errors.New("a slot request has no slot type")
+		}
+
+		if units <= 0 {
+			return nil, fmt.Errorf("slot request %q must be a positive number of units, got %d", slotType, units)
+		}
+	}
+
+	return opts.SlotRequests, nil
+}
+
+// ConcurrencyOpts is one v2_task_version_concurrency row. SharedStrategyName names a
+// v2_concurrency_strategy of the namespace instead of the limit fields.
+type ConcurrencyOpts struct {
+	Strategy           *sqlcv2.V2ConcurrencyLimitStrategy
+	Expression         string
+	MaxRuns            *int32
+	MaxRunsExpression  *string
+	SharedStrategyName *string
+}
+
+// SharedConcurrencyStrategyOpts is a v2_concurrency_strategy row, written by the registration that
+// declares it.
+type SharedConcurrencyStrategyOpts struct {
+	Name              string
+	Strategy          sqlcv2.V2ConcurrencyLimitStrategy
+	Expression        string
+	MaxRuns           int32
+	MaxRunsExpression *string
+}
+
+// RateLimitOpts is one v2_task_version_rate_limit row; the *Expression fields are CEL over the input.
+type RateLimitOpts struct {
+	Key                string
+	KeyExpression      *string
+	Units              int32
+	UnitsExpression    *string
+	LimitValue         *int32
+	LimitExpression    *string
+	Duration           *string
+	DurationExpression *string
+}
+
+// DesiredWorkerLabelOpts is one v2_task_version_desired_worker_label row; exactly one of StrValue and
+// IntValue is set.
+type DesiredWorkerLabelOpts struct {
+	Key        string
+	StrValue   *string
+	IntValue   *int32
+	Required   bool
+	Comparator sqlcv2.V2WorkerLabelComparator
+	Weight     int32
 }
 
 // BatchOpts are the batch_* columns of a row; nil means the task is not batched.
@@ -42,6 +137,18 @@ type BatchOpts struct {
 	BroadcastOutput bool
 }
 
+// WaitConditionOpts is one v2_task_version_wait_condition row.
+type WaitConditionOpts struct {
+	Kind             sqlcv2.V2TaskVersionWaitKind
+	ReadableDataKey  string
+	Action           sqlcv2.V2WaitAction
+	OrGroupID        uuid.UUID
+	Expression       *string
+	SleepDuration    *time.Duration
+	EventKey         *string
+	ParentReadableID *string
+}
+
 // IdempotencyOpts are the idempotency_* columns of a root row.
 type IdempotencyOpts struct {
 	KeyExpression string
@@ -49,16 +156,22 @@ type IdempotencyOpts struct {
 	Method        sqlcv2.V2IdempotencyMethod
 }
 
-// TaskConfigOpts are the execution columns of one row.
+// TaskConfigOpts are the execution columns of one row and its policy child rows. Concurrency and
+// WaitConditions are in position order.
 type TaskConfigOpts struct {
-	ActionID           string
-	IsDurable          bool
-	ScheduleTimeout    time.Duration
-	ExecutionTimeout   time.Duration
-	Retries            int32
-	RetryBackoffFactor *float64
-	RetryMaxBackoff    *time.Duration
-	Batch              *BatchOpts
+	ActionID            string
+	IsDurable           bool
+	ScheduleTimeout     time.Duration
+	ExecutionTimeout    time.Duration
+	Retries             int32
+	RetryBackoffFactor  *float64
+	RetryMaxBackoff     *time.Duration
+	Batch               *BatchOpts
+	Concurrency         []ConcurrencyOpts
+	RateLimits          []RateLimitOpts
+	DesiredWorkerLabels []DesiredWorkerLabelOpts
+	SlotRequests        map[string]int32 // slot_type -> units
+	WaitConditions      []WaitConditionOpts
 }
 
 type PutTaskConfigOpts struct {
@@ -71,14 +184,16 @@ type PutTaskConfigOpts struct {
 	EventTriggers   []string
 	InputSchema     []byte
 	Idempotency     *IdempotencyOpts
+	// SharedStrategies are the shared concurrency strategies the registration declares.
+	SharedStrategies []SharedConcurrencyStrategyOpts
 	TaskConfigOpts
 }
 
 type ConfigRepository interface {
 	// PutTaskConfig registers a version of a definition: the row of the named version, or of the
 	// latest one when no version is named, is overwritten in place; a version that does not exist
-	// yet is inserted and becomes the latest. Nothing is written when the checksum is the row's
-	// current one.
+	// yet is inserted and becomes the latest. The policy rows of the row written are replaced.
+	// Nothing is written when the checksum is the row's current one.
 	PutTaskConfig(ctx context.Context, tenantID uuid.UUID, namespace string, opts PutTaskConfigOpts) (*TaskConfig, error)
 	GetLatest(ctx context.Context, tenantID uuid.UUID, namespace, name string) (*TaskConfig, error)
 	Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error)
@@ -194,11 +309,62 @@ func idempotencyOf(i *IdempotencyOpts) idempotencyColumns {
 	}
 }
 
+// batchResults is what every :batchexec query returns.
+type batchResults interface {
+	Exec(func(int, error))
+	Close() error
+}
+
+// execBatch runs a pipelined batch to the end and returns its first failure.
+func execBatch(br batchResults) error {
+	var err error
+
+	br.Exec(func(_ int, execErr error) {
+		if err == nil {
+			err = execErr
+		}
+	})
+
+	if closeErr := br.Close(); err == nil {
+		err = closeErr
+	}
+
+	return err
+}
+
 func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
 	return &TaskConfig{
 		ID: row.ID, Name: row.Name, Version: row.Version, ActionID: row.ActionID, Durable: row.IsDurable,
 		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout),
 	}
+}
+
+// load builds the config of a version row with its child rows.
+func (r *configRepository) load(ctx context.Context, db sqlcv2.DBTX, row *sqlcv2.V2TaskVersion) (*TaskConfig, error) {
+	cfg := fromRow(row)
+
+	if err := r.slotRequests(ctx, db, cfg); err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
+}
+
+// slotRequests reads the version's slot rows onto the config.
+func (r *configRepository) slotRequests(ctx context.Context, db sqlcv2.DBTX, cfg *TaskConfig) error {
+	rows, err := r.queries.ListTaskVersionSlotRequests(ctx, db, cfg.ID)
+
+	if err != nil {
+		return fmt.Errorf("could not read the slot requests of %s: %w", cfg.Name, err)
+	}
+
+	cfg.Slots = make(map[string]int32, len(rows))
+
+	for _, row := range rows {
+		cfg.Slots[row.SlotType] = row.Units
+	}
+
+	return nil
 }
 
 func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID, namespace string, opts PutTaskConfigOpts) (*TaskConfig, error) {
@@ -240,12 +406,47 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 		}
 	}
 
+	// shared strategies are the namespace's, not the version's: the latest declaration wins even when
+	// the version itself is unchanged, and the upserts take their row locks in name order so two
+	// registrations declaring the same strategies cannot deadlock
+	shared := slices.Clone(opts.SharedStrategies)
+
+	slices.SortStableFunc(shared, func(a, b SharedConcurrencyStrategyOpts) int { return strings.Compare(a.Name, b.Name) })
+
+	for i, strategy := range shared {
+		if i > 0 && shared[i-1].Name == strategy.Name {
+			continue
+		}
+
+		topicID, err := uuid.NewV7()
+
+		if err != nil {
+			return nil, err
+		}
+
+		// the topic is kept when the strategy exists already
+		err = r.queries.UpsertConcurrencyStrategy(ctx, tx, sqlcv2.UpsertConcurrencyStrategyParams{
+			TenantID: tenantID, Namespace: namespace, TopicID: topicID, Name: strategy.Name, Strategy: strategy.Strategy, Expression: strategy.Expression,
+			MaxRuns: strategy.MaxRuns, MaxRunsExpression: nullTextPtr(strategy.MaxRunsExpression),
+		})
+
+		if err != nil {
+			return nil, fmt.Errorf("could not write concurrency strategy %s: %w", strategy.Name, err)
+		}
+	}
+
 	if existing != nil && existing.Checksum == opts.Checksum {
+		cfg, err := r.load(ctx, tx, existing)
+
+		if err != nil {
+			return nil, err
+		}
+
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
 
-		return fromRow(existing), nil
+		return cfg, nil
 	}
 
 	version := defaultVersion
@@ -280,11 +481,17 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 		return nil, fmt.Errorf("could not write task version %s: %w", opts.Name, err)
 	}
 
+	cfg, err := r.load(ctx, tx, row)
+
+	if err != nil {
+		return nil, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 
-	return fromRow(row), nil
+	return cfg, nil
 }
 
 // versionColumns are the columns of one v2_task_version row a registration writes.
@@ -300,7 +507,7 @@ type versionColumns struct {
 }
 
 // writeVersion overwrites existing in place when there is one, else clears the name's latest flag
-// and inserts the version as the new latest.
+// and inserts the version as the new latest; then replaces the row's policy rows.
 func (r *configRepository) writeVersion(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace, version string, existing, paused *sqlcv2.V2TaskVersion, cols versionColumns) (*sqlcv2.V2TaskVersion, error) {
 	batch, idempotency := batchOf(cols.Batch), idempotencyOf(cols.Idempotency)
 
@@ -381,7 +588,123 @@ func (r *configRepository) writeVersion(ctx context.Context, tx pgx.Tx, tenantID
 		return nil, err
 	}
 
+	if err := r.putPolicies(ctx, tx, row.ID, cols.TaskConfigOpts); err != nil {
+		return nil, fmt.Errorf("could not write the policies of %s: %w", cols.Name, err)
+	}
+
 	return row, nil
+}
+
+// putPolicies replaces the policy rows of one version row (concurrency, rate limits, desired worker
+// labels, slot requests, wait conditions) with the ones in opts: delete, then insert.
+func (r *configRepository) putPolicies(ctx context.Context, tx pgx.Tx, id uuid.UUID, opts TaskConfigOpts) error {
+	deletes := []func(context.Context, sqlcv2.DBTX, uuid.UUID) error{
+		r.queries.DeleteTaskVersionConcurrency,
+		r.queries.DeleteTaskVersionRateLimits,
+		r.queries.DeleteTaskVersionDesiredWorkerLabels,
+		r.queries.DeleteTaskVersionSlotRequests,
+		r.queries.DeleteTaskVersionWaitConditions,
+	}
+
+	for _, del := range deletes {
+		if err := del(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+
+	concurrency := make([]sqlcv2.InsertTaskVersionConcurrencyParams, len(opts.Concurrency))
+
+	for i, c := range opts.Concurrency {
+		concurrency[i] = sqlcv2.InsertTaskVersionConcurrencyParams{
+			TaskVersionID:      id,
+			Position:           int16(i), // nolint: gosec
+			Expression:         nullText(c.Expression),
+			MaxRuns:            nullInt4(c.MaxRuns),
+			MaxRunsExpression:  nullTextPtr(c.MaxRunsExpression),
+			SharedStrategyName: nullTextPtr(c.SharedStrategyName),
+		}
+
+		if c.Strategy != nil {
+			concurrency[i].Strategy = sqlcv2.NullV2ConcurrencyLimitStrategy{V2ConcurrencyLimitStrategy: *c.Strategy, Valid: true}
+		}
+	}
+
+	if err := execBatch(r.queries.InsertTaskVersionConcurrency(ctx, tx, concurrency)); err != nil {
+		return err
+	}
+
+	rateLimits := make([]sqlcv2.InsertTaskVersionRateLimitParams, len(opts.RateLimits))
+
+	for i, l := range opts.RateLimits {
+		rateLimits[i] = sqlcv2.InsertTaskVersionRateLimitParams{
+			TaskVersionID:      id,
+			Key:                l.Key,
+			KeyExpression:      nullTextPtr(l.KeyExpression),
+			Units:              l.Units,
+			UnitsExpression:    nullTextPtr(l.UnitsExpression),
+			LimitValue:         nullInt4(l.LimitValue),
+			LimitExpression:    nullTextPtr(l.LimitExpression),
+			Duration:           nullTextPtr(l.Duration),
+			DurationExpression: nullTextPtr(l.DurationExpression),
+		}
+	}
+
+	if err := execBatch(r.queries.InsertTaskVersionRateLimit(ctx, tx, rateLimits)); err != nil {
+		return err
+	}
+
+	labels := make([]sqlcv2.InsertTaskVersionDesiredWorkerLabelParams, len(opts.DesiredWorkerLabels))
+
+	for i, l := range opts.DesiredWorkerLabels {
+		labels[i] = sqlcv2.InsertTaskVersionDesiredWorkerLabelParams{
+			TaskVersionID: id,
+			Key:           l.Key,
+			StrValue:      nullTextPtr(l.StrValue),
+			IntValue:      nullInt4(l.IntValue),
+			Required:      l.Required,
+			Comparator:    l.Comparator,
+			Weight:        l.Weight,
+		}
+	}
+
+	if err := execBatch(r.queries.InsertTaskVersionDesiredWorkerLabel(ctx, tx, labels)); err != nil {
+		return err
+	}
+
+	requested, err := effectiveSlotRequests(opts)
+
+	if err != nil {
+		return err
+	}
+
+	slots := make([]sqlcv2.InsertTaskVersionSlotRequestParams, 0, len(requested))
+
+	for _, slotType := range slices.Sorted(maps.Keys(requested)) {
+		slots = append(slots, sqlcv2.InsertTaskVersionSlotRequestParams{TaskVersionID: id, SlotType: slotType, Units: requested[slotType]})
+	}
+
+	if err := execBatch(r.queries.InsertTaskVersionSlotRequest(ctx, tx, slots)); err != nil {
+		return err
+	}
+
+	conditions := make([]sqlcv2.InsertTaskVersionWaitConditionParams, len(opts.WaitConditions))
+
+	for i, c := range opts.WaitConditions {
+		conditions[i] = sqlcv2.InsertTaskVersionWaitConditionParams{
+			TaskVersionID:    id,
+			Position:         int16(i), // nolint: gosec
+			Kind:             c.Kind,
+			ReadableDataKey:  c.ReadableDataKey,
+			Action:           c.Action,
+			OrGroupID:        c.OrGroupID,
+			Expression:       nullTextPtr(c.Expression),
+			SleepDuration:    nullInterval(c.SleepDuration),
+			EventKey:         nullTextPtr(c.EventKey),
+			ParentReadableID: nullTextPtr(c.ParentReadableID),
+		}
+	}
+
+	return execBatch(r.queries.InsertTaskVersionWaitCondition(ctx, tx, conditions))
 }
 
 func (r *configRepository) GetLatest(ctx context.Context, tenantID uuid.UUID, namespace, name string) (*TaskConfig, error) {
@@ -395,7 +718,7 @@ func (r *configRepository) GetLatest(ctx context.Context, tenantID uuid.UUID, na
 		return nil, err
 	}
 
-	return fromRow(row), nil
+	return r.load(ctx, r.pool, row)
 }
 
 func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error) {
@@ -405,5 +728,5 @@ func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, 
 		return nil, err
 	}
 
-	return fromRow(row), nil
+	return r.load(ctx, r.pool, row)
 }

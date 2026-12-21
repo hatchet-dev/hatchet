@@ -140,3 +140,176 @@ SET
 WHERE
     id = @id::uuid
 RETURNING *;
+
+-- name: DeleteTaskVersionConcurrency :exec
+DELETE FROM
+    v2_task_version_concurrency
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionConcurrency :batchexec
+INSERT INTO v2_task_version_concurrency (
+    task_version_id,
+    position,
+    strategy,
+    expression,
+    max_runs,
+    max_runs_expression,
+    shared_strategy_name
+) VALUES (
+    @task_version_id::uuid,
+    @position::smallint,
+    sqlc.narg('strategy')::v2_concurrency_limit_strategy,
+    sqlc.narg('expression')::text,
+    sqlc.narg('max_runs')::integer,
+    sqlc.narg('max_runs_expression')::text,
+    sqlc.narg('shared_strategy_name')::text
+);
+
+-- name: DeleteTaskVersionRateLimits :exec
+DELETE FROM
+    v2_task_version_rate_limit
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionRateLimit :batchexec
+INSERT INTO v2_task_version_rate_limit (
+    task_version_id,
+    key,
+    key_expression,
+    units,
+    units_expression,
+    limit_value,
+    limit_expression,
+    duration,
+    duration_expression
+) VALUES (
+    @task_version_id::uuid,
+    @key::text,
+    sqlc.narg('key_expression')::text,
+    @units::integer,
+    sqlc.narg('units_expression')::text,
+    sqlc.narg('limit_value')::integer,
+    sqlc.narg('limit_expression')::text,
+    sqlc.narg('duration')::text,
+    sqlc.narg('duration_expression')::text
+);
+
+-- name: DeleteTaskVersionDesiredWorkerLabels :exec
+DELETE FROM
+    v2_task_version_desired_worker_label
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionDesiredWorkerLabel :batchexec
+INSERT INTO v2_task_version_desired_worker_label (
+    task_version_id,
+    key,
+    str_value,
+    int_value,
+    required,
+    comparator,
+    weight
+) VALUES (
+    @task_version_id::uuid,
+    @key::text,
+    sqlc.narg('str_value')::text,
+    sqlc.narg('int_value')::integer,
+    @required::boolean,
+    @comparator::v2_worker_label_comparator,
+    @weight::integer
+);
+
+-- name: DeleteTaskVersionSlotRequests :exec
+DELETE FROM
+    v2_task_version_slot_request
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionSlotRequest :batchexec
+INSERT INTO v2_task_version_slot_request (
+    task_version_id,
+    slot_type,
+    units
+) VALUES (
+    @task_version_id::uuid,
+    @slot_type::text,
+    @units::integer
+);
+
+-- name: ListTaskVersionSlotRequests :many
+-- The slot types a version needs free on its worker, with the units of each. Every registered
+-- version has at least one row: the SDKs send {default: 1} or {durable: 1} when the user declares
+-- nothing, and registration writes the same when a client sends none.
+SELECT
+    slot_type,
+    units
+FROM
+    v2_task_version_slot_request
+WHERE
+    task_version_id = @task_version_id::uuid
+ORDER BY
+    slot_type;
+
+-- name: DeleteTaskVersionWaitConditions :exec
+DELETE FROM
+    v2_task_version_wait_condition
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionWaitCondition :batchexec
+INSERT INTO v2_task_version_wait_condition (
+    task_version_id,
+    position,
+    kind,
+    readable_data_key,
+    action,
+    or_group_id,
+    expression,
+    sleep_duration,
+    event_key,
+    parent_readable_id
+) VALUES (
+    @task_version_id::uuid,
+    @position::smallint,
+    @kind::v2_task_version_wait_kind,
+    @readable_data_key::text,
+    @action::v2_wait_action,
+    @or_group_id::uuid,
+    sqlc.narg('expression')::text,
+    sqlc.narg('sleep_duration')::interval,
+    sqlc.narg('event_key')::text,
+    sqlc.narg('parent_readable_id')::text
+);
+
+-- name: UpsertConcurrencyStrategy :exec
+-- A shared strategy is declared by the registrations that reference it; the latest declaration wins,
+-- as v1_tenant_concurrency did.
+INSERT INTO v2_concurrency_strategy (
+    tenant_id,
+    namespace,
+    last_event_id,
+    chunk_ranges,
+    topic_id,
+    name,
+    strategy,
+    expression,
+    max_runs,
+    max_runs_expression
+) VALUES (
+    @tenant_id::uuid,
+    @namespace::text,
+    0,
+    '{}',
+    @topic_id::uuid,
+    @name::text,
+    @strategy::v2_concurrency_limit_strategy,
+    @expression::text,
+    @max_runs::integer,
+    sqlc.narg('max_runs_expression')::text
+) ON CONFLICT (tenant_id, namespace, name) DO UPDATE SET
+    strategy = EXCLUDED.strategy,
+    expression = EXCLUDED.expression,
+    max_runs = EXCLUDED.max_runs,
+    max_runs_expression = EXCLUDED.max_runs_expression,
+    updated_at = now();

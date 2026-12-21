@@ -109,4 +109,32 @@ func TestPutTaskConfig(t *testing.T) {
 		_, err = configs.PutTaskConfig(waiting, tenantID, namespace, define("locked", "", "service:a"))
 		assert.ErrorIs(t, err, context.DeadlineExceeded)
 	})
+
+	t.Run("policies are replaced with the version", func(t *testing.T) {
+		opts := define("policies", "", "service:a")
+
+		assert.Equal(t, map[string]int32{repov2.SlotTypeDefault: 1}, register(t, opts).Slots)
+
+		opts = define("policies", "", "service:a")
+		opts.SlotRequests = map[string]int32{"gpu": 2}
+
+		assert.Equal(t, map[string]int32{"gpu": 2}, register(t, opts).Slots)
+	})
+
+	t.Run("the last declaration of a shared strategy wins", func(t *testing.T) {
+		opts := define("sharing", "", "service:a")
+
+		// the checksum stays the same: the strategy is not part of the version
+		for _, maxRuns := range []int32{1, 7} {
+			opts.SharedStrategies = []repov2.SharedConcurrencyStrategyOpts{
+				{Name: "shared", Strategy: sqlcv2.V2ConcurrencyLimitStrategyCANCELINPROGRESS, Expression: "input.id", MaxRuns: maxRuns},
+			}
+			register(t, opts)
+
+			var stored int32
+
+			require.NoError(t, pool.QueryRow(ctx, "SELECT max_runs FROM v2_concurrency_strategy WHERE tenant_id = $1", tenantID).Scan(&stored))
+			assert.Equal(t, maxRuns, stored)
+		}
+	})
 }
