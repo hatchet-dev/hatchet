@@ -1613,9 +1613,10 @@ func (tc *TasksControllerImpl) processInternalEvents(ctx context.Context, tenant
 			ID:             uuid.New(),
 			EventTimestamp: time.Now(),
 			// NOTE: the event type of the V1TaskEvent is the event key for the match condition
-			Key:          string(event.EventType),
-			Data:         event.Data,
-			ResourceHint: &resourceHint,
+			Key:                string(event.EventType),
+			Data:               event.Data,
+			ResourceHint:       &resourceHint,
+			PayloadReferenceId: event.PayloadReferenceId,
 		})
 	}
 

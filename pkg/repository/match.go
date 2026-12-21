@@ -13,6 +13,7 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -34,6 +35,8 @@ type CandidateEventMatch struct {
 
 	// Data for the event
 	Data []byte
+
+	PayloadReferenceId *uuid.UUID
 }
 
 type ExternalCreateSignalMatchOpts struct {
@@ -407,18 +410,18 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 	eventKeysWithHints := make([]string, 0, len(events))
 	eventKeysWithoutHints := make([]string, 0, len(events))
 	resourceHints := make([]string, 0, len(events))
+	payloadReferenceIds := make([]uuid.UUID, 0, len(events))
+
 	type eventKeyWithHint struct {
-		key  string
-		hint string
+		key                string
+		hint               string
+		payloadReferenceId uuid.UUID
 	}
 
 	uniqueEventKeysWithHints := make(map[eventKeyWithHint]struct{})
 	uniqueEventKeysWithoutHints := make(map[string]struct{})
-	idsToEvents := make(map[uuid.UUID]CandidateEventMatch)
 
 	for _, event := range events {
-		idsToEvents[event.ID] = event
-
 		// User event conditions without a resource hint match every scope.
 		if eventType == sqlcv1.V1EventTypeUSER || event.ResourceHint == nil {
 			if _, ok := uniqueEventKeysWithoutHints[event.Key]; !ok {
@@ -429,6 +432,11 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 
 		if event.ResourceHint != nil {
 			keyWithHint := eventKeyWithHint{key: event.Key, hint: *event.ResourceHint}
+
+			if event.PayloadReferenceId != nil {
+				keyWithHint.payloadReferenceId = *event.PayloadReferenceId
+			}
+
 			if _, ok := uniqueEventKeysWithHints[keyWithHint]; ok {
 				continue
 			}
@@ -436,25 +444,33 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 			uniqueEventKeysWithHints[keyWithHint] = struct{}{}
 			eventKeysWithHints = append(eventKeysWithHints, event.Key)
 			resourceHints = append(resourceHints, *event.ResourceHint)
+			payloadReferenceIds = append(payloadReferenceIds, keyWithHint.payloadReferenceId)
 		}
 	}
 
 	var matchConditions []*sqlcv1.ListMatchConditionsForEventRow
 
 	if len(eventKeysWithHints) > 0 {
-		matchConditionsWithHints, err := m.queries.ListMatchConditionsForEventWithHint(
+		matchConditionsWithHints, payloadRows, err := m.queries.ListMatchConditionsForEventWithHint(
 			ctx,
 			tx,
 			sqlcv1.ListMatchConditionsForEventWithHintParams{
-				Tenantid:           tenantId,
-				Eventtype:          eventType,
-				Eventkeys:          eventKeysWithHints,
-				Eventresourcehints: resourceHints,
+				Tenantid:            tenantId,
+				Eventtype:           eventType,
+				Eventkeys:           eventKeysWithHints,
+				Eventresourcehints:  resourceHints,
+				Payloadreferenceids: payloadReferenceIds,
 			},
 		)
 
 		if err != nil {
 			return nil, fmt.Errorf("failed to list match conditions with hints for event: %w", err)
+		}
+
+		events, err = m.eventsWithReferencedData(ctx, tx, tenantId, events, matchConditionsWithHints, payloadRows)
+
+		if err != nil {
+			return nil, err
 		}
 
 		matchConditions = append(matchConditions, matchConditionsWithHints...)
@@ -482,6 +498,12 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 		matchConditions = slices.DeleteFunc(matchConditions, func(condition *sqlcv1.ListMatchConditionsForEventRow) bool {
 			return condition.V1MatchID != *targetMatchID
 		})
+	}
+
+	idsToEvents := make(map[uuid.UUID]CandidateEventMatch, len(events))
+
+	for _, event := range events {
+		idsToEvents[event.ID] = event
 	}
 
 	// pass match conditions through CEL expressions parser
@@ -1008,6 +1030,69 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 	}
 
 	return res, nil
+}
+
+func (m *sharedRepository) eventsWithReferencedData(
+	ctx context.Context,
+	tx sqlcv1.DBTX,
+	tenantId uuid.UUID,
+	events []CandidateEventMatch,
+	matchConditions []*sqlcv1.ListMatchConditionsForEventRow,
+	payloadRows []*sqlcv1.V1Payload,
+) ([]CandidateEventMatch, error) {
+	type eventKeyWithHint struct {
+		key  string
+		hint string
+	}
+
+	keysWithMatchCondition := enumerables.ToSet(matchConditions, func(condition *sqlcv1.ListMatchConditionsForEventRow) eventKeyWithHint {
+		return eventKeyWithHint{key: condition.EventKey, hint: condition.EventResourceHint.String}
+	})
+
+	refsByEventId := make(map[uuid.UUID]PayloadRef[TaskCompletionEventShape])
+	refs := make([]PayloadRef[TaskCompletionEventShape], 0)
+
+	for _, event := range events {
+		if event.PayloadReferenceId == nil || event.ResourceHint == nil {
+			continue
+		}
+
+		if _, ok := keysWithMatchCondition[eventKeyWithHint{key: event.Key, hint: *event.ResourceHint}]; !ok {
+			continue
+		}
+
+		ref := PayloadRef[TaskCompletionEventShape]{TenantId: tenantId, PayloadReferenceId: event.PayloadReferenceId}
+		refsByEventId[event.ID] = ref
+		refs = append(refs, ref)
+	}
+
+	if len(refs) == 0 {
+		return events, nil
+	}
+
+	payloads, err := m.payloadStore.TaskCompletionEvents().Resolve(ctx, tx, payloadRows, refs...)
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve internal event payloads: %w", err)
+	}
+
+	eventsWithData := make([]CandidateEventMatch, len(events))
+
+	for i, event := range events {
+		if ref, ok := refsByEventId[event.ID]; ok {
+			payload, found := payloads[ref]
+
+			if !found {
+				return nil, fmt.Errorf("no stored payload for internal event with payload reference id %s", event.PayloadReferenceId)
+			}
+
+			event.Data = payload.Bytes()
+		}
+
+		eventsWithData[i] = event
+	}
+
+	return eventsWithData, nil
 }
 
 func (m *sharedRepository) processCELExpressions(ctx context.Context, events []CandidateEventMatch, conditions []*sqlcv1.ListMatchConditionsForEventRow, eventType sqlcv1.V1EventType) (map[uuid.UUID][]*sqlcv1.ListMatchConditionsForEventRow, error) {

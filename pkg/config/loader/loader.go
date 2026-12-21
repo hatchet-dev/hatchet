@@ -391,6 +391,8 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 		EnableWindowSizeOptimization:         scf.PayloadStore.EnableWindowSizeOptimization,
 		WrapTaskInputInStepRunData:           scf.PayloadStore.WrapTaskInputInStepRunData,
 		EnablePayloadConsolidation:           scf.PayloadStore.EnablePayloadConsolidation,
+
+		PublishInternalEventsByPayloadReference: scf.PayloadStore.PublishInternalEventsByPayloadReference,
 	}
 
 	statusUpdateOpts := repov1.StatusUpdateBatchSizeLimits{

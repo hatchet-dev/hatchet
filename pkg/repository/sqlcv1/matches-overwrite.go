@@ -7,43 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const listMatchConditionsForEventWithHint = `-- name: ListMatchConditionsForEventWithHint :many
-WITH input AS (
-    SELECT
-        event_key, event_resource_hint
-    FROM
-        (
-            SELECT
-                unnest($3::text[]) AS event_key,
-                unnest($4::text[]) AS event_resource_hint
-        ) AS subquery
-)
-SELECT
-    v1_match_id,
-    id,
-    registered_at,
-    event_type,
-    m.event_key,
-    m.event_resource_hint,
-    readable_data_key,
-    expression
-FROM
-    v1_match_condition m, input i
-WHERE
-    m.tenant_id = $1::uuid
-    AND m.event_type = $2::v1_event_type
-    AND m.event_key = i.event_key
-    AND m.is_satisfied = FALSE
-    AND m.event_resource_hint = i.event_resource_hint
-`
-
-type ListMatchConditionsForEventWithHintParams struct {
-	Tenantid           uuid.UUID   `json:"tenantid"`
-	Eventtype          V1EventType `json:"eventtype"`
-	Eventkeys          []string    `json:"eventkeys"`
-	Eventresourcehints []string    `json:"eventresourcehints"`
-}
-
 type ListMatchConditionsForEventRow struct {
 	V1MatchID         int64              `json:"v1_match_id"`
 	ID                int64              `json:"id"`
@@ -55,38 +18,159 @@ type ListMatchConditionsForEventRow struct {
 	Expression        pgtype.Text        `json:"expression"`
 }
 
-func (q *Queries) ListMatchConditionsForEventWithHint(ctx context.Context, db DBTX, arg ListMatchConditionsForEventWithHintParams) ([]*ListMatchConditionsForEventRow, error) {
+const listMatchConditionsForEventWithHint = `-- name: ListMatchConditionsForEventWithHint :many
+WITH input AS (
+    SELECT
+        event_key, event_resource_hint, payload_reference_id
+    FROM
+        unnest($3::text[], $4::text[], $5::uuid[]) AS t(event_key, event_resource_hint, payload_reference_id)
+), conditions AS (
+    SELECT
+        m.v1_match_id,
+        m.id,
+        m.registered_at,
+        m.event_type,
+        m.event_key,
+        m.event_resource_hint,
+        m.readable_data_key,
+        m.expression
+    FROM
+        v1_match_condition m
+    JOIN
+        (SELECT DISTINCT event_key, event_resource_hint FROM input) i
+        ON m.event_key = i.event_key AND m.event_resource_hint = i.event_resource_hint
+    WHERE
+        m.tenant_id = $1::uuid
+        AND m.event_type = $2::v1_event_type
+        AND m.is_satisfied = FALSE
+), payloads AS (
+    SELECT
+        p.*
+    FROM
+        read_payloads(
+            array_fill($1::uuid, ARRAY[cardinality($3::text[])]),
+            NULL::bigint[],
+            NULL::timestamptz[],
+            NULL::v1_payload_type[],
+            $5::uuid[]
+        ) p
+    WHERE
+        (p.external_id IN (
+            SELECT i.payload_reference_id
+            FROM input i
+            JOIN conditions c ON c.event_key = i.event_key AND c.event_resource_hint = i.event_resource_hint
+        )) IS TRUE
+)
+SELECT
+    c.v1_match_id,
+    c.id,
+    c.registered_at,
+    c.event_type,
+    c.event_key,
+    c.event_resource_hint,
+    c.readable_data_key,
+    c.expression,
+    NULL::bigint AS payload_id,
+    NULL::timestamptz AS payload_inserted_at,
+    NULL::uuid AS payload_external_id,
+    NULL::v1_payload_type AS payload_type,
+    NULL::v1_payload_location AS payload_location,
+    NULL::text AS payload_external_location_key,
+    NULL::jsonb AS payload_inline_content,
+    NULL::timestamptz AS payload_updated_at
+FROM
+    conditions c
+UNION ALL
+SELECT
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    p.id,
+    p.inserted_at,
+    p.external_id,
+    p.type,
+    p.location,
+    p.external_location_key,
+    p.inline_content,
+    p.updated_at
+FROM
+    payloads p
+`
+
+type ListMatchConditionsForEventWithHintParams struct {
+	Tenantid            uuid.UUID   `json:"tenantid"`
+	Eventtype           V1EventType `json:"eventtype"`
+	Eventkeys           []string    `json:"eventkeys"`
+	Eventresourcehints  []string    `json:"eventresourcehints"`
+	Payloadreferenceids []uuid.UUID `json:"payloadreferenceids"`
+}
+
+func (q *Queries) ListMatchConditionsForEventWithHint(ctx context.Context, db DBTX, arg ListMatchConditionsForEventWithHintParams) ([]*ListMatchConditionsForEventRow, []*V1Payload, error) {
 	rows, err := db.Query(ctx, listMatchConditionsForEventWithHint,
 		arg.Tenantid,
 		arg.Eventtype,
 		arg.Eventkeys,
 		arg.Eventresourcehints,
+		arg.Payloadreferenceids,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	var items []*ListMatchConditionsForEventRow
+	var conditions []*ListMatchConditionsForEventRow
+	var payloads []*V1Payload
 	for rows.Next() {
-		var i ListMatchConditionsForEventRow
+		var (
+			condition         ListMatchConditionsForEventRow
+			matchID           pgtype.Int8
+			conditionID       pgtype.Int8
+			eventType         NullV1EventType
+			eventKey          pgtype.Text
+			readableDataKey   pgtype.Text
+			payload           V1Payload
+			payloadID         pgtype.Int8
+			payloadExternalID *uuid.UUID
+			payloadType       NullV1PayloadType
+			payloadLocation   NullV1PayloadLocation
+		)
 		if err := rows.Scan(
-			&i.V1MatchID,
-			&i.ID,
-			&i.RegisteredAt,
-			&i.EventType,
-			&i.EventKey,
-			&i.EventResourceHint,
-			&i.ReadableDataKey,
-			&i.Expression,
+			&matchID,
+			&conditionID,
+			&condition.RegisteredAt,
+			&eventType,
+			&eventKey,
+			&condition.EventResourceHint,
+			&readableDataKey,
+			&condition.Expression,
+			&payloadID,
+			&payload.InsertedAt,
+			&payloadExternalID,
+			&payloadType,
+			&payloadLocation,
+			&payload.ExternalLocationKey,
+			&payload.InlineContent,
+			&payload.UpdatedAt,
 		); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		items = append(items, &i)
+		if payloadID.Valid {
+			payload.TenantID = arg.Tenantid
+			payload.ID = payloadID.Int64
+			payload.ExternalID = *payloadExternalID
+			payload.Type = payloadType.V1PayloadType
+			payload.Location = payloadLocation.V1PayloadLocation
+			payloads = append(payloads, &payload)
+			continue
+		}
+		condition.V1MatchID = matchID.Int64
+		condition.ID = conditionID.Int64
+		condition.EventType = eventType.V1EventType
+		condition.EventKey = eventKey.String
+		condition.ReadableDataKey = readableDataKey.String
+		conditions = append(conditions, &condition)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return items, nil
+	return conditions, payloads, nil
 }
 
 const listMatchConditionsForEventWithoutHint = `-- name: ListMatchConditionsForEventWithoutHint :many

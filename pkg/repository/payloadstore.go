@@ -331,6 +331,8 @@ type PayloadStoreRepositoryOpts struct {
 	EnableWindowSizeOptimization         bool
 	WrapTaskInputInStepRunData           bool
 	EnablePayloadConsolidation           bool
+
+	PublishInternalEventsByPayloadReference bool
 }
 
 func NewPayloadStoreRepository(
@@ -619,7 +621,6 @@ func (p *payloadStoreRepositoryImpl) resolve(ctx context.Context, tx sqlcv1.DBTX
 
 		if referrers, ok := originalOptsByReferenceId[payload.ExternalID]; ok {
 			for _, opt := range referrers {
-				foundKeys[payloadUniqueKeyFromRetrieveOpt(opt)] = struct{}{}
 				optsToPayload[opt] = payload.InlineContent
 			}
 
@@ -647,6 +648,10 @@ func (p *payloadStoreRepositoryImpl) resolve(ctx context.Context, tx sqlcv1.DBTX
 	}
 
 	notFoundInline := enumerables.Filter(opts, func(opt RetrievePayloadOpts) bool {
+		if opt.PayloadReferenceId != nil {
+			return !enumerables.HasKey(optsToPayload, opt)
+		}
+
 		return !enumerables.HasKey(foundKeys, payloadUniqueKeyFromRetrieveOpt(opt))
 	})
 

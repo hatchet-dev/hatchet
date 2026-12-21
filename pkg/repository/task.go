@@ -237,6 +237,8 @@ type InternalTaskEvent struct {
 	EventType      sqlcv1.V1TaskEventType `json:"event_type"`
 	EventKey       string                 `json:"event_key"`
 	Data           []byte                 `json:"data"`
+
+	PayloadReferenceId *uuid.UUID `json:"payload_reference_id,omitempty"`
 }
 
 type FinalizedTaskResponse struct {
@@ -4181,15 +4183,24 @@ func (r *sharedRepository) createTaskEvents(
 			}
 		}
 
-		internalTaskEvents[i] = InternalTaskEvent{
+		publishByPayloadReference := r.publishInternalEventsByPayloadReference && payloadReferenceIds[i] != uuid.Nil && !NewPayload[TaskCompletionEventShape](eventDatas[i]).IsEmpty()
+
+		internalTaskEvent := InternalTaskEvent{
 			TaskID:         task.Id,
 			TaskExternalID: taskExternalIds[i],
 			TenantID:       tenantId,
 			RetryCount:     task.RetryCount,
 			EventType:      eventTypes[i],
 			EventKey:       eventKeys[i],
-			Data:           eventDatas[i],
 		}
+
+		if publishByPayloadReference {
+			internalTaskEvent.PayloadReferenceId = &payloadReferenceIds[i]
+		} else {
+			internalTaskEvent.Data = eventDatas[i]
+		}
+
+		internalTaskEvents[i] = internalTaskEvent
 
 		if idempotencyKey, ok := taskIdToIdempotencyKey[task.Id]; ok && idempotencyKey != "" {
 			releaseIdempotencyKeysOpts = append(

@@ -152,7 +152,7 @@ func TestOperatorStepChildCompletionSatisfiesItsEntryWithoutAMatch(t *testing.T)
 	})
 	require.Empty(t, again)
 
-	conditions, err := repos.shared.queries.ListMatchConditionsForEventWithHint(ctx, repos.shared.pool.ForShared(), sqlcv1.ListMatchConditionsForEventWithHintParams{
+	conditions, _, err := repos.shared.queries.ListMatchConditionsForEventWithHint(ctx, repos.shared.pool.ForShared(), sqlcv1.ListMatchConditionsForEventWithHintParams{
 		Tenantid:           tenantID,
 		Eventtype:          sqlcv1.V1EventTypeINTERNAL,
 		Eventkeys:          []string{string(sqlcv1.V1TaskEventTypeCOMPLETED), string(sqlcv1.V1TaskEventTypeCOMPLETED)},

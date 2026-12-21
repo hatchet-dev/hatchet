@@ -86,6 +86,8 @@ type sharedRepository struct {
 	enablePayloadConsolidation bool
 	reassignUnackedTasks       bool
 	childRunDirectSpawn        bool
+
+	publishInternalEventsByPayloadReference bool
 }
 
 func newSharedRepository(
@@ -171,6 +173,8 @@ func newSharedRepository(
 		enablePayloadConsolidation:  payloadStoreOpts.EnablePayloadConsolidation,
 		reassignUnackedTasks:        reassignUnackedTasks,
 		childRunDirectSpawn:         childRunDirectSpawn,
+
+		publishInternalEventsByPayloadReference: payloadStoreOpts.PublishInternalEventsByPayloadReference,
 	}
 
 	tenantLimitRepository := newTenantLimitRepository(s, c, shouldEnforceLimits, cacheDuration)
