@@ -38,6 +38,66 @@ func (q *Queries) ClearTaskVersionLatest(ctx context.Context, db DBTX, arg Clear
 	return err
 }
 
+const deleteTaskVersionConcurrency = `-- name: DeleteTaskVersionConcurrency :exec
+DELETE FROM
+    v2_task_version_concurrency
+WHERE
+    task_version_id = $1::uuid
+`
+
+func (q *Queries) DeleteTaskVersionConcurrency(ctx context.Context, db DBTX, taskVersionID uuid.UUID) error {
+	_, err := db.Exec(ctx, deleteTaskVersionConcurrency, taskVersionID)
+	return err
+}
+
+const deleteTaskVersionDesiredWorkerLabels = `-- name: DeleteTaskVersionDesiredWorkerLabels :exec
+DELETE FROM
+    v2_task_version_desired_worker_label
+WHERE
+    task_version_id = $1::uuid
+`
+
+func (q *Queries) DeleteTaskVersionDesiredWorkerLabels(ctx context.Context, db DBTX, taskVersionID uuid.UUID) error {
+	_, err := db.Exec(ctx, deleteTaskVersionDesiredWorkerLabels, taskVersionID)
+	return err
+}
+
+const deleteTaskVersionRateLimits = `-- name: DeleteTaskVersionRateLimits :exec
+DELETE FROM
+    v2_task_version_rate_limit
+WHERE
+    task_version_id = $1::uuid
+`
+
+func (q *Queries) DeleteTaskVersionRateLimits(ctx context.Context, db DBTX, taskVersionID uuid.UUID) error {
+	_, err := db.Exec(ctx, deleteTaskVersionRateLimits, taskVersionID)
+	return err
+}
+
+const deleteTaskVersionSlotRequests = `-- name: DeleteTaskVersionSlotRequests :exec
+DELETE FROM
+    v2_task_version_slot_request
+WHERE
+    task_version_id = $1::uuid
+`
+
+func (q *Queries) DeleteTaskVersionSlotRequests(ctx context.Context, db DBTX, taskVersionID uuid.UUID) error {
+	_, err := db.Exec(ctx, deleteTaskVersionSlotRequests, taskVersionID)
+	return err
+}
+
+const deleteTaskVersionWaitConditions = `-- name: DeleteTaskVersionWaitConditions :exec
+DELETE FROM
+    v2_task_version_wait_condition
+WHERE
+    task_version_id = $1::uuid
+`
+
+func (q *Queries) DeleteTaskVersionWaitConditions(ctx context.Context, db DBTX, taskVersionID uuid.UUID) error {
+	_, err := db.Exec(ctx, deleteTaskVersionWaitConditions, taskVersionID)
+	return err
+}
+
 const getLatestTaskVersion = `-- name: GetLatestTaskVersion :one
 SELECT
     tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, version, is_latest, checksum, action_id, is_durable, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments, requires_auth
@@ -413,6 +473,46 @@ func (q *Queries) InsertTaskVersion(ctx context.Context, db DBTX, arg InsertTask
 	return &i, err
 }
 
+const listTaskVersionSlotRequests = `-- name: ListTaskVersionSlotRequests :many
+SELECT
+    slot_type,
+    units
+FROM
+    v2_task_version_slot_request
+WHERE
+    task_version_id = $1::uuid
+ORDER BY
+    slot_type
+`
+
+type ListTaskVersionSlotRequestsRow struct {
+	SlotType string `json:"slot_type"`
+	Units    int32  `json:"units"`
+}
+
+// The slot types a version needs free on its worker, with the units of each. Every registered
+// version has at least one row: the SDKs send {default: 1} or {durable: 1} when the user declares
+// nothing, and registration writes the same when a client sends none.
+func (q *Queries) ListTaskVersionSlotRequests(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionSlotRequestsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionSlotRequests, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionSlotRequestsRow
+	for rows.Next() {
+		var i ListTaskVersionSlotRequestsRow
+		if err := rows.Scan(&i.SlotType, &i.Units); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockTaskVersionName = `-- name: LockTaskVersionName :exec
 SELECT pg_advisory_xact_lock(hashtext($1::text || '/' || $2::text || '/' || $3::text)::bigint)
 `
@@ -555,4 +655,61 @@ func (q *Queries) UpdateTaskVersion(ctx context.Context, db DBTX, arg UpdateTask
 		&i.RequiresAuth,
 	)
 	return &i, err
+}
+
+const upsertConcurrencyStrategy = `-- name: UpsertConcurrencyStrategy :exec
+INSERT INTO v2_concurrency_strategy (
+    tenant_id,
+    namespace,
+    last_event_id,
+    chunk_ranges,
+    topic_id,
+    name,
+    strategy,
+    expression,
+    max_runs,
+    max_runs_expression
+) VALUES (
+    $1::uuid,
+    $2::text,
+    0,
+    '{}',
+    $3::uuid,
+    $4::text,
+    $5::v2_concurrency_limit_strategy,
+    $6::text,
+    $7::integer,
+    $8::text
+) ON CONFLICT (tenant_id, namespace, name) DO UPDATE SET
+    strategy = EXCLUDED.strategy,
+    expression = EXCLUDED.expression,
+    max_runs = EXCLUDED.max_runs,
+    max_runs_expression = EXCLUDED.max_runs_expression,
+    updated_at = now()
+`
+
+type UpsertConcurrencyStrategyParams struct {
+	TenantID          uuid.UUID                  `json:"tenant_id"`
+	Namespace         string                     `json:"namespace"`
+	TopicID           uuid.UUID                  `json:"topic_id"`
+	Name              string                     `json:"name"`
+	Strategy          V2ConcurrencyLimitStrategy `json:"strategy"`
+	Expression        string                     `json:"expression"`
+	MaxRuns           int32                      `json:"max_runs"`
+	MaxRunsExpression pgtype.Text                `json:"max_runs_expression"`
+}
+
+// A shared strategy is declared by the registrations that reference it; the latest declaration wins.
+func (q *Queries) UpsertConcurrencyStrategy(ctx context.Context, db DBTX, arg UpsertConcurrencyStrategyParams) error {
+	_, err := db.Exec(ctx, upsertConcurrencyStrategy,
+		arg.TenantID,
+		arg.Namespace,
+		arg.TopicID,
+		arg.Name,
+		arg.Strategy,
+		arg.Expression,
+		arg.MaxRuns,
+		arg.MaxRunsExpression,
+	)
+	return err
 }
