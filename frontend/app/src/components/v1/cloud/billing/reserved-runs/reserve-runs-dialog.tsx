@@ -5,6 +5,7 @@ import {
   formatTerm,
   formatWholeDollars,
 } from './format';
+import { PAYG_OPTION_ID } from './reservation-options';
 import type {
   CurrentReservation,
   ReservationOption,
@@ -104,7 +105,9 @@ function ReserveRunsFlow({
     current?.optionId ?? recommendedOptionId ?? options[0]?.id,
   );
   const [term, setTerm] = useState<ReservationTerm>(
-    current?.term ?? 'prepaid_annual',
+    current && current.optionId !== PAYG_OPTION_ID
+      ? current.term
+      : 'prepaid_annual',
   );
   const [step, setStep] = useState<'pick' | 'confirm'>('pick');
   const [accepted, setAccepted] = useState(false);
@@ -227,9 +230,7 @@ function ReserveRunsFlow({
                       term={term}
                       paygEstimateCents={paygEstimateCents}
                       isRecommended={option.id === recommendedOptionId}
-                      disabledUntil={
-                        lowering ? current?.lockedUntil : undefined
-                      }
+                      startsAt={lowering ? current?.lockedUntil : undefined}
                     />
                   );
                 })}
@@ -269,14 +270,14 @@ function OptionRow({
   term,
   paygEstimateCents,
   isRecommended,
-  disabledUntil,
+  startsAt,
 }: {
   option: ReservationOption;
   current?: CurrentReservation;
   term: ReservationTerm;
   paygEstimateCents?: number;
   isRecommended: boolean;
-  disabledUntil?: string;
+  startsAt?: string;
 }) {
   const payg = option.reservedRuns === 0;
   const name = payg
@@ -302,8 +303,8 @@ function OptionRow({
             ) : null}
           </span>
           <span className="text-xs text-muted-foreground">
-            {disabledUntil
-              ? `You can lower your reservation from ${formatDay(disabledUntil)}`
+            {startsAt
+              ? `Starts ${formatDay(startsAt)}, when your term ends`
               : `${payg ? '' : 'Past that, '}${formatDollars(option.runRateCents)} per million runs, ${formatDollars(option.eventRateCents)} per million events`}
           </span>
         </div>
@@ -323,7 +324,6 @@ function OptionRow({
             ? undefined
             : paygEstimateCents - option.monthlyEstimateCents[term]
         }
-        disabled={!!disabledUntil}
       />
     </tr>
   );
@@ -335,20 +335,17 @@ function PriceCell({
   breakdown,
   estimateCents,
   savingsCents,
-  disabled,
 }: {
   value: string;
   label: string;
   breakdown: string;
   estimateCents: number;
   savingsCents?: number;
-  disabled: boolean;
 }) {
   return (
     <td className="h-px p-0">
       <RadioGroupItem
         value={value}
-        disabled={disabled}
         aria-label={label}
         className="flex h-full w-full flex-col items-end justify-center gap-0.5 px-4 py-3 text-right outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent data-[state=checked]:bg-primary/5 data-[state=checked]:ring-1 data-[state=checked]:ring-inset data-[state=checked]:ring-primary"
       >
@@ -498,7 +495,7 @@ function ConfirmStep({
                 I understand the base is charged whether or not the runs are
                 used
                 {quote?.commitmentEndsAt
-                  ? `, and that I can't lower this reservation before ${formatDay(quote.commitmentEndsAt)}`
+                  ? `, and that I'm committed until ${formatDay(quote.commitmentEndsAt)}`
                   : ''}
                 .
               </Label>

@@ -948,7 +948,7 @@ export interface OrganizationReservation {
   reservedRuns: number;
   term: ReservationTerm;
   /**
-   * Until this date the reservation can only be raised. Absent when the reservation has no commitment.
+   * End of the 12-month term. Leaving or lowering the reservation takes effect on this date. Absent when the reservation has no commitment.
    * @format date-time
    */
   committedUntil?: string;
@@ -1005,7 +1005,7 @@ export interface ReservationPreview {
    */
   effectiveAt?: string;
   /**
-   * Until this date the reservation can only be raised. Absent without a reservation.
+   * End of the 12-month term after this change. Absent without a reservation.
    * @format date-time
    */
   commitmentEndsAt?: string;

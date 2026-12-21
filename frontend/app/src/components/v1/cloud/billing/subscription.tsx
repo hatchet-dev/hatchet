@@ -1,4 +1,5 @@
 import { formatInvoiceAmount, formatInvoiceDate } from './invoice-formatters';
+import { formatRuns, formatTerm } from './reserved-runs/format';
 import { ReservedRunsPlan } from './reserved-runs/reserved-runs-plan';
 import {
   canSelfServePayAsYouGoUpgrade,
@@ -438,13 +439,15 @@ export const Subscription: React.FC<SubscriptionProps> = ({
                       <p className="text-sm text-foreground">
                         Switching to{' '}
                         <span className="font-semibold">
-                          {plans?.find(
-                            (p) =>
-                              p.planCode ===
-                              [upcoming.plan, upcoming.period]
-                                .filter((x) => !!x)
-                                .join('_'),
-                          )?.name || upcoming.plan}
+                          {upcoming.reservation
+                            ? `${formatRuns(upcoming.reservation.reservedRuns)} runs a month, ${formatTerm(upcoming.reservation.term)}`
+                            : plans?.find(
+                                (p) =>
+                                  p.planCode ===
+                                  [upcoming.plan, upcoming.period]
+                                    .filter((x) => !!x)
+                                    .join('_'),
+                              )?.name || upcoming.plan}
                         </span>
                       </p>
                       <p className="text-xs text-muted-foreground mt-0.5">
