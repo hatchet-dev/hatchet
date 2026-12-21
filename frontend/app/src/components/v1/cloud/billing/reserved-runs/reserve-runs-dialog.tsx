@@ -102,7 +102,10 @@ function ReserveRunsFlow({
   onCancel: () => void;
 }) {
   const [optionId, setOptionId] = useState(
-    current?.optionId ?? recommendedOptionId ?? options[0]?.id,
+    (current?.optionId === PAYG_OPTION_ID ? undefined : current?.optionId) ??
+      recommendedOptionId ??
+      current?.optionId ??
+      options[0]?.id,
   );
   const [term, setTerm] = useState<ReservationTerm>(
     current && current.optionId !== PAYG_OPTION_ID
