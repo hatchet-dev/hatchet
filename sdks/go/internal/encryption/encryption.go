@@ -13,8 +13,9 @@ import (
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
-	"github.com/rs/zerolog/log"
+	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/worker"
 )
 
@@ -92,6 +93,7 @@ type unwrappedDataKey struct {
 
 // PayloadEncryptor is documented on hatchet.PayloadEncryptor.
 type PayloadEncryptor struct {
+	l                      *zerolog.Logger
 	keyProvider            KeyProvider
 	dataKeyRefreshInterval time.Duration
 	dataKeyMaxAge          time.Duration
@@ -133,7 +135,10 @@ func NewPayloadEncryptor(keyProvider KeyProvider, options ...PayloadEncryptorOpt
 		panic(err)
 	}
 
+	l := logger.NewDefaultLogger("payload-encryptor")
+
 	e := &PayloadEncryptor{
+		l:                        &l,
 		keyProvider:              keyProvider,
 		dataKeyRefreshInterval:   defaultDataKeyRefreshInterval,
 		dataKeyMaxAge:            defaultDataKeyMaxAge,
@@ -286,7 +291,7 @@ func (e *PayloadEncryptor) getCurrentDataKey(keyName string) (DataKey, error) {
 			return DataKey{}, err
 		}
 
-		log.Error().Err(err).Msg("failed to generate a new data key, so the current one stays in use until the next attempt or until it reaches its maximum age")
+		e.l.Error().Err(err).Msg("failed to generate a new data key, so the current one stays in use until the next attempt or until it reaches its maximum age")
 
 		return *current.dataKey, nil
 	}
