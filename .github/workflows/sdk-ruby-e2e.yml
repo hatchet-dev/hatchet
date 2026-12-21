@@ -6,6 +6,9 @@ defaults:
   run:
     working-directory: ./sdks/ruby/src
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubicloud-standard-2

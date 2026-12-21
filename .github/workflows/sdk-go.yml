@@ -18,6 +18,9 @@ defaults:
   run:
     working-directory: ./sdks/go
 
+permissions:
+  contents: read
+
 jobs:
   compile:
     runs-on: ubuntu-latest

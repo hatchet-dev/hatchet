@@ -6,6 +6,9 @@ defaults:
   run:
     working-directory: ./sdks/python
 
+permissions:
+  contents: read
+
 jobs:
   test:
     # Shard 0 also builds and verifies the wheel.

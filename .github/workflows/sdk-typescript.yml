@@ -29,6 +29,9 @@ defaults:
   run:
     working-directory: ./sdks/typescript
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     if: github.event_name != 'workflow_dispatch'
