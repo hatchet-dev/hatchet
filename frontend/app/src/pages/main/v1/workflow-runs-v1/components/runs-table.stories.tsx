@@ -68,7 +68,7 @@ function RunsPageHarness({
   return (
     <QueryClientProvider client={queryClient}>
       <div className="h-[860px]" style={{ width }}>
-        <MainContent flush={flush}>
+        <MainContent contentPadding={flush ? 'none' : undefined}>
           <RouterProvider router={router} />
         </MainContent>
       </div>

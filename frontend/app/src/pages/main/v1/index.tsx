@@ -65,9 +65,11 @@ export function MainShell({ children }: { children?: ReactNode }) {
     ],
   );
 
-  const flush = useMatches({
+  const contentPadding = useMatches({
     select: (matches) =>
-      matches.some((m) => m.staticData.contentPadding === 'none'),
+      matches.some((m) => m.staticData.contentPadding === 'none')
+        ? 'none'
+        : undefined,
   });
 
   const childCtx = useContextFromParent({
@@ -87,7 +89,7 @@ export function MainShell({ children }: { children?: ReactNode }) {
       // mainClassName="overflow-auto"
       mainContainerType="inline-size"
     >
-      <MainContent flush={flush}>{content}</MainContent>
+      <MainContent contentPadding={contentPadding}>{content}</MainContent>
     </ThreeColumnLayout>
   );
 }
