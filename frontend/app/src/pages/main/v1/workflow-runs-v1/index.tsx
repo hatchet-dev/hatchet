@@ -66,7 +66,7 @@ export default function RunsPage() {
         tableKey="workflow-runs-main"
         persistColumnVisibilityKey="workflow-runs-main"
       >
-        <RunsTable />
+        <RunsTable contentPadding="none" />
       </RunsProvider>
     </div>
   );
