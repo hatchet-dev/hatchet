@@ -32,9 +32,10 @@ export enum ReservationInterval {
   Year = "year",
 }
 
+/** Both terms commit for 12 months. annual is billed monthly; prepaid_annual is billed once for the year and continues as annual when the year ends. */
 export enum ReservationTerm {
-  Quarterly = "quarterly",
-  Yearly = "yearly",
+  Annual = "annual",
+  PrepaidAnnual = "prepaid_annual",
 }
 
 export enum SubscriptionStatus {

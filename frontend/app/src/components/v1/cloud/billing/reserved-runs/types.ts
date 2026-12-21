@@ -1,4 +1,4 @@
-export type ReservationTerm = 'quarterly' | 'yearly';
+export type ReservationTerm = 'annual' | 'prepaid_annual';
 
 export interface ReservationOption {
   id: string;

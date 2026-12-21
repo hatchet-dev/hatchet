@@ -18,34 +18,34 @@ export const OPTIONS: ReservationOption[] = [
   {
     id: 'payg',
     reservedRuns: 0,
-    monthlyBaseCents: { quarterly: 0, yearly: 0 },
+    monthlyBaseCents: { annual: 0, prepaid_annual: 0 },
     runRateCents: 3000,
     eventRateCents: 500,
-    monthlyEstimateCents: { quarterly: 155_250, yearly: 155_250 },
+    monthlyEstimateCents: { annual: 155_250, prepaid_annual: 155_250 },
   },
   {
     id: 'reserved_20m',
     reservedRuns: 20_000_000,
-    monthlyBaseCents: { quarterly: 50_000, yearly: 45_000 },
+    monthlyBaseCents: { annual: 50_000, prepaid_annual: 42_500 },
     runRateCents: 2500,
     eventRateCents: 400,
-    monthlyEstimateCents: { quarterly: 131_840, yearly: 126_840 },
+    monthlyEstimateCents: { annual: 131_840, prepaid_annual: 124_340 },
   },
   {
     id: 'reserved_40m',
     reservedRuns: 40_000_000,
-    monthlyBaseCents: { quarterly: 100_000, yearly: 90_000 },
+    monthlyBaseCents: { annual: 100_000, prepaid_annual: 85_000 },
     runRateCents: 2000,
     eventRateCents: 400,
-    monthlyEstimateCents: { quarterly: 125_640, yearly: 115_640 },
+    monthlyEstimateCents: { annual: 125_640, prepaid_annual: 110_640 },
   },
   {
     id: 'reserved_100m',
     reservedRuns: 100_000_000,
-    monthlyBaseCents: { quarterly: 200_000, yearly: 180_000 },
+    monthlyBaseCents: { annual: 200_000, prepaid_annual: 170_000 },
     runRateCents: 1200,
     eventRateCents: 300,
-    monthlyEstimateCents: { quarterly: 200_630, yearly: 180_630 },
+    monthlyEstimateCents: { annual: 200_630, prepaid_annual: 170_630 },
   },
 ];
 
@@ -86,7 +86,7 @@ export function quoteFor(
     };
   }
 
-  if (selection.term === 'yearly') {
+  if (selection.term === 'prepaid_annual') {
     return {
       dueTodayCents: base * 12,
       recurringCents: base * 12,
@@ -100,6 +100,6 @@ export function quoteFor(
     recurringCents: base,
     recurringInterval: 'month',
     effectiveAt: NOW.toISOString(),
-    commitmentEndsAt: addMonths(NOW, 3),
+    commitmentEndsAt: addMonths(NOW, 12),
   };
 }

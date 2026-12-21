@@ -5,7 +5,7 @@ import {
   USAGE,
   quoteFor,
 } from './fixtures';
-import { yearlyDiscountPercent } from './reservation-options';
+import { prepaidDiscountPercent } from './reservation-options';
 import type { ReserveRunsDialogProps } from './reserve-runs-dialog';
 import { ReserveRunsDialog } from './reserve-runs-dialog';
 import type { ReservationQuote } from './types';
@@ -44,7 +44,7 @@ const meta = {
     recommendedOptionId: RECOMMENDED_ID,
     usage: USAGE,
     salesTier: SALES_TIER,
-    yearlyDiscountPercent: yearlyDiscountPercent(OPTIONS),
+    prepaidDiscountPercent: prepaidDiscountPercent(OPTIONS),
     onReview: fn(),
     onConfirm: fn(),
     onContactSales: fn(),
@@ -60,7 +60,7 @@ export const DuringCommitment: Story = {
   args: {
     current: {
       optionId: 'reserved_40m',
-      term: 'quarterly',
+      term: 'annual',
       lockedUntil: '2027-02-02T00:00:00Z',
     },
     recommendedOptionId: undefined,
@@ -69,13 +69,13 @@ export const DuringCommitment: Story = {
 
 export const AfterCommitment: Story = {
   args: {
-    current: { optionId: 'reserved_100m', term: 'quarterly' },
+    current: { optionId: 'reserved_100m', term: 'annual' },
   },
 };
 
 export const SwitchBackToPayAsYouGo: Story = {
   args: {
-    current: { optionId: 'reserved_40m', term: 'quarterly' },
+    current: { optionId: 'reserved_40m', term: 'annual' },
     recommendedOptionId: undefined,
   },
   play: async ({ canvasElement }) => {
@@ -87,7 +87,7 @@ export const SwitchBackToPayAsYouGo: Story = {
 
 export const PaymentFailed: Story = {
   args: {
-    quote: quoteFor({ optionId: 'reserved_40m', term: 'quarterly' }),
+    quote: quoteFor({ optionId: 'reserved_40m', term: 'annual' }),
     errors: ['Your card was declined. Update your payment method and retry.'],
   },
   play: async ({ canvasElement }) => {

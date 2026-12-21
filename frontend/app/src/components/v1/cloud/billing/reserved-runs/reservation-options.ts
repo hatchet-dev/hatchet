@@ -70,10 +70,10 @@ export function buildReservationOptions(
     options.push({
       id: PAYG_OPTION_ID,
       reservedRuns: 0,
-      monthlyBaseCents: { quarterly: 0, yearly: 0 },
+      monthlyBaseCents: { annual: 0, prepaid_annual: 0 },
       runRateCents,
       eventRateCents,
-      monthlyEstimateCents: { quarterly: estimate, yearly: estimate },
+      monthlyEstimateCents: { annual: estimate, prepaid_annual: estimate },
     });
   }
 
@@ -81,24 +81,24 @@ export function buildReservationOptions(
     (a, b) => a - b,
   );
   for (const reservedRuns of sizes) {
-    const quarterly = reservations.find(
-      (r) => r.reservedRuns === reservedRuns && r.term === 'quarterly',
+    const annual = reservations.find(
+      (r) => r.reservedRuns === reservedRuns && r.term === 'annual',
     );
-    const yearly = reservations.find(
-      (r) => r.reservedRuns === reservedRuns && r.term === 'yearly',
+    const prepaid = reservations.find(
+      (r) => r.reservedRuns === reservedRuns && r.term === 'prepaid_annual',
     );
-    if (!quarterly || !yearly) {
+    if (!annual || !prepaid) {
       continue;
     }
 
-    const runRateCents = centsPerMillion(quarterly.runOverage);
-    const eventRateCents = centsPerMillion(quarterly.eventOverage);
+    const runRateCents = centsPerMillion(annual.runOverage);
+    const eventRateCents = centsPerMillion(annual.eventOverage);
     const usageCents =
       overageCents(usage.runs, reservedRuns, runRateCents) +
-      overageCents(usage.events, quarterly.includedEvents ?? 0, eventRateCents);
+      overageCents(usage.events, annual.includedEvents ?? 0, eventRateCents);
     const base = {
-      quarterly: monthlyBaseCents(quarterly),
-      yearly: monthlyBaseCents(yearly),
+      annual: monthlyBaseCents(annual),
+      prepaid_annual: monthlyBaseCents(prepaid),
     };
 
     options.push({
@@ -108,8 +108,8 @@ export function buildReservationOptions(
       runRateCents,
       eventRateCents,
       monthlyEstimateCents: {
-        quarterly: Math.round(base.quarterly + usageCents),
-        yearly: Math.round(base.yearly + usageCents),
+        annual: Math.round(base.annual + usageCents),
+        prepaid_annual: Math.round(base.prepaid_annual + usageCents),
       },
     });
   }
@@ -124,7 +124,8 @@ export function recommendedOptionId(
   for (const option of options) {
     if (
       !best ||
-      option.monthlyEstimateCents.yearly < best.monthlyEstimateCents.yearly
+      option.monthlyEstimateCents.prepaid_annual <
+        best.monthlyEstimateCents.prepaid_annual
     ) {
       best = option;
     }
@@ -132,16 +133,17 @@ export function recommendedOptionId(
   return best?.id;
 }
 
-export function yearlyDiscountPercent(
+export function prepaidDiscountPercent(
   options: ReservationOption[],
 ): number | undefined {
   const reserved = options.find((o) => o.reservedRuns > 0);
-  if (!reserved || reserved.monthlyBaseCents.quarterly === 0) {
+  if (!reserved || reserved.monthlyBaseCents.annual === 0) {
     return undefined;
   }
   return Math.round(
     (1 -
-      reserved.monthlyBaseCents.yearly / reserved.monthlyBaseCents.quarterly) *
+      reserved.monthlyBaseCents.prepaid_annual /
+        reserved.monthlyBaseCents.annual) *
       100,
   );
 }
@@ -151,7 +153,7 @@ export function toCurrentReservation(
   now: Date,
 ): CurrentReservation {
   if (!reservation) {
-    return { optionId: PAYG_OPTION_ID, term: 'quarterly' };
+    return { optionId: PAYG_OPTION_ID, term: 'annual' };
   }
   const committed =
     !!reservation.committedUntil &&

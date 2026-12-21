@@ -2,6 +2,7 @@ import {
   formatDay,
   formatDollars,
   formatRuns,
+  formatTerm,
   formatWholeDollars,
 } from './format';
 import type {
@@ -34,16 +35,16 @@ import { RadioGroup, RadioGroupItem } from '@radix-ui/react-radio-group';
 import { useState } from 'react';
 
 function termOptions(
-  yearlyDiscountPercent?: number,
+  prepaidDiscountPercent?: number,
 ): { value: ReservationTerm; label: string }[] {
   return [
     {
-      value: 'yearly',
-      label: yearlyDiscountPercent
-        ? `Yearly -${yearlyDiscountPercent}%`
-        : 'Yearly',
+      value: 'prepaid_annual',
+      label: prepaidDiscountPercent
+        ? `Pre-paid Annual -${prepaidDiscountPercent}%`
+        : 'Pre-paid Annual',
     },
-    { value: 'quarterly', label: 'Quarterly' },
+    { value: 'annual', label: 'Annual' },
   ];
 }
 
@@ -53,7 +54,7 @@ export interface ReserveRunsDialogProps {
   options: ReservationOption[];
   current?: CurrentReservation;
   recommendedOptionId?: string;
-  yearlyDiscountPercent?: number;
+  prepaidDiscountPercent?: number;
   usage: UsagePeriod;
   usageUnavailable?: boolean;
   salesTier: { reservedRuns: number; fromMonthlyCents: number };
@@ -85,7 +86,7 @@ function ReserveRunsFlow({
   options,
   current,
   recommendedOptionId,
-  yearlyDiscountPercent,
+  prepaidDiscountPercent,
   usage,
   usageUnavailable = false,
   salesTier,
@@ -102,18 +103,20 @@ function ReserveRunsFlow({
   const [optionId, setOptionId] = useState(
     current?.optionId ?? recommendedOptionId ?? options[0]?.id,
   );
-  const [term, setTerm] = useState<ReservationTerm>(current?.term ?? 'yearly');
+  const [term, setTerm] = useState<ReservationTerm>(
+    current?.term ?? 'prepaid_annual',
+  );
   const [step, setStep] = useState<'pick' | 'confirm'>('pick');
   const [accepted, setAccepted] = useState(false);
 
   const currentOption = options.find((o) => o.id === current?.optionId);
   const paygEstimateCents = options.find((o) => o.reservedRuns === 0)
-    ?.monthlyEstimateCents.quarterly;
+    ?.monthlyEstimateCents.annual;
   const locked = !!current?.lockedUntil;
   const selected = options.find((o) => o.id === optionId);
-  const yearlyLocked = locked && current?.term === 'yearly';
+  const prepaidLocked = locked && current?.term === 'prepaid_annual';
   const selectedTerm: ReservationTerm =
-    selected?.reservedRuns === 0 ? 'quarterly' : term;
+    selected?.reservedRuns === 0 ? 'annual' : term;
   const unchanged =
     !!current && current.optionId === optionId && current.term === selectedTerm;
   const selection = { optionId, term: selectedTerm };
@@ -184,10 +187,10 @@ function ReserveRunsFlow({
             <SegmentedControl
               aria-label="Commitment"
               className="w-fit shrink-0"
-              options={termOptions(yearlyDiscountPercent)}
+              options={termOptions(prepaidDiscountPercent)}
               value={term}
               onChange={setTerm}
-              disabled={yearlyLocked}
+              disabled={prepaidLocked}
             />
           </div>
 
@@ -250,8 +253,9 @@ function ReserveRunsFlow({
           </div>
 
           <p className="text-xs text-muted-foreground">
-            Reserve more at any time; reserve less once the commitment is up.
-            Unused runs don&apos;t roll over.
+            Reservations are 12-month commitments. Reserve more at any time;
+            reserve less or cancel when the term ends, after which it continues
+            month to month. Unused runs don&apos;t roll over.
           </p>
         </div>
       </SetupCard>
@@ -290,7 +294,7 @@ function OptionRow({
             </span>
             {isCurrent && current ? (
               <Badge variant="queued">
-                {payg ? 'Current' : `Current, ${current.term}`}
+                {payg ? 'Current' : `Current, ${formatTerm(current.term)}`}
               </Badge>
             ) : null}
             {isRecommended ? (
@@ -424,9 +428,9 @@ function ConfirmStep({
           <dl className="divide-y divide-border/50 rounded-lg border border-border/50 text-sm">
             {!payg && (
               <SummaryRow label="Term">
-                {term === 'yearly'
-                  ? 'Yearly, paid upfront'
-                  : 'Quarterly, billed monthly'}
+                {term === 'prepaid_annual'
+                  ? 'Pre-paid Annual, billed once for the year'
+                  : 'Annual, billed monthly'}
               </SummaryRow>
             )}
             <SummaryRow label="Takes effect">
@@ -441,9 +445,15 @@ function ConfirmStep({
               )}
             </SummaryRow>
             {!payg && (
-              <SummaryRow label="Due today">
+              <SummaryRow
+                label={
+                  ready && quote.dueTodayCents < 0
+                    ? 'Credited to your next invoice'
+                    : 'Due today'
+                }
+              >
                 {ready ? (
-                  formatDollars(quote.dueTodayCents)
+                  formatDollars(Math.abs(quote.dueTodayCents))
                 ) : (
                   <Skeleton className="h-4 w-16" />
                 )}
@@ -451,10 +461,12 @@ function ConfirmStep({
             )}
             {!payg && (
               <SummaryRow label="Then">
-                {ready ? (
-                  `${formatDollars(quote.recurringCents)} a ${quote.recurringInterval}`
-                ) : (
+                {!ready ? (
                   <Skeleton className="h-4 w-28" />
+                ) : term === 'prepaid_annual' && quote.commitmentEndsAt ? (
+                  `${formatDollars(option.monthlyBaseCents.annual)} a month from ${formatDay(quote.commitmentEndsAt)}`
+                ) : (
+                  `${formatDollars(quote.recurringCents)} a ${quote.recurringInterval}`
                 )}
               </SummaryRow>
             )}
