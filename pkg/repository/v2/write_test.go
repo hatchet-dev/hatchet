@@ -25,6 +25,7 @@ type writeEnv struct {
 	place    Placement
 	cfg      *TaskConfig
 	repo     Repository
+	pc       PassContext
 }
 
 func newWriteEnv(t *testing.T) *writeEnv {
@@ -65,6 +66,56 @@ func newWriteEnvOn(t *testing.T, pool *pgxpool.Pool, repo Repository) *writeEnv 
 	return &writeEnv{vc: repo.Views().(*viewController), sched: repo.Scheduler().(*schedulerRepository), pool: pool, tenantID: tenantID, place: place, cfg: cfg, repo: repo}
 }
 
+// Fixture assignments and the pass under test share one claim on the partition.
+func (e *writeEnv) passContext(t *testing.T) PassContext {
+	t.Helper()
+
+	if e.pc.ProcessID == uuid.Nil {
+		processID := uuid.New()
+		grants, err := e.sched.ClaimPartitions(t.Context(), processID, time.Hour)
+		require.NoError(t, err)
+
+		for _, grant := range grants {
+			if grant.PartitionID == e.place.PartitionID {
+				e.pc = PassContext{
+					Placement: e.place,
+					Namespace: Namespace{ID: e.place.TenantNamespaceID, TenantID: e.tenantID, Namespace: DefaultNamespace, PartitionID: e.place.PartitionID},
+					ProcessID: processID,
+					Grant:     grant,
+				}
+				break
+			}
+		}
+
+		require.Equal(t, processID, e.pc.ProcessID, "scheduler must own partition %d", e.place.PartitionID)
+	}
+
+	e.pc.Now = time.Now()
+	return e.pc
+}
+
+func (e *writeEnv) assign(t *testing.T, id uuid.UUID, cfg *TaskConfig) {
+	t.Helper()
+	runs, err := e.vc.LookupRuns(t.Context(), e.tenantID, []uuid.UUID{id})
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+
+	a := Assignment{
+		TaskID: id, WorkerID: uuid.New(), ProcessID: uuid.New(),
+		IsDurable: cfg.IsDurable(), ExecutionTimeout: cfg.ExecutionTimeout,
+		CreatedChunkID: runs[0].Chunks[0], CreatedEventID: runs[0].CreatedEventID,
+	}
+	if a.IsDurable {
+		a.InvocationCount = 1
+	}
+
+	written, err := e.sched.WriteDecisions(t.Context(), e.passContext(t), Decisions{Assignments: []Assignment{a}})
+	require.NoError(t, err)
+	require.Len(t, written.Events, 1)
+	require.Equal(t, EventKindTaskAssigned, written.Events[0].Kind)
+	require.Equal(t, id, written.Events[0].TopicID)
+}
+
 // task creates a task and moves it to status: QUEUED, ASSIGNED, RUNNING, or "FINAL".
 func (e *writeEnv) task(t *testing.T, status string) uuid.UUID {
 	t.Helper()
@@ -80,7 +131,7 @@ func (e *writeEnv) task(t *testing.T, status string) uuid.UUID {
 		return id
 	}
 
-	require.NoError(t, v2test.Assign(ctx, e.pool, e.tenantID, id, uuid.New()))
+	e.assign(t, id, e.cfg)
 
 	if status == "ASSIGNED" {
 		return id
@@ -294,25 +345,13 @@ func TestPassWriteSkipsStaleDecisions(t *testing.T) {
 	ctx := context.Background()
 	e := newWriteEnv(t)
 
-	processID := uuid.New()
-	grants, err := e.sched.ClaimPartitions(ctx, processID, time.Hour)
-	require.NoError(t, err)
-
-	var grant Grant
-
-	for _, g := range grants {
-		if g.PartitionID == e.place.PartitionID {
-			grant = g
-		}
-	}
-
 	a, b, c := e.task(t, "QUEUED"), e.task(t, "QUEUED"), e.task(t, "ASSIGNED")
 
 	assignment := func(id uuid.UUID) Assignment {
 		return Assignment{TaskID: id, WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID}
 	}
 
-	pc := PassContext{Placement: e.place, Namespace: Namespace{TenantID: e.tenantID, Namespace: DefaultNamespace}, ProcessID: processID, Grant: grant, Now: time.Now()}
+	pc := e.passContext(t)
 
 	written, err := e.sched.WriteDecisions(ctx, pc, Decisions{
 		Assignments: []Assignment{assignment(a), assignment(a), assignment(b)},
@@ -339,25 +378,13 @@ func TestLargePassWritesEveryAssignment(t *testing.T) {
 	ctx := context.Background()
 	e := newWriteEnv(t)
 
-	processID := uuid.New()
-	grants, err := e.sched.ClaimPartitions(ctx, processID, time.Hour)
-	require.NoError(t, err)
-
-	var grant Grant
-
-	for _, g := range grants {
-		if g.PartitionID == e.place.PartitionID {
-			grant = g
-		}
-	}
-
 	var as []Assignment
 
 	for range 1000 {
 		as = append(as, Assignment{TaskID: e.task(t, "QUEUED"), WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID})
 	}
 
-	pc := PassContext{Placement: e.place, Namespace: Namespace{TenantID: e.tenantID, Namespace: DefaultNamespace}, ProcessID: processID, Grant: grant, Now: time.Now()}
+	pc := e.passContext(t)
 
 	written, err := e.sched.WriteDecisions(ctx, pc, Decisions{Assignments: as})
 	require.NoError(t, err)

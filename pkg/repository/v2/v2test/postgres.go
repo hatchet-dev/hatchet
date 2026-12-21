@@ -163,23 +163,3 @@ func RequireTransactionIDs(t testing.TB, pool *pgxpool.Pool) {
 		require.NoError(t, err)
 	}
 }
-
-// Assign does to a QUEUED task's row what the scheduler's assignment does (status, worker,
-// assigned_at), without the scheduler's TASK_ASSIGNED event: the scheduler is not part of the
-// ingestion layer, and a worker's report needs an assigned task.
-func Assign(ctx context.Context, pool *pgxpool.Pool, tenantID, taskID, workerID uuid.UUID) error {
-	tag, err := pool.Exec(ctx, `
-		UPDATE v2_active_runs
-		SET status = 'ASSIGNED', worker_id = $3, assigned_at = now()
-		WHERE id = $1 AND tenant_id = $2 AND status = 'QUEUED'`, taskID, tenantID, workerID)
-
-	if err != nil {
-		return err
-	}
-
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("task %s is not QUEUED", taskID)
-	}
-
-	return nil
-}

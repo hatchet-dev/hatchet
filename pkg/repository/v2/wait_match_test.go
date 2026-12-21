@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
-	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
 )
 
 func TestMatchedOrGroupIsInTheSnapshot(t *testing.T) {
@@ -31,28 +30,16 @@ func TestMatchedOrGroupIsInTheSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.vc.CreateTasks(ctx, e.tenantID, DefaultNamespace, nil, []CreateTaskOpts{{ID: id, Config: cfg, Input: []byte(`{}`), RootTaskID: id}})
 	require.NoError(t, err)
-	require.NoError(t, v2test.Assign(ctx, e.pool, e.tenantID, id, uuid.New()))
+	e.assign(t, id, cfg)
 	require.NoError(t, e.vc.startTask(ctx, e.tenantID, DefaultNamespace, id, nil))
 
 	g1, g2 := uuid.New(), uuid.New()
-	require.NoError(t, e.vc.RegisterWait(ctx, e.tenantID, DefaultNamespace, DurableSpawn{TaskID: id}, 1, []WaitCondition{
+	require.NoError(t, e.vc.RegisterWait(ctx, e.tenantID, DefaultNamespace, DurableSpawn{TaskID: id, InvocationCount: 1}, 1, []WaitCondition{
 		{Kind: sqlcv2.V2WaitKindUSEREVENT, Action: "CREATE", ReadableDataKey: "a", EventKey: "a", OrGroupID: g1},
 		{Kind: sqlcv2.V2WaitKindUSEREVENT, Action: "CREATE", ReadableDataKey: "b", EventKey: "b", OrGroupID: g2},
 	}, time.Now()))
 
-	processID := uuid.New()
-	grants, err := e.sched.ClaimPartitions(ctx, processID, time.Hour)
-	require.NoError(t, err)
-
-	var grant Grant
-
-	for _, g := range grants {
-		if g.PartitionID == e.place.PartitionID {
-			grant = g
-		}
-	}
-
-	pc := PassContext{Placement: e.place, Namespace: Namespace{TenantID: e.tenantID, Namespace: DefaultNamespace}, ProcessID: processID, Grant: grant, Now: time.Now()}
+	pc := e.passContext(t)
 	match := func(eventID int64) WaitMatched {
 		return WaitMatched{TaskID: id, NodeID: 1, OrGroupID: g1, Action: "CREATE", ReadableDataKey: "a", EventKey: "a",
 			Event: WaitEvent{Action: "CREATE", ReadableDataKey: "a", ChunkID: e.place.ChunkID, TopicID: uuid.New(), EventID: eventID}}
