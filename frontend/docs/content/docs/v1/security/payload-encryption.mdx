@@ -43,7 +43,7 @@ The SDKs use envelope encryption, and each process asks your `KeyProvider` for a
 
 ## Setting up a key provider with AWS KMS
 
-You can create a key provide by implementing a generate method and an unwrap method. With KMS, those methods map to the `GenerateDataKey` and `Decrypt` APIs. See the following example:
+You can create a key provider by implementing a generate method and an unwrap method. With KMS, those methods map to the `GenerateDataKey` and `Decrypt` APIs. See the following example:
 
 <UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
   <Tabs.Tab title="Python">
@@ -257,6 +257,8 @@ The runs the event triggers receive the decrypted payload as their input, and so
 ## Which workflows can decrypt payloads
 
 A worker only decrypts the input, parent outputs, and event payloads of tasks in workflows declared as encrypted, and the tasks of any other workflow fail if they receive an encrypted payload. Otherwise, Hatchet could pass one workflow's ciphertext as the input of an unencrypted workflow and get the plain text back in that workflow's output. Any task can read the result of a child workflow it spawned, whether or not its own workflow is encrypted.
+
+There's one limitation here: a [durable task](/v1/durable-tasks) can't spawn an encrypted child workflow with an input yet. Hatchet hashes the child's input to detect non-determinism when the durable task replays, and the same input encrypts to different bytes every time. The Python, TypeScript, and Go SDKs fail the durable task with a non-retryable error instead of spawning the child. Encrypted children with no input are fine.
 
 Outside of tasks, the SDKs only decrypt a run's result when you wait for it, e.g. by running a workflow or calling `result()` on a run reference. Fetching runs, events, crons, or scheduled runs through the API (e.g. `runs.get`, `runs.list`, or `events.get`) returns the encrypted form of their payloads, the same as the dashboard shows.
 
