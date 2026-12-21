@@ -13,6 +13,7 @@ import (
 
 type Repository interface {
 	Tenants() TenantRepository
+	Configs() ConfigRepository
 }
 
 type sharedRepository struct {
@@ -23,6 +24,7 @@ type sharedRepository struct {
 
 type repositoryImpl struct {
 	tenants TenantRepository
+	configs ConfigRepository
 }
 
 func NewRepository(ctx context.Context, pool *pgxpool.Pool, l *zerolog.Logger) (Repository, func(), error) {
@@ -52,7 +54,8 @@ func NewRepository(ctx context.Context, pool *pgxpool.Pool, l *zerolog.Logger) (
 			}
 		}
 	}
-	return &repositoryImpl{tenants: tenants}, cleanup, nil
+	return &repositoryImpl{tenants: tenants, configs: newConfigRepository(shared)}, cleanup, nil
 }
 
 func (r *repositoryImpl) Tenants() TenantRepository { return r.tenants }
+func (r *repositoryImpl) Configs() ConfigRepository { return r.configs }

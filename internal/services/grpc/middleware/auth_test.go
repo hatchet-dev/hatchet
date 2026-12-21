@@ -30,6 +30,7 @@ func TestCouldNotCheckTokenKeepsLimitErrorRetryable(t *testing.T) {
 }
 
 type fakeV2Repository struct {
+	repov2.Repository
 	repov2.TenantRepository
 	id uuid.UUID
 }
