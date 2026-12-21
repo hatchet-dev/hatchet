@@ -374,13 +374,15 @@ func TestAllocatedScheduleCountMatchesLiveRowsUnderConcurrency(t *testing.T) {
 				}()
 			}
 
+			// These use ctx so that stopBackground lets a running query finish. Postgres can hold a
+			// cancelled query's row locks for a moment, and the final compaction skips locked deltas.
 			runInBackground(func() error {
-				return schedules.CompactAllocatedResourceCounts(backgroundCtx)
+				return schedules.CompactAllocatedResourceCounts(ctx)
 			})
 
 			if withCorrections {
 				runInBackground(func() error {
-					_, err := schedules.CountAllocatedResourcesByTenant(backgroundCtx, nil)
+					_, err := schedules.CountAllocatedResourcesByTenant(ctx, nil)
 					return err
 				})
 			}

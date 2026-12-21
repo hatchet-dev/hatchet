@@ -1,3 +1,5 @@
+import os
+
 from examples.affinity_workers.worker import affinity_worker_workflow
 from examples.batch_assign.worker import (
     batch_broadcast,
@@ -249,7 +251,7 @@ from examples.webhook_with_scope.worker import (
 from examples.webhooks.worker import webhook
 from examples.welcome_email.worker import welcome_email
 from examples.workflow_pause.worker import pausable_workflow
-from hatchet_sdk import Hatchet
+from hatchet_sdk import Hatchet, WorkerLabel
 
 hatchet = Hatchet()
 
@@ -258,6 +260,11 @@ def main() -> None:
     worker = hatchet.worker(
         "e2e-test-worker",
         slots=250,
+        labels=[
+            WorkerLabel(
+                key="pytest-process", value=os.getenv("PYTEST_XDIST_WORKER", "main")
+            )
+        ],
         workflows=[
             affinity_worker_workflow,
             durable_streams_progress,

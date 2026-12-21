@@ -42,7 +42,7 @@ from examples.test_utils import (
     wait_for_running_status,
     wait_for_task_completed_in_read_model,
 )
-from hatchet_sdk import CancelledRunError, Hatchet
+from hatchet_sdk import CancelledRunError, DesiredWorkerLabel, Hatchet
 
 TIMING_TOLERANCE = 2.0
 
@@ -292,8 +292,12 @@ async def test_durable_non_determinism_error_shows_child_input_difference() -> N
 
 @pytest.mark.parametrize("node_id", [1, 2, 3])
 @pytest.mark.asyncio(loop_scope="session")
-async def test_durable_replay_reset(hatchet: Hatchet, node_id: int) -> None:
-    ref = await durable_replay_reset.aio_run(wait_for_result=False)
+async def test_durable_replay_reset(
+    hatchet: Hatchet, node_id: int, own_worker_label: DesiredWorkerLabel
+) -> None:
+    ref = await durable_replay_reset.aio_run(
+        wait_for_result=False, desired_worker_labels=[own_worker_label]
+    )
 
     result = await ref.aio_result()
 
@@ -327,8 +331,12 @@ async def test_durable_replay_reset(hatchet: Hatchet, node_id: int) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_durable_branching_off_branch(hatchet: Hatchet) -> None:
-    ref = await durable_replay_reset.aio_run(wait_for_result=False)
+async def test_durable_branching_off_branch(
+    hatchet: Hatchet, own_worker_label: DesiredWorkerLabel
+) -> None:
+    ref = await durable_replay_reset.aio_run(
+        wait_for_result=False, desired_worker_labels=[own_worker_label]
+    )
 
     result = await ref.aio_result()
 
