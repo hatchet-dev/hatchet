@@ -177,6 +177,12 @@ export class Context<T, K = {}> {
    */
   payloadEncryptor: PayloadEncryptor | undefined;
 
+  /**
+   * The name of the key that encrypts each task run's output, chosen from that run's input before the task starts.
+   * @internal
+   */
+  outputKeyNamesByTaskRunExternalId: Record<string, string> = {};
+
   worker: ContextWorker;
 
   overridesData: Record<string, any> = {};

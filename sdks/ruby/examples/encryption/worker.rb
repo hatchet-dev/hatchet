@@ -19,7 +19,7 @@ NONCE_LENGTH_BYTES = 12
 AUTH_TAG_LENGTH_BYTES = 16
 
 class HardCodedKeyProvider < Hatchet::KeyProvider
-  def generate_data_key
+  def generate_data_key(_key_name)
     plaintext = OpenSSL::Random.random_bytes(32)
     nonce = OpenSSL::Random.random_bytes(NONCE_LENGTH_BYTES)
 

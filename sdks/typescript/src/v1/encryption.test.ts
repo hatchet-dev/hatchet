@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { serializePayload } from '@hatchet/util/serialize-payload';
 import { DataKey, KeyProvider, PayloadEncryptor } from './encryption';
 import { decryptPayloadIfEncrypted, validatePayload } from './encrypted-payload';
+import { JsonObject } from './types';
 
 class XorKeyProvider implements KeyProvider {
   constructor(
@@ -24,7 +25,25 @@ class XorKeyProvider implements KeyProvider {
   }
 
   private xor(data: Uint8Array, keyId: string): Uint8Array {
+    if (!(keyId in this.wrappingKeysById)) {
+      throw new Error(`no wrapping key ${keyId}`);
+    }
+
     return data.map((byte) => byte ^ this.wrappingKeysById[keyId]);
+  }
+}
+
+class PerCustomerXorKeyProvider extends XorKeyProvider {
+  constructor(private readonly wrappingKeysByCustomerId: Record<string, number>) {
+    super(wrappingKeysByCustomerId, '');
+  }
+
+  getKeyName(input: JsonObject): string {
+    return input.customerId as string;
+  }
+
+  generateDataKey(keyName?: string): DataKey {
+    return new XorKeyProvider(this.wrappingKeysByCustomerId, keyName!).generateDataKey();
   }
 }
 
@@ -34,12 +53,12 @@ describe('payload encryption', () => {
 
     const storedBeforeRotation = await new PayloadEncryptor(
       new XorKeyProvider(wrappingKeysById, 'old')
-    ).encrypt('{"summary": "before"}');
+    ).encryptInput('{"summary": "before"}');
 
     const encryptorAfterRotation = new PayloadEncryptor(
       new XorKeyProvider(wrappingKeysById, 'new')
     );
-    const storedAfterRotation = await encryptorAfterRotation.encrypt('{"summary": "after"}');
+    const storedAfterRotation = await encryptorAfterRotation.encryptInput('{"summary": "after"}');
 
     expect(storedAfterRotation.__hatchet_encrypted_payload.kid).toBe('new');
     expect(await decryptPayloadIfEncrypted(storedBeforeRotation, encryptorAfterRotation)).toEqual({
@@ -67,6 +86,36 @@ describe('payload encryption', () => {
     expect(await decryptPayloadIfEncrypted(encryptedByPythonSdk, encryptor)).toEqual({
       summary: 'before',
     });
+  });
+
+  it("stops only the revoked customer's payloads at the max age", async () => {
+    jest.useFakeTimers();
+
+    try {
+      const wrappingKeysByCustomerId: Record<string, number> = { revoked: 0x11, active: 0x22 };
+      const encryptor = new PayloadEncryptor(
+        new PerCustomerXorKeyProvider(wrappingKeysByCustomerId),
+        { dataKeyRefreshIntervalMs: 60 * 60 * 1000, dataKeyMaxAgeMs: 2 * 60 * 60 * 1000 }
+      );
+      const revokedInput = '{"customerId": "revoked"}';
+      const stored = await encryptor.encryptInput(revokedInput);
+      await decryptPayloadIfEncrypted(stored, encryptor);
+
+      delete wrappingKeysByCustomerId.revoked;
+
+      jest.advanceTimersByTime(1.5 * 60 * 60 * 1000);
+      await encryptor.encryptInput(revokedInput);
+      expect(await decryptPayloadIfEncrypted(stored, encryptor)).toEqual({ customerId: 'revoked' });
+
+      jest.advanceTimersByTime(0.5 * 60 * 60 * 1000);
+      await expect(encryptor.encryptInput(revokedInput)).rejects.toThrow('no wrapping key');
+      await expect(decryptPayloadIfEncrypted(stored, encryptor)).rejects.toThrow('no wrapping key');
+
+      const storedForActiveCustomer = await encryptor.encryptInput('{"customerId": "active"}');
+      expect(storedForActiveCustomer.__hatchet_encrypted_payload.kid).toBe('active');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('reports no payload data in the validation error of an encrypted payload', () => {

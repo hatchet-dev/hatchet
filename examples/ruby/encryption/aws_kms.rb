@@ -20,7 +20,7 @@ class AwsKmsKeyProvider < Hatchet::KeyProvider
     )
   end
 
-  def generate_data_key
+  def generate_data_key(_key_name)
     response = @kms.generate_data_key(key_id: @key_id, key_spec: "AES_256")
 
     # The response's `key_id` is the ARN of the KMS key that wrapped the data key,

@@ -830,12 +830,17 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 			ActionID: taskOpts[i].Action,
 			Fn: func(ctx worker.HatchetContext) (interface{}, error) {
 				var input I
+				var outputKeyName string
+				var outputKeyNamesByMemberID map[string]string
+				var err error
 
 				if isBatch {
-					if err := w.decodeBatchInput(ctx, &input); err != nil {
-						return nil, err
-					}
-				} else if err := w.decodeWorkflowInput(ctx, &input); err != nil {
+					outputKeyNamesByMemberID, err = w.decodeBatchInput(ctx, &input)
+				} else {
+					outputKeyName, err = w.decodeWorkflowInput(ctx, &input)
+				}
+
+				if err != nil {
 					return nil, err
 				}
 
@@ -858,10 +863,10 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 				}
 
 				if isBatch {
-					return w.encryptBatchTaskOutputs(results[0].Interface())
+					return w.encryptBatchTaskOutputs(results[0].Interface(), outputKeyNamesByMemberID)
 				}
 
-				return w.encryptTaskOutput(results[0].Interface())
+				return w.encryptTaskOutput(results[0].Interface(), outputKeyName)
 			},
 		}
 	}
@@ -877,7 +882,7 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 			EvictionPolicy: task.EvictionPolicy,
 			Fn: func(ctx worker.HatchetContext) (interface{}, error) {
 				var input I
-				err := w.decodeWorkflowInput(ctx, &input)
+				outputKeyName, err := w.decodeWorkflowInput(ctx, &input)
 				if err != nil {
 					return nil, err
 				}
@@ -901,7 +906,7 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 					return nil, results[1].Interface().(error)
 				}
 
-				return w.encryptTaskOutput(results[0].Interface())
+				return w.encryptTaskOutput(results[0].Interface(), outputKeyName)
 			},
 		}
 	}
@@ -910,7 +915,7 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 	if w.OnFailureTask != nil {
 		onFailureFn = func(ctx worker.HatchetContext) (interface{}, error) {
 			var input I
-			err := w.decodeWorkflowInput(ctx, &input)
+			outputKeyName, err := w.decodeWorkflowInput(ctx, &input)
 			if err != nil {
 				return nil, err
 			}
@@ -927,7 +932,7 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 				return nil, results[1].Interface().(error)
 			}
 
-			return w.encryptTaskOutput(results[0].Interface())
+			return w.encryptTaskOutput(results[0].Interface(), outputKeyName)
 		}
 	}
 

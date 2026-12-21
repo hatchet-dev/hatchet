@@ -34,7 +34,7 @@ module Hatchet
   end
 
   # Wraps and unwraps data keys with a key the customer controls (e.g. a KMS key).
-  # Subclass it and implement both methods. Both are called synchronously, including
+  # Subclass it and implement {#generate_data_key} and {#unwrap_data_key}. All of its methods are called synchronously, including
   # on the worker's task threads, so give the KMS client a short timeout.
   #
   # Rotating the wrapping key: every encrypted payload stores the +key_id+ of the wrapping key its data key was wrapped with,
@@ -45,13 +45,26 @@ module Hatchet
   #   wait for run results) before any process starts wrapping with it.
   # - Keep an old wrapping key usable for as long as Hatchet retains payloads encrypted under it.
   #   A payload whose wrapping key is deleted can never be decrypted.
-  # - A process keeps the data keys it has already unwrapped in memory, so disabling a wrapping key
-  #   only stops a running process from decrypting data keys it has not seen yet.
+  # - A process keeps data keys in memory for up to the encryptor's +data_key_max_age_seconds+, so a running process can
+  #   keep encrypting and decrypting for that long after a wrapping key is disabled.
   class KeyProvider
-    # Generate a new data key and wrap it with the current wrapping key.
+    # Choose which key encrypts a run, e.g. the id of the customer the run belongs to. Every run uses the same key by default.
     #
+    # Called with the input when a run is triggered, and again on the worker to encrypt the outputs of the run's tasks,
+    # so it must always return the same name for the same input. Called with the payload when an encrypted event is pushed.
+    # Raise if the input does not identify a key: the run is then not triggered, or its task fails before it starts.
+    #
+    # @param _input [Hash] The run's input or the event's payload, as decoded from JSON, so its keys are strings
+    # @return [String] The name that is passed to {#generate_data_key}. It is not sent to Hatchet.
+    def get_key_name(_input)
+      "default"
+    end
+
+    # Generate a new data key and wrap it with the current wrapping key for +key_name+.
+    #
+    # @param key_name [String] The name that {#get_key_name} returned
     # @return [DataKey] The data key, with the id of the wrapping key as its +key_id+
-    def generate_data_key
+    def generate_data_key(key_name)
       raise NotImplementedError, "#{self.class} must implement generate_data_key"
     end
 
@@ -67,9 +80,10 @@ module Hatchet
 
   # Encrypts task inputs and outputs with AES-256-GCM before they leave the process, so the Hatchet engine only stores ciphertext.
   #
-  # Each process generates one data key from the {KeyProvider} and reuses it for encryption. The first encryption
+  # Each process generates one data key per key name (see {KeyProvider#get_key_name}) and reuses it for encryption. The first encryption
   # after the key is +data_key_refresh_interval_seconds+ old generates a new one. If the key provider fails then, the process
-  # logs the error and keeps the key it has for another interval. It only raises when it has no key yet.
+  # logs the error and keeps the key it has for another interval, until the key is +data_key_max_age_seconds+ old.
+  # After that, or when it has no key yet, it raises.
   #
   # Only the inputs of runs triggered through a workflow or task object declared with +encrypt_payloads: true+ and their task outputs
   # are encrypted. Inputs sent any other way (+runs.create+, +cron.create+, +scheduled.create+, events, the dashboard)
@@ -86,8 +100,7 @@ module Hatchet
   # so that the engine cannot get a decrypted value back in a plain text output by sending a ciphertext to another workflow.
   # A task of any other workflow fails if one of those is encrypted. Any task can read the result of a child it spawned.
   #
-  # Decrypting costs one key provider call per data key the process has not seen before
-  # (i.e. roughly one per producing process per refresh interval).
+  # Decrypting costs one key provider call per data key the process has not unwrapped in the last +data_key_max_age_seconds+.
   #
   # @example
   #   encryptor = Hatchet::PayloadEncryptor.new(MyKmsKeyProvider.new)
@@ -99,18 +112,25 @@ module Hatchet
     AES_GCM_NONCE_LENGTH_BYTES = 12
     AES_GCM_AUTH_TAG_LENGTH_BYTES = 16
     MAX_CACHED_UNWRAPPED_DATA_KEYS = 1000
+    MAX_CACHED_CURRENT_DATA_KEYS = 1000
+
+    CurrentDataKey = Struct.new(:mutex, :data_key, :created_at_monotonic, :last_generation_attempt_at_monotonic)
+    private_constant :CurrentDataKey
 
     # @param key_provider [KeyProvider] The provider that generates and unwraps data keys, e.g. with the customer's KMS
     # @param data_key_refresh_interval_seconds [Numeric] How long to use a data key for encryption before generating a new one
+    # @param data_key_max_age_seconds [Numeric] How long a data key can be used, for encryption or decryption, without the key
+    #   provider generating or unwrapping it again. This is how long a running process can keep using a wrapping key after
+    #   access to it is revoked. Zero calls the key provider for every payload.
     # @param logger [Logger] Where to log a failure to generate a new data key
-    def initialize(key_provider, data_key_refresh_interval_seconds: 3600, logger: Logger.new($stdout))
+    def initialize(key_provider, data_key_refresh_interval_seconds: 3600, data_key_max_age_seconds: 7200, logger: Logger.new($stdout))
       @key_provider = key_provider
       @data_key_refresh_interval_seconds = data_key_refresh_interval_seconds
+      @data_key_max_age_seconds = data_key_max_age_seconds
       @logger = logger
 
-      @current_data_key_mutex = Mutex.new
-      @current_data_key = nil
-      @current_data_key_created_at_monotonic = 0.0
+      @current_data_keys_mutex = Mutex.new
+      @current_data_keys_by_key_name = {}
 
       @unwrapped_data_keys_mutex = Mutex.new
       @unwrapped_data_keys_by_key_id_and_wrapped = {}
@@ -145,12 +165,31 @@ module Hatchet
       JSON.parse(payload_encryptor.decrypt(payload).force_encoding(Encoding::UTF_8))
     end
 
+    # @param input [Hash] A run's input or an event's payload, as decoded from JSON
+    # @return [String] The name of the key to encrypt it with
+    # @raise [TypeError] If the key provider does not return a string
+    def get_key_name(input)
+      key_name = @key_provider.get_key_name(input)
+      return key_name if key_name.is_a?(String)
+
+      raise TypeError, "`get_key_name` must return a String, but it returned a value of type #{key_name.class}"
+    end
+
+    # Encrypt a run's input or an event's payload with the key that the key provider chooses for it.
+    #
+    # @param serialized_input [String] The UTF-8 JSON serialization of the input
+    # @return [Hash] The encrypted payload, to be serialized as JSON in place of the plaintext
+    def encrypt_input(serialized_input)
+      encrypt(serialized_input, get_key_name(JSON.parse(serialized_input)))
+    end
+
     # Encrypt a serialized payload.
     #
     # @param serialized_payload [String] The UTF-8 JSON serialization of the payload
+    # @param key_name [String] The name of the key to encrypt it with
     # @return [Hash] The encrypted payload, to be serialized as JSON in place of the plaintext
-    def encrypt(serialized_payload)
-      data_key = current_data_key
+    def encrypt(serialized_payload, key_name)
+      data_key = current_data_key(key_name)
       nonce = OpenSSL::Random.random_bytes(AES_GCM_NONCE_LENGTH_BYTES)
 
       cipher = OpenSSL::Cipher.new("aes-256-gcm").encrypt
@@ -201,43 +240,56 @@ module Hatchet
 
     private
 
-    def current_data_key
-      @current_data_key_mutex.synchronize do
-        if @current_data_key.nil? || monotonic_now - @current_data_key_created_at_monotonic >= @data_key_refresh_interval_seconds
-          begin
-            @current_data_key = @key_provider.generate_data_key
-          rescue StandardError => e
-            raise if @current_data_key.nil?
+    def current_data_key(key_name)
+      current = @current_data_keys_mutex.synchronize do
+        entry = @current_data_keys_by_key_name.delete(key_name) || CurrentDataKey.new(Mutex.new, nil, 0.0, 0.0)
+        @current_data_keys_by_key_name[key_name] = entry
+        @current_data_keys_by_key_name.shift if @current_data_keys_by_key_name.size > MAX_CACHED_CURRENT_DATA_KEYS
+        entry
+      end
 
-            @logger.error(
-              "failed to generate a new data key, so the current one stays in use for another refresh interval: " \
-              "#{e.class}: #{e.message}",
-            )
-          end
+      current.mutex.synchronize do
+        now = monotonic_now
+        usable_data_key = current.data_key if now - current.created_at_monotonic < @data_key_max_age_seconds
 
-          @current_data_key_created_at_monotonic = monotonic_now
+        return usable_data_key if usable_data_key && now - current.last_generation_attempt_at_monotonic < @data_key_refresh_interval_seconds
+
+        current.last_generation_attempt_at_monotonic = now
+
+        begin
+          current.data_key = @key_provider.generate_data_key(key_name)
+          current.created_at_monotonic = now
+          current.data_key
+        rescue StandardError => e
+          raise if usable_data_key.nil?
+
+          @logger.error(
+            "failed to generate a new data key, so the current one stays in use until the next attempt " \
+            "or until it reaches its maximum age: #{e.class}: #{e.message}",
+          )
+
+          usable_data_key
         end
-
-        @current_data_key
       end
     end
 
     def unwrap_data_key(key_id, wrapped)
       cache_key = [key_id, wrapped]
+      now = monotonic_now
 
       @unwrapped_data_keys_mutex.synchronize do
-        plaintext = @unwrapped_data_keys_by_key_id_and_wrapped.delete(cache_key)
+        cached = @unwrapped_data_keys_by_key_id_and_wrapped.delete(cache_key)
 
-        if plaintext
-          @unwrapped_data_keys_by_key_id_and_wrapped[cache_key] = plaintext
-          return plaintext
+        if cached && now - cached[:unwrapped_at_monotonic] < @data_key_max_age_seconds
+          @unwrapped_data_keys_by_key_id_and_wrapped[cache_key] = cached
+          return cached[:plaintext]
         end
       end
 
       plaintext = @key_provider.unwrap_data_key(key_id, wrapped)
 
       @unwrapped_data_keys_mutex.synchronize do
-        @unwrapped_data_keys_by_key_id_and_wrapped[cache_key] = plaintext
+        @unwrapped_data_keys_by_key_id_and_wrapped[cache_key] = { plaintext: plaintext, unwrapped_at_monotonic: now }
 
         if @unwrapped_data_keys_by_key_id_and_wrapped.size > MAX_CACHED_UNWRAPPED_DATA_KEYS
           least_recently_used_cache_key, = @unwrapped_data_keys_by_key_id_and_wrapped.first

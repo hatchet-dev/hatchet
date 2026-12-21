@@ -10,7 +10,8 @@ module Hatchet
   end
 
   class KeyProvider
-    def generate_data_key: () -> DataKey
+    def get_key_name: (Hash[String, untyped] _input) -> String
+    def generate_data_key: (String key_name) -> DataKey
     def unwrap_data_key: (String key_id, String wrapped) -> String
   end
 
@@ -21,17 +22,20 @@ module Hatchet
     AES_GCM_NONCE_LENGTH_BYTES: Integer
     AES_GCM_AUTH_TAG_LENGTH_BYTES: Integer
     MAX_CACHED_UNWRAPPED_DATA_KEYS: Integer
+    MAX_CACHED_CURRENT_DATA_KEYS: Integer
 
     def self.encrypted_payload?: (untyped payload) -> bool
     def self.decrypt_payload_if_encrypted: (untyped payload, PayloadEncryptor? payload_encryptor) -> untyped
 
-    def initialize: (KeyProvider key_provider, ?data_key_refresh_interval_seconds: Numeric, ?logger: Logger) -> void
-    def encrypt: (String serialized_payload) -> Hash[String, Hash[String, untyped]]
+    def initialize: (KeyProvider key_provider, ?data_key_refresh_interval_seconds: Numeric, ?data_key_max_age_seconds: Numeric, ?logger: Logger) -> void
+    def get_key_name: (Hash[String, untyped] input) -> String
+    def encrypt_input: (String serialized_input) -> Hash[String, Hash[String, untyped]]
+    def encrypt: (String serialized_payload, String key_name) -> Hash[String, Hash[String, untyped]]
     def decrypt: (Hash[String, untyped] encrypted_payload) -> String
 
     private
 
-    def current_data_key: () -> DataKey
+    def current_data_key: (String key_name) -> DataKey
     def unwrap_data_key: (String key_id, String wrapped) -> String
     def monotonic_now: () -> Float
   end

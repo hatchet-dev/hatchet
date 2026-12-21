@@ -242,7 +242,7 @@ module Hatchet
                 "The `#{event_key}` event sets `encrypt_payload: true`, but no `payload_encryptor` is set on the client config."
         end
 
-        @config.payload_encryptor.encrypt(JSON.generate(payload))
+        @config.payload_encryptor.encrypt_input(JSON.generate(payload))
       end
 
       # Apply namespace to event key

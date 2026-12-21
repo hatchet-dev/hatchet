@@ -4,37 +4,66 @@ package encryption
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+var errNoWrappingKey = errors.New("no wrapping key")
 
 type xorKeyProvider struct {
 	wrappingKeysByID map[string]byte
 	currentKeyID     string
 }
 
-func (p xorKeyProvider) GenerateDataKey() (DataKey, error) {
+func (p xorKeyProvider) GenerateDataKey(_ string) (DataKey, error) {
 	plaintext := make([]byte, 32)
 	for i := range plaintext {
 		plaintext[i] = byte(i)
 	}
 
-	return DataKey{KeyID: p.currentKeyID, Plaintext: plaintext, Wrapped: p.xor(plaintext, p.currentKeyID)}, nil
+	wrapped, err := p.xor(plaintext, p.currentKeyID)
+
+	return DataKey{KeyID: p.currentKeyID, Plaintext: plaintext, Wrapped: wrapped}, err
 }
 
 func (p xorKeyProvider) UnwrapDataKey(keyID string, wrapped []byte) ([]byte, error) {
-	return p.xor(wrapped, keyID), nil
+	return p.xor(wrapped, keyID)
 }
 
-func (p xorKeyProvider) xor(data []byte, keyID string) []byte {
-	result := make([]byte, len(data))
-	for i, b := range data {
-		result[i] = b ^ p.wrappingKeysByID[keyID]
+func (p xorKeyProvider) xor(data []byte, keyID string) ([]byte, error) {
+	wrappingKey, ok := p.wrappingKeysByID[keyID]
+	if !ok {
+		return nil, errNoWrappingKey
 	}
 
-	return result
+	result := make([]byte, len(data))
+	for i, b := range data {
+		result[i] = b ^ wrappingKey
+	}
+
+	return result, nil
+}
+
+type perCustomerXorKeyProvider struct {
+	xorKeyProvider
+}
+
+func (p perCustomerXorKeyProvider) GetKeyName(input map[string]any) (string, error) {
+	customerID, ok := input["customer_id"].(string)
+	if !ok {
+		return "", errors.New("the input has no customer_id")
+	}
+
+	return customerID, nil
+}
+
+func (p perCustomerXorKeyProvider) GenerateDataKey(keyName string) (DataKey, error) {
+	return xorKeyProvider{p.wrappingKeysByID, keyName}.GenerateDataKey(keyName)
 }
 
 // decodeJSON turns an encrypted payload object into the form a task or client receives it in.
@@ -53,11 +82,11 @@ func decodeJSON(t *testing.T, value any) any {
 func TestPayloadEncryptedBeforeWrappingKeyRotationDecryptsAfterIt(t *testing.T) {
 	wrappingKeysByID := map[string]byte{"old": 0x11, "new": 0x22}
 
-	storedBeforeRotation, err := NewPayloadEncryptor(xorKeyProvider{wrappingKeysByID, "old"}).Encrypt([]byte(`{"summary": "before"}`))
+	storedBeforeRotation, err := NewPayloadEncryptor(xorKeyProvider{wrappingKeysByID, "old"}).EncryptInput([]byte(`{"summary": "before"}`))
 	require.NoError(t, err)
 
 	encryptorAfterRotation := NewPayloadEncryptor(xorKeyProvider{wrappingKeysByID, "new"})
-	storedAfterRotation, err := encryptorAfterRotation.Encrypt([]byte(`{"summary": "after"}`))
+	storedAfterRotation, err := encryptorAfterRotation.EncryptInput([]byte(`{"summary": "after"}`))
 	require.NoError(t, err)
 
 	assert.Equal(t, "new", storedAfterRotation[EncryptedPayloadKey].Kid)
@@ -69,6 +98,47 @@ func TestPayloadEncryptedBeforeWrappingKeyRotationDecryptsAfterIt(t *testing.T) 
 	decryptedAfterRotation, err := DecryptPayloadIfEncrypted(decodeJSON(t, storedAfterRotation), encryptorAfterRotation)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"summary": "after"}, decryptedAfterRotation)
+}
+
+func TestRevokingOneCustomersKeyStopsOnlyThatCustomerAtTheMaxAge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wrappingKeysByID := map[string]byte{"revoked": 0x11, "active": 0x22}
+		encryptor := NewPayloadEncryptor(perCustomerXorKeyProvider{xorKeyProvider{wrappingKeysByID: wrappingKeysByID}},
+			WithDataKeyRefreshInterval(time.Hour),
+			WithDataKeyMaxAge(2*time.Hour),
+		)
+		revokedInput := []byte(`{"customer_id": "revoked"}`)
+
+		encrypted, err := encryptor.EncryptInput(revokedInput)
+		require.NoError(t, err)
+
+		stored := decodeJSON(t, encrypted)
+		_, err = DecryptPayloadIfEncrypted(stored, encryptor)
+		require.NoError(t, err)
+
+		delete(wrappingKeysByID, "revoked")
+
+		time.Sleep(90 * time.Minute)
+
+		_, err = encryptor.EncryptInput(revokedInput)
+		require.NoError(t, err)
+
+		decrypted, err := DecryptPayloadIfEncrypted(stored, encryptor)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"customer_id": "revoked"}, decrypted)
+
+		time.Sleep(30 * time.Minute)
+
+		_, err = encryptor.EncryptInput(revokedInput)
+		require.ErrorIs(t, err, errNoWrappingKey)
+
+		_, err = DecryptPayloadIfEncrypted(stored, encryptor)
+		require.ErrorIs(t, err, errNoWrappingKey)
+
+		encryptedForActiveCustomer, err := encryptor.EncryptInput([]byte(`{"customer_id": "active"}`))
+		require.NoError(t, err)
+		assert.Equal(t, "active", encryptedForActiveCustomer[EncryptedPayloadKey].Kid)
+	})
 }
 
 func TestPayloadEncryptedByPythonSDKDecrypts(t *testing.T) {
@@ -90,7 +160,7 @@ func TestDecodeErrorOfEncryptedPayloadReportsNoPayloadData(t *testing.T) {
 	}
 
 	payloadEncryptor := NewPayloadEncryptor(xorKeyProvider{map[string]byte{"old": 0x11}, "old"})
-	encrypted, err := payloadEncryptor.Encrypt([]byte(`{"summary": "ANNA KARENINA", "count": 31415.9, "counts_by_name": {"ANNA KARENINA": "many"}}`))
+	encrypted, err := payloadEncryptor.EncryptInput([]byte(`{"summary": "ANNA KARENINA", "count": 31415.9, "counts_by_name": {"ANNA KARENINA": "many"}}`))
 	require.NoError(t, err)
 
 	var decoded summary

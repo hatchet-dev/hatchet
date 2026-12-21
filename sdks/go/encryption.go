@@ -13,7 +13,7 @@ import (
 type DataKey = encryption.DataKey
 
 // KeyProvider wraps and unwraps data keys with a key you control (e.g. a KMS key).
-// Both methods are called synchronously while tasks run and while clients wait for results,
+// Its methods are called synchronously while tasks run and while clients wait for results,
 // so give the KMS client a short timeout.
 //
 // Rotating the wrapping key: every encrypted payload stores the KeyID of the wrapping key its data key was wrapped with,
@@ -24,17 +24,30 @@ type DataKey = encryption.DataKey
 //     wait for run results) before any process starts wrapping with it.
 //   - Keep an old wrapping key usable for as long as Hatchet retains payloads encrypted under it.
 //     A payload whose wrapping key is deleted can never be decrypted.
-//   - A process keeps the data keys it has already unwrapped in memory, so disabling a wrapping key
-//     only stops a running process from decrypting data keys it has not seen yet.
+//   - A process keeps data keys in memory for up to their maximum age (see WithDataKeyMaxAge), so a running process
+//     can keep encrypting and decrypting for that long after a wrapping key is disabled.
 type KeyProvider = encryption.KeyProvider
+
+// KeyNameProvider can be implemented by a KeyProvider to choose which key encrypts each run, e.g. the key of the
+// customer the run belongs to. Every run uses the same key if the KeyProvider does not implement it.
+//
+// GetKeyName is called with the input when a run is triggered, and again on the worker to encrypt the outputs of the
+// run's tasks, so it must always return the same name for the same input. It is called with the payload when an
+// encrypted event is pushed. Return an error if the input does not identify a key: the run is then not triggered, or
+// its task fails before it starts.
+//
+// A GetKeyName method with a different signature is ignored, so check it at compile time:
+//
+//	var _ hatchet.KeyNameProvider = (*MyKeyProvider)(nil)
+type KeyNameProvider = encryption.KeyNameProvider
 
 // PayloadEncryptor encrypts task inputs and outputs with AES-256-GCM before they leave the process,
 // so the Hatchet engine only stores ciphertext.
 //
-// Each process generates one data key from the KeyProvider and reuses it for encryption. The first encryption
+// Each process generates one data key per key name (see KeyNameProvider) and reuses it for encryption. The first encryption
 // after the key is older than the data key refresh interval (one hour by default) generates a new one. If the
-// key provider fails then, the process logs the error and keeps the key it has for another refresh interval.
-// It only returns an error when it has no key yet.
+// key provider fails then, the process logs the error and keeps the key it has for another refresh interval,
+// until the key reaches its maximum age (two hours by default). After that, or when it has no key yet, it returns an error.
 //
 // Only the inputs of runs triggered through a workflow or standalone task declared with WithEncryptedPayloads
 // and their task outputs are encrypted. Inputs sent any other way (Client.Run with a workflow name, Crons().Create,
@@ -52,8 +65,7 @@ type KeyProvider = encryption.KeyProvider
 // ciphertext to another workflow. A task of any other workflow fails if one of those is encrypted.
 // Any task can read the result of a child it spawned.
 //
-// Decrypting costs one key provider call per data key the process has not seen before
-// (i.e. roughly one per producing process per refresh interval).
+// Decrypting costs one key provider call per data key the process has not unwrapped within the maximum age.
 //
 // Create one with NewPayloadEncryptor and pass it to NewClient with WithPayloadEncryptor.
 type PayloadEncryptor = encryption.PayloadEncryptor
@@ -81,12 +93,19 @@ func WithDataKeyRefreshInterval(interval time.Duration) PayloadEncryptorOption {
 	return encryption.WithDataKeyRefreshInterval(interval)
 }
 
+// WithDataKeyMaxAge sets how long a PayloadEncryptor can use a data key, for encryption or decryption, without the key
+// provider generating or unwrapping it again. This is how long a running process can keep using a wrapping key after
+// access to it is revoked. Zero calls the key provider for every payload. Defaults to two hours.
+func WithDataKeyMaxAge(maxAge time.Duration) PayloadEncryptorOption {
+	return encryption.WithDataKeyMaxAge(maxAge)
+}
+
 type clientPayloadEncryptor struct {
 	*PayloadEncryptor
 }
 
 func (e clientPayloadEncryptor) EncryptSerializedPayload(serializedPayload []byte) ([]byte, error) {
-	encryptedPayload, err := e.Encrypt(serializedPayload)
+	encryptedPayload, err := e.EncryptInput(serializedPayload)
 	if err != nil {
 		return nil, err
 	}

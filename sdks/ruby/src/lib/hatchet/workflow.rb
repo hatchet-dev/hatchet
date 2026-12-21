@@ -374,7 +374,7 @@ module Hatchet
     def encrypt_input_if_payloads_encrypted(input)
       return input if @payload_encryptor.nil?
 
-      @payload_encryptor.encrypt(JSON.generate(input))
+      @payload_encryptor.encrypt_input(JSON.generate(input))
     end
 
     # Pause this workflow. While paused, new runs of the workflow are queued but not started.

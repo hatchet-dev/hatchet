@@ -230,6 +230,7 @@ class Context:
         self._task_name = task_name
         self._worker_labels = worker_labels
         self._payload_encryptor = payload_encryptor
+        self._output_key_name: str | None = None
         self._on_slot_released: Callable[[], object] = lambda: None
 
     @property

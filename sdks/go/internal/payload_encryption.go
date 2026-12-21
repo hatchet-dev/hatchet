@@ -8,34 +8,49 @@ import (
 	"github.com/hatchet-dev/hatchet/sdks/go/internal/encryption"
 )
 
-func (w *workflowDeclarationImpl[I, O]) decodeWorkflowInput(ctx worker.HatchetContext, input *I) error {
+// decodeWorkflowInput decodes the run's input and returns the name of the key that encrypts the task's output, which
+// is empty if the workflow does not encrypt its payloads.
+func (w *workflowDeclarationImpl[I, O]) decodeWorkflowInput(ctx worker.HatchetContext, input *I) (string, error) {
 	if w.payloadEncryptor == nil {
 		if err := ctx.WorkflowInput(input); err != nil {
-			return err
+			return "", err
 		}
 
 		_, err := encryption.DecryptPayloadIfEncrypted(any(*input), nil)
 
-		return err
+		return "", err
 	}
 
 	var rawInput any
 	if err := ctx.WorkflowInput(&rawInput); err != nil {
-		return err
+		return "", err
 	}
 
 	w.warnIfInputIsPlainText(rawInput)
 
-	return encryption.DecodePayloadInto(rawInput, input, w.payloadEncryptor, true)
-}
-
-func (w *workflowDeclarationImpl[I, O]) decodeBatchInput(ctx worker.HatchetContext, input *I) error {
-	var rawInputsByMemberID map[string]any
-	if err := ctx.BatchInputInto(&rawInputsByMemberID); err != nil {
-		return err
+	serializedInput, err := encryption.SerializePayloadDecryptingIfEncrypted(rawInput, w.payloadEncryptor)
+	if err != nil {
+		return "", err
 	}
 
-	inputsByMemberID := make(map[string]any, len(rawInputsByMemberID))
+	outputKeyName, err := w.payloadEncryptor.GetKeyName(serializedInput)
+	if err != nil {
+		return "", err
+	}
+
+	return outputKeyName, encryption.DecodePayloadInto(json.RawMessage(serializedInput), input, nil, true)
+}
+
+// decodeBatchInput decodes the inputs of a batch and returns the name of the key that encrypts each member's output,
+// which is empty if the workflow does not encrypt its payloads.
+func (w *workflowDeclarationImpl[I, O]) decodeBatchInput(ctx worker.HatchetContext, input *I) (map[string]string, error) {
+	var rawInputsByMemberID map[string]any
+	if err := ctx.BatchInputInto(&rawInputsByMemberID); err != nil {
+		return nil, err
+	}
+
+	inputsByMemberID := make(map[string]json.RawMessage, len(rawInputsByMemberID))
+	outputKeyNamesByMemberID := make(map[string]string, len(rawInputsByMemberID))
 	anyInputIsEncrypted := false
 
 	for memberID, rawInput := range rawInputsByMemberID {
@@ -43,15 +58,22 @@ func (w *workflowDeclarationImpl[I, O]) decodeBatchInput(ctx worker.HatchetConte
 
 		anyInputIsEncrypted = anyInputIsEncrypted || encryption.IsEncryptedPayload(rawInput)
 
-		decryptedInput, err := encryption.DecryptPayloadIfEncrypted(rawInput, w.payloadEncryptor)
+		serializedInput, err := encryption.SerializePayloadDecryptingIfEncrypted(rawInput, w.payloadEncryptor)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
-		inputsByMemberID[memberID] = decryptedInput
+		if w.payloadEncryptor != nil {
+			outputKeyNamesByMemberID[memberID], err = w.payloadEncryptor.GetKeyName(serializedInput)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		inputsByMemberID[memberID] = serializedInput
 	}
 
-	return encryption.DecodePayloadInto(inputsByMemberID, input, nil, w.payloadEncryptor != nil || anyInputIsEncrypted)
+	return outputKeyNamesByMemberID, encryption.DecodePayloadInto(inputsByMemberID, input, nil, w.payloadEncryptor != nil || anyInputIsEncrypted)
 }
 
 func (w *workflowDeclarationImpl[I, O]) warnIfInputIsPlainText(rawInput any) {
@@ -74,7 +96,7 @@ func (w *workflowDeclarationImpl[I, O]) decodeTaskPayload(payload any, target an
 	return encryption.DecodePayloadInto(payload, target, w.payloadEncryptor, w.payloadEncryptor != nil)
 }
 
-func (w *workflowDeclarationImpl[I, O]) encryptTaskOutput(output any) (any, error) {
+func (w *workflowDeclarationImpl[I, O]) encryptTaskOutput(output any, keyName string) (any, error) {
 	if w.payloadEncryptor == nil {
 		return output, nil
 	}
@@ -90,7 +112,7 @@ func (w *workflowDeclarationImpl[I, O]) encryptTaskOutput(output any) (any, erro
 		return output, nil
 	}
 
-	encryptedOutput, err := w.payloadEncryptor.Encrypt(serializedOutput)
+	encryptedOutput, err := w.payloadEncryptor.Encrypt(serializedOutput, keyName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt task output: %w", err)
 	}
@@ -98,7 +120,7 @@ func (w *workflowDeclarationImpl[I, O]) encryptTaskOutput(output any) (any, erro
 	return encryptedOutput, nil
 }
 
-func (w *workflowDeclarationImpl[I, O]) encryptBatchTaskOutputs(outputs any) (any, error) {
+func (w *workflowDeclarationImpl[I, O]) encryptBatchTaskOutputs(outputs any, keyNamesByMemberID map[string]string) (any, error) {
 	outputsByMemberID, ok := outputs.(map[string]any)
 	if w.payloadEncryptor == nil || !ok {
 		return outputs, nil
@@ -107,7 +129,12 @@ func (w *workflowDeclarationImpl[I, O]) encryptBatchTaskOutputs(outputs any) (an
 	encryptedOutputsByMemberID := make(map[string]any, len(outputsByMemberID))
 
 	for memberID, output := range outputsByMemberID {
-		encryptedOutput, err := w.encryptTaskOutput(output)
+		keyName, ok := keyNamesByMemberID[memberID]
+		if !ok {
+			return nil, fmt.Errorf("failed to encrypt task output: %s is not a member of the batch", memberID)
+		}
+
+		encryptedOutput, err := w.encryptTaskOutput(output, keyName)
 		if err != nil {
 			return nil, err
 		}

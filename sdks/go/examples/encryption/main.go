@@ -45,7 +45,7 @@ func newKeyEncryptionCipher(keyID string) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-func (HardCodedKeyProvider) GenerateDataKey() (hatchet.DataKey, error) {
+func (HardCodedKeyProvider) GenerateDataKey(_ string) (hatchet.DataKey, error) {
 	gcm, err := newKeyEncryptionCipher(currentKeyEncryptionKeyID)
 	if err != nil {
 		return hatchet.DataKey{}, err

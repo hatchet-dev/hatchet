@@ -40,7 +40,7 @@ func NewAwsKmsKeyProvider(ctx context.Context, keyID string) (*AwsKmsKeyProvider
 	return &AwsKmsKeyProvider{keyID: keyID, kms: kms.NewFromConfig(awsConfig)}, nil
 }
 
-func (p *AwsKmsKeyProvider) GenerateDataKey() (hatchet.DataKey, error) {
+func (p *AwsKmsKeyProvider) GenerateDataKey(_ string) (hatchet.DataKey, error) {
 	response, err := p.kms.GenerateDataKey(context.Background(), &kms.GenerateDataKeyInput{
 		KeyId:   aws.String(p.keyID),
 		KeySpec: types.DataKeySpecAes256,

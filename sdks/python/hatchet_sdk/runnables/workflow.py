@@ -300,6 +300,14 @@ class BaseWorkflow(Generic[TWorkflowInput]):
         )
 
     def _get_workflow_input(self, ctx: Context) -> TWorkflowInput:
+        workflow_input: Any = ctx._workflow_input
+
+        if self._payload_encryptor is not None:
+            workflow_input = decrypt_payload_if_encrypted(
+                workflow_input, self._payload_encryptor
+            )
+            ctx._output_key_name = self._payload_encryptor.get_key_name(workflow_input)
+
         if self._config.input_validator is None:
             return cast("TWorkflowInput", None)
 
@@ -307,9 +315,7 @@ class BaseWorkflow(Generic[TWorkflowInput]):
             "TWorkflowInput",
             validate_payload(
                 self._config.input_validator,
-                decrypt_payload_if_encrypted(
-                    ctx._workflow_input, self._payload_encryptor
-                ),
+                decrypt_payload_if_encrypted(workflow_input, self._payload_encryptor),
                 hide_input_values_in_errors=self._config.encrypt_payloads
                 or is_encrypted_payload(ctx._workflow_input),
             ),
@@ -445,7 +451,7 @@ class BaseWorkflow(Generic[TWorkflowInput]):
             )
 
         if self._payload_encryptor is not None:
-            encrypted_input = self._payload_encryptor.encrypt(
+            encrypted_input = self._payload_encryptor.encrypt_input(
                 self._config.input_validator.dump_json(
                     input,
                     context=HATCHET_PYDANTIC_SENTINEL,

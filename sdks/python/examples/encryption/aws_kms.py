@@ -24,7 +24,7 @@ class AwsKmsKeyProvider(KeyProvider):
             ),
         )
 
-    def generate_data_key(self) -> DataKey:
+    def generate_data_key(self, key_name: str) -> DataKey:
         response = self.kms.generate_data_key(KeyId=self.key_id, KeySpec="AES_256")
 
         ## The response's `KeyId` is the ARN of the KMS key that wrapped the data key,

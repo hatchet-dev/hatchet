@@ -27,7 +27,7 @@ NONCE_LENGTH_BYTES = 12
 
 
 class HardCodedKeyProvider(KeyProvider):
-    def generate_data_key(self) -> DataKey:
+    def generate_data_key(self, key_name: str) -> DataKey:
         plaintext = AESGCM.generate_key(bit_length=256)
         nonce = os.urandom(NONCE_LENGTH_BYTES)
         key_encryption_key = HARD_CODED_KEY_ENCRYPTION_KEYS_BY_ID[

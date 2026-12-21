@@ -126,7 +126,7 @@ export class EventClient {
       );
     }
 
-    return this.config.payload_encryptor.encrypt(serializePayload(payload));
+    return this.config.payload_encryptor.encryptInput(serializePayload(payload));
   }
 
   async putLog(

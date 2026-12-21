@@ -36,7 +36,7 @@ type encryptedEventWaiterInput struct {
 
 type xorKeyProvider struct{}
 
-func (xorKeyProvider) GenerateDataKey() (hatchet.DataKey, error) {
+func (xorKeyProvider) GenerateDataKey(_ string) (hatchet.DataKey, error) {
 	plaintext := make([]byte, 32)
 	for i := range plaintext {
 		plaintext[i] = byte(i)

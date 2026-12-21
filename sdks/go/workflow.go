@@ -1145,7 +1145,7 @@ func (w *Workflow) encryptInput(input any) (any, error) {
 		return input, nil
 	}
 
-	return w.inputPayloadEncryptor.Encrypt(serializedInput)
+	return w.inputPayloadEncryptor.EncryptInput(serializedInput)
 }
 
 // RunMany executes multiple workflow instances with different inputs. The returned results are in the same order as the inputs.

@@ -430,7 +430,7 @@ export class BaseWorkflowDeclaration<
       );
     }
 
-    return payloadEncryptor.encrypt(serializePayload(input));
+    return payloadEncryptor.encryptInput(serializePayload(input));
   }
 
   /**

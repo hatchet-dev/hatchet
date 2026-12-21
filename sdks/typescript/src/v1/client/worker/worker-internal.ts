@@ -24,7 +24,6 @@ import HatchetPromise, { CancellationReason } from '@util/hatchet-promise/hatche
 import { actionMap, Logger, taskRunLog } from '@hatchet/util/logger';
 import { BaseWorkflowDeclaration, WorkflowDefinition, HatchetClient } from '@hatchet/v1';
 import { NonRetryableError, RetryAfterError } from '@hatchet/v1/task';
-import type { PayloadEncryptor } from '@hatchet/v1/encryption';
 import { decryptPayloadIfEncrypted, isEncryptedPayload } from '@hatchet/v1/encrypted-payload';
 
 import { WorkerLabels } from '@hatchet/clients/dispatcher/dispatcher-client';
@@ -231,7 +230,8 @@ export class InternalWorker {
             )) {
               inputsByTaskRunExternalId[taskRunExternalId] = await this.decryptTaskInput(
                 input,
-                ctx.payloadEncryptor,
+                ctx,
+                taskRunExternalId,
                 workflow.name
               );
             }
@@ -431,7 +431,8 @@ export class InternalWorker {
 
         const decryptedInput = await this.decryptTaskInput(
           context.input,
-          context.payloadEncryptor,
+          context,
+          taskRunExternalId,
           workflowNameFromAction(action)
         );
         if (decryptedInput !== context.input) {
@@ -476,7 +477,7 @@ export class InternalWorker {
           }
         }
 
-        return this.encryptOutputIfEnabled(result, context.payloadEncryptor);
+        return this.encryptOutputIfEnabled(result, context, taskRunExternalId);
       };
 
       const success = async (result: any) => {
@@ -643,9 +644,12 @@ export class InternalWorker {
 
   private async decryptTaskInput(
     input: unknown,
-    payloadEncryptor: PayloadEncryptor | undefined,
+    context: Context<any, any>,
+    taskRunExternalId: string,
     workflowName: string
   ): Promise<unknown> {
+    const { payloadEncryptor } = context;
+
     if (payloadEncryptor && !isEncryptedPayload(input) && Object.keys(input ?? {}).length > 0) {
       this.logger.warn(
         `\`${workflowName}\` sets \`encryptPayloads: true\`, but this run's input was sent in plain text. ` +
@@ -653,13 +657,23 @@ export class InternalWorker {
       );
     }
 
-    return decryptPayloadIfEncrypted(input, payloadEncryptor);
+    const decryptedInput = await decryptPayloadIfEncrypted(input, payloadEncryptor);
+
+    if (payloadEncryptor) {
+      context.outputKeyNamesByTaskRunExternalId[taskRunExternalId] =
+        await payloadEncryptor.getKeyName(decryptedInput);
+    }
+
+    return decryptedInput;
   }
 
   private async encryptOutputIfEnabled(
     output: unknown,
-    payloadEncryptor: PayloadEncryptor | undefined
+    context: Context<any, any>,
+    taskRunExternalId: string
   ): Promise<unknown> {
+    const { payloadEncryptor } = context;
+
     if (!payloadEncryptor || !output) {
       return output;
     }
@@ -675,8 +689,16 @@ export class InternalWorker {
       );
     }
 
+    const keyName = context.outputKeyNamesByTaskRunExternalId[taskRunExternalId];
+
+    if (keyName === undefined) {
+      throw new HatchetError(
+        `Failed to encrypt task output: no key was chosen from the input of task run ${taskRunExternalId}.`
+      );
+    }
+
     try {
-      return await payloadEncryptor.encrypt(serializedOutput);
+      return await payloadEncryptor.encrypt(serializedOutput, keyName);
     } catch (e) {
       throw new HatchetError(`Failed to encrypt task output: ${getErrorMessage(e)}`);
     }
@@ -745,7 +767,7 @@ export class InternalWorker {
         return undefined;
       }
 
-      await this.sendBatchCompleted(action, result, context.payloadEncryptor);
+      await this.sendBatchCompleted(action, result, context);
       return undefined;
     } catch (e: any) {
       this.logger.error(taskRunLog(taskName, actionId, `batch failed: ${e.message}`));
@@ -767,7 +789,7 @@ export class InternalWorker {
   private async sendBatchCompleted(
     action: Action,
     result: any,
-    payloadEncryptor: PayloadEncryptor | undefined
+    context: Context<any, any>
   ): Promise<void> {
     if (typeof result !== 'object' || result === null || Array.isArray(result)) {
       await this.sendBatchFailureForAll(
@@ -785,9 +807,7 @@ export class InternalWorker {
       try {
         completedItems.push({
           taskRunExternalId: id,
-          eventPayload: serializePayload(
-            await this.encryptOutputIfEnabled(output, payloadEncryptor)
-          ),
+          eventPayload: serializePayload(await this.encryptOutputIfEnabled(output, context, id)),
         });
       } catch (e: any) {
         failedItems.push({

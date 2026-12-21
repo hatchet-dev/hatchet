@@ -288,7 +288,7 @@ class Runner:
         return e.after_ms
 
     def task_run_callback(
-        self, action: Action, t: Task[TWorkflowInput, R]
+        self, action: Action, t: Task[TWorkflowInput, R], ctx: Context
     ) -> Callable[[asyncio.Task[Any]], None]:
         def inner_callback(task: asyncio.Task[Any]) -> None:
             self.cleanup_run_id(action.key)
@@ -329,7 +329,7 @@ class Runner:
                 return
 
             try:
-                output = self.serialize_output(t, output)
+                output = self.serialize_output(t, output, ctx._output_key_name)
 
                 self.event_queue.put(
                     ActionEvent(
@@ -472,9 +472,17 @@ class Runner:
 
     def _cast_input(
         self, task: Task[TWorkflowInput, R], input: JSONSerializableMapping
-    ) -> TWorkflowInput:
+    ) -> tuple[TWorkflowInput, str | None]:
+        payload_encryptor = task._workflow._payload_encryptor
+        decrypted_input: Any = input
+        key_name: str | None = None
+
+        if payload_encryptor is not None:
+            decrypted_input = decrypt_payload_if_encrypted(input, payload_encryptor)
+            key_name = payload_encryptor.get_key_name(decrypted_input)
+
         if not task._workflow.input_validator:
-            return cast("TWorkflowInput", None)
+            return cast("TWorkflowInput", None), key_name
 
         if (
             task._workflow._config.encrypt_payloads
@@ -486,16 +494,18 @@ class Runner:
                 "Only inputs sent through a workflow or task object declared with `encrypt_payloads=True` are encrypted."
             )
 
-        return validate_payload(
+        validated_input = validate_payload(
             task._workflow.input_validator,
-            decrypt_payload_if_encrypted(input, task._workflow._payload_encryptor),
+            decrypt_payload_if_encrypted(decrypted_input, payload_encryptor),
             hide_input_values_in_errors=task._workflow._config.encrypt_payloads
             or is_encrypted_payload(input),
         )
 
+        return validated_input, key_name
+
     def _create_batch_input(
         self, task: Task[TWorkflowInput, R], action: Action
-    ) -> dict[BatchMemberId, TWorkflowInput]:
+    ) -> dict[BatchMemberId, tuple[TWorkflowInput, str | None]]:
         if not action.batch_items:
             return {}
 
@@ -532,7 +542,13 @@ class Runner:
         self._start_counting_slots(action.key, {"default": 1})
 
         try:
-            task_inputs = self._create_batch_input(task, action)
+            inputs_and_key_names = self._create_batch_input(task, action)
+            task_inputs = {
+                i: task_input for i, (task_input, _) in inputs_and_key_names.items()
+            }
+            key_names = {
+                i: key_name for i, (_, key_name) in inputs_and_key_names.items()
+            }
 
             if task._is_async_function:
                 outputs = await cast("Any", task._fn)(task_inputs, context)
@@ -550,8 +566,11 @@ class Runner:
 
             if broadcast:
                 try:
-                    serialized = self.serialize_output(task, outputs)
-                    if not serialized:
+                    serialized_by_key_name = {
+                        key_name: self.serialize_output(task, outputs, key_name)
+                        for key_name in set(key_names.values())
+                    }
+                    if not all(serialized_by_key_name.values()):
                         raise ValueError(
                             f"Batch task {action_id} returned empty broadcast output"
                         )
@@ -582,7 +601,8 @@ class Runner:
                             type=STEP_EVENT_TYPE_COMPLETED,
                             items=[
                                 BatchEventItem(
-                                    task_run_external_id=ext_id, payload=serialized
+                                    task_run_external_id=ext_id,
+                                    payload=serialized_by_key_name[key_names[ext_id]],
                                 )
                                 for ext_id in action.batch_items
                             ],
@@ -613,7 +633,9 @@ class Runner:
 
                 for task_run_external_id, output in outputs_by_task_run_id.items():
                     try:
-                        serialized = self.serialize_output(task, output)
+                        serialized = self.serialize_output(
+                            task, output, key_names[task_run_external_id]
+                        )
                         if not serialized:
                             raise ValueError(
                                 f"Batch task {action_id} has task run id {task_run_external_id} with empty output"
@@ -866,7 +888,7 @@ class Runner:
                 self.async_wrapped_action_func(context, action_func, action)
             )
 
-            task.add_done_callback(self.task_run_callback(action, action_func))
+            task.add_done_callback(self.task_run_callback(action, action_func, context))
             self.tasks[action.key] = task
             self._start_counting_slots(action.key, action_func._slot_requests)
 
@@ -948,6 +970,7 @@ class Runner:
         self,
         task: Task[Any, Any],
         output: Any,  # noqa: ANN401
+        key_name: str | None,
     ) -> str | None:
         if not output:
             return None
@@ -993,9 +1016,14 @@ class Runner:
         if payload_encryptor is None:
             return serialized_output
 
+        if key_name is None:
+            raise IllegalTaskOutputError(
+                "Failed to encrypt task output: no key was chosen from the task's input."
+            )
+
         try:
             return json.dumps(
-                payload_encryptor.encrypt(serialized_output.encode("utf-8"))
+                payload_encryptor.encrypt(serialized_output.encode("utf-8"), key_name)
             )
         except Exception as e:
             raise IllegalTaskOutputError(f"Failed to encrypt task output: {e}") from e

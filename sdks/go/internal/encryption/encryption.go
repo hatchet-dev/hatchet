@@ -22,12 +22,15 @@ import (
 const (
 	EncryptedPayloadKey = "__hatchet_encrypted_payload"
 
+	defaultKeyName                 = "default"
 	encryptedPayloadVersion        = 1
 	encryptedPayloadAlgorithm      = "AES-256-GCM"
 	aesGCMNonceLengthBytes         = 12
 	aes256KeyLengthBytes           = 32
 	maxCachedUnwrappedDataKeys     = 1000
+	maxCachedCurrentDataKeys       = 1000
 	defaultDataKeyRefreshInterval  = time.Hour
+	defaultDataKeyMaxAge           = 2 * time.Hour
 	payloadDecryptionErrorMessage  = "Received an encrypted payload, but no payload encryptor is set on the client (hatchet.WithPayloadEncryptor), or the task reading it belongs to a workflow that does not set hatchet.WithEncryptedPayloads()."
 	HiddenDecodeErrorMessageFormat = "failed to decode payload: %T. The message is omitted because the payload is encrypted"
 )
@@ -42,13 +45,21 @@ type DataKey struct {
 
 // KeyProvider is documented on hatchet.KeyProvider.
 type KeyProvider interface {
-	// GenerateDataKey generates a new data key and wraps it with the current wrapping key.
+	// GenerateDataKey generates a new data key and wraps it with the current wrapping key for keyName, which is the
+	// name that KeyNameProvider.GetKeyName returned, or "default" if the key provider does not implement it.
 	// The returned KeyID is the id of the wrapping key.
-	GenerateDataKey() (DataKey, error)
+	GenerateDataKey(keyName string) (DataKey, error)
 
 	// UnwrapDataKey unwraps a data key with the wrapping key it was wrapped with, which is not necessarily
 	// the current one. keyID is the KeyID that GenerateDataKey returned when the data key was generated.
 	UnwrapDataKey(keyID string, wrapped []byte) ([]byte, error)
+}
+
+// KeyNameProvider is documented on hatchet.KeyNameProvider.
+type KeyNameProvider interface {
+	// GetKeyName returns the name that is passed to GenerateDataKey. The name is not sent to Hatchet.
+	// input is decoded from JSON, and is nil if it is not a JSON object.
+	GetKeyName(input map[string]any) (string, error)
 }
 
 // EncryptedPayload is the value stored under the "__hatchet_encrypted_payload" key of an encrypted payload.
@@ -68,16 +79,28 @@ type unwrappedDataKeyCacheKey struct {
 	wrapped string
 }
 
+type currentDataKey struct {
+	mu                      sync.Mutex
+	dataKey                 *DataKey
+	createdAt               time.Time
+	lastGenerationAttemptAt time.Time
+}
+
+type unwrappedDataKey struct {
+	plaintext   []byte
+	unwrappedAt time.Time
+}
+
 // PayloadEncryptor is documented on hatchet.PayloadEncryptor.
 type PayloadEncryptor struct {
 	keyProvider            KeyProvider
 	dataKeyRefreshInterval time.Duration
+	dataKeyMaxAge          time.Duration
 
-	currentDataKeyMu        sync.Mutex
-	currentDataKey          *DataKey
-	currentDataKeyCreatedAt time.Time
+	currentDataKeysMu        sync.Mutex
+	currentDataKeysByKeyName *lru.Cache[string, *currentDataKey]
 
-	unwrappedDataKeys *lru.Cache[unwrappedDataKeyCacheKey, []byte]
+	unwrappedDataKeys *lru.Cache[unwrappedDataKeyCacheKey, unwrappedDataKey]
 }
 
 // PayloadEncryptorOption configures a PayloadEncryptor.
@@ -91,17 +114,32 @@ func WithDataKeyRefreshInterval(interval time.Duration) PayloadEncryptorOption {
 	}
 }
 
+// WithDataKeyMaxAge sets how long a data key can be used without the key provider generating or unwrapping it again.
+// Defaults to two hours.
+func WithDataKeyMaxAge(maxAge time.Duration) PayloadEncryptorOption {
+	return func(e *PayloadEncryptor) {
+		e.dataKeyMaxAge = maxAge
+	}
+}
+
 // NewPayloadEncryptor creates a PayloadEncryptor that generates and unwraps data keys with keyProvider.
 func NewPayloadEncryptor(keyProvider KeyProvider, options ...PayloadEncryptorOption) *PayloadEncryptor {
-	unwrappedDataKeys, err := lru.New[unwrappedDataKeyCacheKey, []byte](maxCachedUnwrappedDataKeys)
+	unwrappedDataKeys, err := lru.New[unwrappedDataKeyCacheKey, unwrappedDataKey](maxCachedUnwrappedDataKeys)
+	if err != nil {
+		panic(err)
+	}
+
+	currentDataKeysByKeyName, err := lru.New[string, *currentDataKey](maxCachedCurrentDataKeys)
 	if err != nil {
 		panic(err)
 	}
 
 	e := &PayloadEncryptor{
-		keyProvider:            keyProvider,
-		dataKeyRefreshInterval: defaultDataKeyRefreshInterval,
-		unwrappedDataKeys:      unwrappedDataKeys,
+		keyProvider:              keyProvider,
+		dataKeyRefreshInterval:   defaultDataKeyRefreshInterval,
+		dataKeyMaxAge:            defaultDataKeyMaxAge,
+		currentDataKeysByKeyName: currentDataKeysByKeyName,
+		unwrappedDataKeys:        unwrappedDataKeys,
 	}
 
 	for _, option := range options {
@@ -111,10 +149,39 @@ func NewPayloadEncryptor(keyProvider KeyProvider, options ...PayloadEncryptorOpt
 	return e
 }
 
-// Encrypt encrypts a serialized JSON payload and returns the encrypted payload object,
+// GetKeyName returns the name of the key that the key provider chooses for a run's serialized input or an event's
+// serialized payload.
+func (e *PayloadEncryptor) GetKeyName(serializedInput []byte) (string, error) {
+	keyNameProvider, ok := e.keyProvider.(KeyNameProvider)
+	if !ok {
+		return defaultKeyName, nil
+	}
+
+	var input any
+	if err := json.Unmarshal(serializedInput, &input); err != nil {
+		return "", fmt.Errorf(HiddenDecodeErrorMessageFormat, err)
+	}
+
+	inputObject, _ := input.(map[string]any)
+
+	return keyNameProvider.GetKeyName(inputObject)
+}
+
+// EncryptInput encrypts a run's serialized input or an event's serialized payload with the key that the key provider
+// chooses for it.
+func (e *PayloadEncryptor) EncryptInput(serializedInput []byte) (map[string]EncryptedPayload, error) {
+	keyName, err := e.GetKeyName(serializedInput)
+	if err != nil {
+		return nil, err
+	}
+
+	return e.Encrypt(serializedInput, keyName)
+}
+
+// Encrypt encrypts a serialized JSON payload with the key named keyName and returns the encrypted payload object,
 // which serializes to {"__hatchet_encrypted_payload": {...}}.
-func (e *PayloadEncryptor) Encrypt(serializedPayload []byte) (map[string]EncryptedPayload, error) {
-	dataKey, err := e.getCurrentDataKey()
+func (e *PayloadEncryptor) Encrypt(serializedPayload []byte, keyName string) (map[string]EncryptedPayload, error) {
+	dataKey, err := e.getCurrentDataKey(keyName)
 	if err != nil {
 		return nil, err
 	}
@@ -182,8 +249,10 @@ func (e *PayloadEncryptor) Decrypt(encryptedPayload EncryptedPayload) ([]byte, e
 func (e *PayloadEncryptor) unwrapDataKey(keyID string, wrapped []byte) ([]byte, error) {
 	cacheKey := unwrappedDataKeyCacheKey{keyID: keyID, wrapped: string(wrapped)}
 
-	if plaintext, ok := e.unwrappedDataKeys.Get(cacheKey); ok {
-		return plaintext, nil
+	now := time.Now()
+
+	if cached, ok := e.unwrappedDataKeys.Get(cacheKey); ok && now.Sub(cached.unwrappedAt) < e.dataKeyMaxAge {
+		return cached.plaintext, nil
 	}
 
 	plaintext, err := e.keyProvider.UnwrapDataKey(keyID, wrapped)
@@ -191,39 +260,59 @@ func (e *PayloadEncryptor) unwrapDataKey(keyID string, wrapped []byte) ([]byte, 
 		return nil, err
 	}
 
-	e.unwrappedDataKeys.Add(cacheKey, plaintext)
+	e.unwrappedDataKeys.Add(cacheKey, unwrappedDataKey{plaintext: plaintext, unwrappedAt: now})
 
 	return plaintext, nil
 }
 
-func (e *PayloadEncryptor) getCurrentDataKey() (DataKey, error) {
-	e.currentDataKeyMu.Lock()
-	defer e.currentDataKeyMu.Unlock()
+func (e *PayloadEncryptor) getCurrentDataKey(keyName string) (DataKey, error) {
+	current := e.currentDataKeyForKeyName(keyName)
 
-	if e.currentDataKey != nil && time.Since(e.currentDataKeyCreatedAt) < e.dataKeyRefreshInterval {
-		return *e.currentDataKey, nil
+	current.mu.Lock()
+	defer current.mu.Unlock()
+
+	now := time.Now()
+	isUsable := current.dataKey != nil && now.Sub(current.createdAt) < e.dataKeyMaxAge
+
+	if isUsable && now.Sub(current.lastGenerationAttemptAt) < e.dataKeyRefreshInterval {
+		return *current.dataKey, nil
 	}
 
-	dataKey, err := e.keyProvider.GenerateDataKey()
+	current.lastGenerationAttemptAt = now
+
+	dataKey, err := e.keyProvider.GenerateDataKey(keyName)
 	if err == nil && len(dataKey.Plaintext) != aes256KeyLengthBytes {
 		err = fmt.Errorf("the key provider generated a %d-byte data key, but AES-256-GCM needs a %d-byte key", len(dataKey.Plaintext), aes256KeyLengthBytes)
 	}
 
 	if err != nil {
-		if e.currentDataKey == nil {
+		if !isUsable {
 			return DataKey{}, err
 		}
 
-		log.Error().Err(err).Msg("failed to generate a new data key, so the current one stays in use for another refresh interval")
-		e.currentDataKeyCreatedAt = time.Now()
+		log.Error().Err(err).Msg("failed to generate a new data key, so the current one stays in use until the next attempt or until it reaches its maximum age")
 
-		return *e.currentDataKey, nil
+		return *current.dataKey, nil
 	}
 
-	e.currentDataKey = &dataKey
-	e.currentDataKeyCreatedAt = time.Now()
+	current.dataKey = &dataKey
+	current.createdAt = now
 
 	return dataKey, nil
+}
+
+func (e *PayloadEncryptor) currentDataKeyForKeyName(keyName string) *currentDataKey {
+	e.currentDataKeysMu.Lock()
+	defer e.currentDataKeysMu.Unlock()
+
+	if current, ok := e.currentDataKeysByKeyName.Get(keyName); ok {
+		return current
+	}
+
+	current := &currentDataKey{}
+	e.currentDataKeysByKeyName.Add(keyName, current)
+
+	return current
 }
 
 func newAESGCM(key []byte) (cipher.AEAD, error) {

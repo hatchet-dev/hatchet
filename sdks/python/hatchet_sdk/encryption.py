@@ -4,10 +4,10 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from base64 import b64decode, b64encode
+from collections import OrderedDict
 from datetime import timedelta
-from functools import lru_cache
 from importlib.util import find_spec
-from typing import Any, Literal, TypeGuard, TypeVar
+from typing import Any, Literal, NamedTuple, TypeGuard, TypeVar
 
 from pydantic import (
     BaseModel,
@@ -26,6 +26,7 @@ TPayload = TypeVar("TPayload")
 AES_GCM_NONCE_LENGTH_BYTES = 12
 AES_256_KEY_LENGTH_BYTES = 32
 MAX_CACHED_UNWRAPPED_DATA_KEYS = 1000
+MAX_CACHED_CURRENT_DATA_KEYS = 1000
 
 
 class DataKey(BaseModel):
@@ -53,10 +54,23 @@ class EncryptedPayload(BaseModel):
     ct: str
 
 
+class UnwrappedDataKey(NamedTuple):
+    plaintext: bytes
+    unwrapped_at_monotonic: float
+
+
+class CurrentDataKey:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.data_key: DataKey | None = None
+        self.created_at_monotonic = 0.0
+        self.last_generation_attempt_at_monotonic = 0.0
+
+
 class KeyProvider(ABC):
     """
     Wraps and unwraps data keys with a key the customer controls (e.g. a KMS key).
-    Both methods are called synchronously, including on the worker's event loop, so give the KMS client a short timeout.
+    All of its methods are called synchronously, including on the worker's event loop, so give the KMS client a short timeout.
 
     Rotating the wrapping key: every encrypted payload stores the `key_id` of the wrapping key its data key was wrapped with,
     and Hatchet never re-encrypts a stored payload. To rotate, return the new wrapping key's id from `generate_data_key`
@@ -66,14 +80,30 @@ class KeyProvider(ABC):
       wait for run results) before any process starts wrapping with it.
     - Keep an old wrapping key usable for as long as Hatchet retains payloads encrypted under it.
       A payload whose wrapping key is deleted can never be decrypted.
-    - A process keeps the data keys it has already unwrapped in memory, so disabling a wrapping key
-      only stops a running process from decrypting data keys it has not seen yet.
+    - A process keeps data keys in memory for up to the encryptor's `data_key_max_age`, so a running process can
+      keep encrypting and decrypting for that long after a wrapping key is disabled.
     """
 
-    @abstractmethod
-    def generate_data_key(self) -> DataKey:
+    def get_key_name(self, input: dict[str, Any]) -> str:  # noqa: ARG002
         """
-        Generate a new data key and wrap it with the current wrapping key.
+        Choose which key encrypts a run, e.g. the id of the customer the run belongs to. Every run uses the same key by default.
+
+        Called with the input when a run is triggered, and again on the worker to encrypt the outputs of the run's tasks,
+        so it must always return the same name for the same input. Called with the payload when an encrypted event is pushed.
+        Raise if the input does not identify a key: the run is then not triggered, or its task fails before it starts.
+
+        :param input: The run's input or the event's payload, as decoded from JSON.
+
+        :return: The name that is passed to `generate_data_key`. It is not sent to Hatchet.
+        """
+        return "default"
+
+    @abstractmethod
+    def generate_data_key(self, key_name: str) -> DataKey:
+        """
+        Generate a new data key and wrap it with the current wrapping key for `key_name`.
+
+        :param key_name: The name that `get_key_name` returned.
 
         :return: The data key, with the id of the wrapping key as its `key_id`.
         """
@@ -94,9 +124,10 @@ class PayloadEncryptor:
     """
     Encrypts task inputs and outputs with AES-256-GCM before they leave the process, so the Hatchet engine only stores ciphertext.
 
-    Each process generates one data key from the `KeyProvider` and reuses it for encryption. The first encryption
+    Each process generates one data key per key name (see `KeyProvider.get_key_name`) and reuses it for encryption. The first encryption
     after the key is `data_key_refresh_interval` old generates a new one. If the key provider fails then, the process
-    logs the error and keeps the key it has for another `data_key_refresh_interval`. It only raises when it has no key yet.
+    logs the error and keeps the key it has for another `data_key_refresh_interval`, until the key is `data_key_max_age` old.
+    After that, or when it has no key yet, it raises.
 
     Only the inputs of runs triggered through a workflow or task object declared with `encrypt_payloads=True` and their task outputs
     are encrypted. Inputs sent any other way (`runs.create`, `crons.create`,
@@ -113,11 +144,13 @@ class PayloadEncryptor:
     so that the engine cannot get a decrypted value back in a plain text output by sending a ciphertext to another workflow.
     A task of any other workflow fails if one of those is encrypted. Any task can read the result of a child it spawned.
 
-    Decrypting costs one key provider call per data key the process has not seen before
-    (i.e. roughly one per producing process per `data_key_refresh_interval`).
+    Decrypting costs one key provider call per data key the process has not unwrapped in the last `data_key_max_age`.
 
     :param key_provider: The provider that generates and unwraps data keys, e.g. with the customer's KMS.
     :param data_key_refresh_interval: How long to use a data key for encryption before generating a new one.
+    :param data_key_max_age: How long a data key can be used, for encryption or decryption, without the key provider generating or
+        unwrapping it again. This is how long a running process can keep using a wrapping key after access to it is revoked.
+        Zero calls the key provider for every payload.
 
     :raises ImportError: If the `encryption` extra is not installed.
     """
@@ -126,6 +159,7 @@ class PayloadEncryptor:
         self,
         key_provider: KeyProvider,
         data_key_refresh_interval: timedelta = timedelta(hours=1),
+        data_key_max_age: timedelta = timedelta(hours=2),
     ) -> None:
         if find_spec("cryptography") is None:
             raise ImportError(
@@ -133,20 +167,40 @@ class PayloadEncryptor:
             )
 
         self._key_provider = key_provider
-        self._data_key_refresh_interval = data_key_refresh_interval
+        self._data_key_refresh_interval_seconds = (
+            data_key_refresh_interval.total_seconds()
+        )
+        self._data_key_max_age_seconds = data_key_max_age.total_seconds()
 
-        self._current_data_key_lock = threading.Lock()
-        self._current_data_key: DataKey | None = None
-        self._current_data_key_created_at_monotonic = 0.0
-
-        self._unwrap_data_key = lru_cache(maxsize=MAX_CACHED_UNWRAPPED_DATA_KEYS)(
-            key_provider.unwrap_data_key
+        self._current_data_keys_lock = threading.Lock()
+        self._current_data_keys_by_key_name: OrderedDict[str, CurrentDataKey] = (
+            OrderedDict()
         )
 
-    def encrypt(self, serialized_payload: bytes) -> dict[str, Any]:
+        self._unwrapped_data_keys_lock = threading.Lock()
+        self._unwrapped_data_keys: OrderedDict[tuple[str, bytes], UnwrappedDataKey] = (
+            OrderedDict()
+        )
+
+    def get_key_name(self, input: dict[str, Any]) -> str:
+        key_name = self._key_provider.get_key_name(input)
+
+        if not isinstance(key_name, str):
+            raise TypeError(
+                f"`get_key_name` must return a string, but it returned a value of type {type(key_name).__name__}"
+            )
+
+        return key_name
+
+    def encrypt_input(self, serialized_input: bytes) -> dict[str, Any]:
+        return self.encrypt(
+            serialized_input, self.get_key_name(json.loads(serialized_input))
+        )
+
+    def encrypt(self, serialized_payload: bytes, key_name: str) -> dict[str, Any]:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-        data_key = self._get_current_data_key()
+        data_key = self._get_current_data_key(key_name)
         nonce = os.urandom(AES_GCM_NONCE_LENGTH_BYTES)
 
         return {
@@ -173,30 +227,74 @@ class PayloadEncryptor:
             None,
         )
 
-    def _get_current_data_key(self) -> DataKey:
-        with self._current_data_key_lock:
+    def _get_current_data_key(self, key_name: str) -> DataKey:
+        with self._current_data_keys_lock:
+            current = self._current_data_keys_by_key_name.setdefault(
+                key_name, CurrentDataKey()
+            )
+            self._current_data_keys_by_key_name.move_to_end(key_name)
+
+            if len(self._current_data_keys_by_key_name) > MAX_CACHED_CURRENT_DATA_KEYS:
+                self._current_data_keys_by_key_name.popitem(last=False)
+
+        with current.lock:
+            now = time.monotonic()
+            usable_data_key = (
+                current.data_key
+                if now - current.created_at_monotonic < self._data_key_max_age_seconds
+                else None
+            )
+
             if (
-                self._current_data_key is None
-                or time.monotonic() - self._current_data_key_created_at_monotonic
-                >= self._data_key_refresh_interval.total_seconds()
+                usable_data_key is not None
+                and now - current.last_generation_attempt_at_monotonic
+                < self._data_key_refresh_interval_seconds
             ):
-                try:
-                    data_key = self._key_provider.generate_data_key()
-                except Exception:
-                    if self._current_data_key is None:
-                        raise
+                return usable_data_key
 
-                    logger.exception(
-                        "failed to generate a new data key, so the current one stays in use for another refresh interval"
-                    )
-                    self._current_data_key_created_at_monotonic = time.monotonic()
+            current.last_generation_attempt_at_monotonic = now
 
-                    return self._current_data_key
+            try:
+                data_key = self._key_provider.generate_data_key(key_name)
+            except Exception:
+                if usable_data_key is None:
+                    raise
 
-                self._current_data_key = data_key
-                self._current_data_key_created_at_monotonic = time.monotonic()
+                logger.exception(
+                    "failed to generate a new data key, so the current one stays in use until the next attempt or until it reaches its maximum age"
+                )
 
-            return self._current_data_key
+                return usable_data_key
+
+            current.data_key = data_key
+            current.created_at_monotonic = now
+
+            return data_key
+
+    def _unwrap_data_key(self, key_id: str, wrapped: bytes) -> bytes:
+        cache_key = (key_id, wrapped)
+        now = time.monotonic()
+
+        with self._unwrapped_data_keys_lock:
+            cached = self._unwrapped_data_keys.get(cache_key)
+
+            if (
+                cached is not None
+                and now - cached.unwrapped_at_monotonic < self._data_key_max_age_seconds
+            ):
+                self._unwrapped_data_keys.move_to_end(cache_key)
+                return cached.plaintext
+
+        plaintext = self._key_provider.unwrap_data_key(key_id, wrapped)
+
+        with self._unwrapped_data_keys_lock:
+            self._unwrapped_data_keys[cache_key] = UnwrappedDataKey(plaintext, now)
+            self._unwrapped_data_keys.move_to_end(cache_key)
+
+            if len(self._unwrapped_data_keys) > MAX_CACHED_UNWRAPPED_DATA_KEYS:
+                self._unwrapped_data_keys.popitem(last=False)
+
+        return plaintext
 
 
 def is_encrypted_payload(payload: JsonValue) -> TypeGuard[dict[str, Any]]:

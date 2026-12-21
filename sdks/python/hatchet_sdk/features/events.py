@@ -198,7 +198,7 @@ class EventClient(BaseRestClient):
                 )
 
             payload_str = json.dumps(
-                self.client_config.payload_encryptor.encrypt(
+                self.client_config.payload_encryptor.encrypt_input(
                     payload_str.encode("utf-8")
                 )
             )
