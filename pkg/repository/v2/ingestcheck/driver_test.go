@@ -10,13 +10,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/rs/zerolog"
 
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	v2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
-	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
+	"github.com/hatchet-dev/hatchet/pkg/testing/harnessv2"
 )
 
 // Driver is what the checks do to the ingestion layer: the commands a client and a worker cause,
@@ -110,59 +107,28 @@ type parentLog struct {
 	spawned  int32
 }
 
-func newViewControllerDriver(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (*viewControllerDriver, error) {
-	l := zerolog.Nop()
-	// no pub/sub: the wake-ups are not published, and nothing tails the log here
-	repo := v2.NewRepository(pool, nil, &l)
-
-	// placing a namespace is the scheduler's job (ownership.go); no scheduler runs here
-	if _, err := sqlcv2.New().AssignNamespace(ctx, pool, sqlcv2.AssignNamespaceParams{TenantID: tenantID, Namespace: namespace}); err != nil {
-		return nil, fmt.Errorf("could not place the namespace: %w", err)
-	}
-
-	if err := repo.Partitions().Refresh(ctx); err != nil {
-		return nil, err
-	}
-
-	// the daily partitions of the finalized view and the event list are the scheduler's job too
-	if err := repo.Scheduler().EnsureFinalizedPartitions(ctx); err != nil {
-		return nil, err
-	}
-
+func newViewControllerDriver(h *harnessv2.Harness) *viewControllerDriver {
 	return &viewControllerDriver{
-		tenantID:  tenantID,
-		pool:      pool,
-		repo:      repo,
+		tenantID:  h.TenantID,
+		pool:      h.Pool,
+		repo:      h.Repo,
 		processID: uuid.New(),
 		workerID:  uuid.New(),
 		durable:   make(map[uuid.UUID]bool),
 		waiter:    make(map[uuid.UUID]*v2.Waiter),
 		parents:   make(map[uuid.UUID]*parentLog),
 		streams:   make(map[uuid.UUID]bool),
-	}, nil
+	}
 }
 
 func (d *viewControllerDriver) RegisterTask(ctx context.Context, def TaskDef) error {
-	var triggers []string
-
+	opts := harnessv2.TaskOpts(def.Name, def.Durable)
+	opts.DefaultPriority = max(def.Priority, 1)
 	if def.EventKey != "" {
-		triggers = []string{def.EventKey}
+		opts.EventTriggers = []string{def.EventKey}
 	}
 
-	_, err := d.repo.Configs().PutTaskConfig(ctx, d.tenantID, namespace, v2.PutTaskConfigOpts{
-		Name:            def.Name,
-		Checksum:        uuid.NewString(),
-		DefaultPriority: max(def.Priority, 1),
-		Sticky:          sqlcv2.V2StickyStrategyNONE,
-		EventTriggers:   triggers,
-		TaskConfigOpts: v2.TaskConfigOpts{
-			ActionID:         "action:" + def.Name,
-			IsDurable:        def.Durable,
-			ScheduleTimeout:  5 * time.Minute,
-			ExecutionTimeout: time.Minute,
-		},
-	})
-
+	_, err := d.repo.Configs().PutTaskConfig(ctx, d.tenantID, namespace, opts)
 	return err
 }
 
@@ -213,8 +179,23 @@ func (d *viewControllerDriver) PushEvent(ctx context.Context, key string, payloa
 	return res, nil
 }
 
+// Assign supplies the worker report's precondition without adding scheduler events to the
+// ingestion log or starting a durable invocation.
 func (d *viewControllerDriver) Assign(ctx context.Context, task uuid.UUID) error {
-	return v2test.Assign(ctx, d.pool, d.tenantID, task, d.workerID)
+	tag, err := d.pool.Exec(ctx, `
+		UPDATE v2_active_runs
+		SET status = 'ASSIGNED', worker_id = $3, assigned_at = now()
+		WHERE id = $1 AND tenant_id = $2 AND status = 'QUEUED'`, task, d.tenantID, d.workerID)
+
+	if err != nil {
+		return err
+	}
+
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("task %s is not QUEUED", task)
+	}
+
+	return nil
 }
 
 // Start is the dispatcher's start with no start linger: StartTask without an attempt (the SDK
@@ -352,23 +333,7 @@ func (d *viewControllerDriver) spawn(ctx context.Context, parent uuid.UUID, star
 	return Spawned{TaskID: childID, NodeID: nodeID}, nil
 }
 
-// RegisterWorker is the dispatcher's Register (internal/services/dispatcher/v2/server.go). A worker
-// row references its tenant's, which opting in to v2 creates.
 func (d *viewControllerDriver) RegisterWorker(ctx context.Context, name string) (uuid.UUID, error) {
-	now := pgtype.Timestamptz{Time: time.Now(), Valid: true}
-
-	err := sqlcv2.New().UpsertTenant(ctx, d.pool, sqlcv2.UpsertTenantParams{
-		ID:        d.tenantID,
-		CreatedAt: now,
-		UpdatedAt: now,
-		Name:      "tenant",
-		Slug:      d.tenantID.String(),
-	})
-
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("could not create the tenant: %w", err)
-	}
-
 	return d.repo.Views().RegisterWorker(ctx, d.tenantID, namespace, v2.CreateWorkerOpts{
 		Name:      name,
 		ProcessID: d.processID,

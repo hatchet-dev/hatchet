@@ -25,16 +25,6 @@ import (
 // placement) against Postgres with the v2 schema. Each test starts its own database, so the
 // owners of the 64 partitions in one test cannot leak into another.
 
-func startPostgres(t testing.TB) *pgxpool.Pool {
-	t.Helper()
-
-	pool, stop, err := v2test.Start(context.Background(), false)
-	require.NoError(t, err)
-	t.Cleanup(stop)
-
-	return pool
-}
-
 func newTestRepository(pool *pgxpool.Pool) Repository {
 	l := zerolog.Nop()
 	return NewRepository(pool, nil, &l)
@@ -100,7 +90,7 @@ func waitForLockWait(t testing.TB, db sqlcv2.DBTX, fragment string, done <-chan 
 
 		n := queryOne[int64](t, db, `
 			SELECT count(*) FROM pg_stat_activity
-			WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%' AND pid <> pg_backend_pid()`, fragment)
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%' AND pid <> pg_backend_pid()`, fragment)
 
 		if n > 0 {
 			return true
@@ -129,7 +119,7 @@ func TestPlaceTenants_OneFails_OthersArePlaced(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	pool := startPostgres(t)
+	pool := v2test.New(t)
 	repo := newTestRepository(pool)
 
 	first, second := uuid.New(), uuid.New()
@@ -173,7 +163,7 @@ func TestPlaceTenants_NamespaceHashAtIntMinIsPlaced(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	pool := startPostgres(t)
+	pool := v2test.New(t)
 	repo := newTestRepository(pool)
 
 	require.Equal(t, int32(math.MinInt32), queryOne[int32](t, pool, `SELECT hashtext($1::text || '/' || $2)`, hashAtIntMin, DefaultNamespace),
@@ -190,7 +180,7 @@ func TestRollChunks_OnePartitionFails_OthersRollAndSeal(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	pool := startPostgres(t)
+	pool := v2test.New(t)
 	repo := newTestRepository(pool)
 	sched := repo.Scheduler()
 
@@ -223,7 +213,7 @@ func TestCreateFinalizedPartition_Concurrent_BothSucceed(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	pool := startPostgres(t)
+	pool := v2test.New(t)
 
 	const create = `SELECT create_v2_uuid7_range_partition('v2_finalized_runs', '2031-01-01'::date)`
 
@@ -268,7 +258,7 @@ func TestClaimPartitions_ConcurrentFirstClaims_DoNotTakeFromALiveOwner(t *testin
 	t.Parallel()
 
 	ctx := context.Background()
-	pool := startPostgres(t)
+	pool := v2test.New(t)
 
 	// B's claim pauses after it has taken its snapshot and before it locks a partition row, for as
 	// long as the test holds advisory lock 42
@@ -324,7 +314,7 @@ func TestClaimPartitions_ConcurrentFirstClaims_DoNotTakeFromALiveOwner(t *testin
 	}()
 
 	require.Eventually(t, func() bool {
-		return queryOne[int64](t, pool, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`) > 0
+		return queryOne[int64](t, pool, `SELECT count(*) FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted`, conn.Conn().PgConn().PID()) > 0
 	}, 10*time.Second, 10*time.Millisecond, "precondition: B's claim pauses")
 
 	// A commits, then B goes on with its earlier snapshot
@@ -344,7 +334,7 @@ func TestDeleteExpiredProcesses_ReleasesTheirPartitions(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	pool := startPostgres(t)
+	pool := v2test.New(t)
 
 	a, b := uuid.New(), uuid.New()
 
@@ -377,7 +367,7 @@ func TestSealChunks_TimeoutIsPerPartitionAndRetryRejectsLateInserts(t *testing.T
 	t.Parallel()
 
 	ctx := context.Background()
-	pool := startPostgres(t)
+	pool := v2test.New(t)
 
 	// Give the function's 5s lock timeout time to fire before the statement timeout.
 	config := pool.Config()
@@ -448,7 +438,7 @@ func TestSealChunks_TimeoutIsPerPartitionAndRetryRejectsLateInserts(t *testing.T
 // BenchmarkFence times the ownership check a batch runs first, in a transaction of its own.
 func BenchmarkFence(b *testing.B) {
 	ctx := context.Background()
-	pool := startPostgres(b)
+	pool := v2test.New(b)
 	processID := uuid.New()
 
 	grants, err := newTestRepository(pool).Scheduler().ClaimPartitions(ctx, processID, time.Hour)

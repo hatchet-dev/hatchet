@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // The scenarios state the state they expect: a topic's events, in order, with the header fields
@@ -48,7 +49,7 @@ const (
 // expectLog checks a topic's events against want, kind by kind and then field by field, and
 // returns them so later expectations can name an event by its position. A topic whose kinds differ
 // stops the test: the expectations after it name events by position.
-func expectLog(ctx context.Context, t *testing.T, tenantID, topic uuid.UUID, what string, want ...ev) []event {
+func expectLog(ctx context.Context, t *testing.T, pool *pgxpool.Pool, tenantID, topic uuid.UUID, what string, want ...ev) []event {
 	t.Helper()
 
 	events, err := readEvents(ctx, pool, tenantID)
@@ -91,7 +92,7 @@ func expectLog(ctx context.Context, t *testing.T, tenantID, topic uuid.UUID, wha
 }
 
 // expectRow checks the one row of table that where selects against want; want nil expects no row.
-func expectRow(ctx context.Context, t *testing.T, table, where string, want row, args ...any) {
+func expectRow(ctx context.Context, t *testing.T, pool *pgxpool.Pool, table, where string, want row, args ...any) {
 	t.Helper()
 
 	what := fmt.Sprintf("%s where %s %v", table, where, args)

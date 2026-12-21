@@ -25,16 +25,6 @@ import (
 // two ways: a lease expires when the test moves the process row's expires_at into the past, and
 // tests that need the pool's own clock run it with intervals of a fraction of a second.
 
-func startPostgres(t testing.TB) *pgxpool.Pool {
-	t.Helper()
-
-	pool, stop, err := v2test.Start(context.Background(), false)
-	require.NoError(t, err)
-	t.Cleanup(stop)
-
-	return pool
-}
-
 // newTestPool is one scheduler process on db. Its ownership interval is an hour unless the test
 // runs the pool's loops, so a lease expires only when the test says so.
 func newTestPool(t testing.TB, db *pgxpool.Pool, interval time.Duration) *SchedulingPool {
@@ -88,7 +78,7 @@ func waitForLockWait(t testing.TB, db *pgxpool.Pool, fragment string, done <-cha
 		var n int
 		require.NoError(t, db.QueryRow(context.Background(), `
 			SELECT count(*) FROM pg_stat_activity
-			WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%' AND pid <> pg_backend_pid()`, fragment).Scan(&n))
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%' AND pid <> pg_backend_pid()`, fragment).Scan(&n))
 
 		if n > 0 {
 			return true
@@ -118,7 +108,7 @@ func TestPool_PeerThatCannotClaim_DoesNotLeavePartitionsUnowned(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	db := startPostgres(t)
+	db := v2test.New(t)
 
 	a := newTestPool(t, db, time.Hour)
 	b := newTestPool(t, db, time.Hour)
@@ -135,6 +125,11 @@ func TestPool_PeerThatCannotClaim_DoesNotLeavePartitionsUnowned(t *testing.T) {
 	// C runs as a role that may not update v2_partition: everything else it does works, its claim
 	// fails on every tick
 	mustExec(t, db, `CREATE ROLE test_no_claim LOGIN PASSWORD 'test_no_claim'`)
+	// Roles are shared by all databases in the test binary, including repeated runs.
+	t.Cleanup(func() {
+		mustExec(t, db, `DROP OWNED BY test_no_claim`)
+		mustExec(t, db, `DROP ROLE test_no_claim`)
+	})
 	mustExec(t, db, `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO test_no_claim`)
 	mustExec(t, db, `GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO test_no_claim`)
 	mustExec(t, db, `REVOKE UPDATE ON v2_partition FROM test_no_claim`)
@@ -169,7 +164,7 @@ func TestPool_RenewalDuringTakeover_StaleGrantsAreRefused(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	db := startPostgres(t)
+	db := v2test.New(t)
 
 	a := newTestPool(t, db, time.Hour)
 	a.reconcile(ctx)
@@ -219,7 +214,7 @@ func TestPool_PlacementHangs_LeaseIsStillRenewed(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	db := startPostgres(t)
+	db := v2test.New(t)
 
 	tenantID := uuid.New()
 	mustExec(t, db, `INSERT INTO v2_tenant (id, name, slug) VALUES ($1, 'tenant', 'tenant')`, tenantID)
@@ -258,7 +253,7 @@ func TestPool_LostAndRegained_ReportsTheChange(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	db := startPostgres(t)
+	db := v2test.New(t)
 
 	a := newTestPool(t, db, time.Hour)
 
@@ -319,7 +314,7 @@ func TestPool_RollFails_FinalizedPartitionsAreStillCreated(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	db := startPostgres(t)
+	db := v2test.New(t)
 
 	a := newTestPool(t, db, time.Hour)
 	a.reconcile(ctx)
@@ -345,7 +340,7 @@ func TestPool_RollFails_FinalizedPartitionsAreStillCreated(t *testing.T) {
 // tenant.
 func BenchmarkClaimTick(b *testing.B) {
 	ctx := context.Background()
-	db := startPostgres(b)
+	db := v2test.New(b)
 
 	a := newTestPool(b, db, time.Hour)
 	a.reconcile(ctx)

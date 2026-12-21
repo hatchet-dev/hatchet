@@ -6,9 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"log"
 	"math/rand"
 	"os"
 	"strconv"
@@ -22,61 +20,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
-	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
+	"github.com/hatchet-dev/hatchet/pkg/testing/harnessv2"
 )
 
-var pool *pgxpool.Pool
-
-func TestMain(m *testing.M) {
-	os.Exit(run(m))
-}
-
-func run(m *testing.M) int {
-	flag.Parse()
-
-	// every test runs with the transaction id check on; a benchmark measures without it
-	benchmarking := flag.Lookup("test.bench").Value.String() != ""
-
-	p, stop, err := v2test.Start(context.Background(), !benchmarking)
-
-	if err != nil {
-		log.Print(err)
-		return 1
-	}
-
-	defer stop()
-
-	pool = p
-
-	if benchmarking {
-		// take the disk out of the numbers: with every commit waiting for its flush, the flush is
-		// most of each command and hides what the batch itself costs
-		if _, err := pool.Exec(context.Background(), `ALTER SYSTEM SET synchronous_commit = off`); err != nil {
-			log.Print(err)
-			return 1
-		}
-
-		if _, err := pool.Exec(context.Background(), `SELECT pg_reload_conf()`); err != nil {
-			log.Print(err)
-			return 1
-		}
-	}
-
-	return m.Run()
-}
-
 // newTenant is a fresh tenant: nothing in the log or the views belongs to it yet.
-func newTenant(ctx context.Context, t *testing.T) (uuid.UUID, Driver) {
+func newTenant(t *testing.T) (*pgxpool.Pool, uuid.UUID, Driver) {
 	t.Helper()
 
-	tenantID := uuid.Must(uuid.NewV7())
-	d, err := newViewControllerDriver(ctx, pool, tenantID)
-
-	if err != nil {
-		t.Fatalf("could not set up the driver: %v", err)
-	}
-
-	return tenantID, d
+	h := harnessv2.New(t)
+	return h.Pool, h.TenantID, newViewControllerDriver(h)
 }
 
 func noErr(t *testing.T, err error) {
@@ -93,7 +45,7 @@ func TestFlows(t *testing.T) {
 	defer cancel()
 
 	t.Run("push_creates_task_from_trigger", func(t *testing.T) {
-		tenantID, d := newTenant(ctx, t)
+		pool, tenantID, d := newTenant(t)
 
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "plain", Priority: 3, EventKey: "order.created"}))
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "untriggered", Priority: 1}))
@@ -107,10 +59,10 @@ func TestFlows(t *testing.T) {
 
 		task := pushed.Tasks[0]
 
-		expectLog(ctx, t, tenantID, pushed.EventID, "user event",
+		expectLog(ctx, t, pool, tenantID, pushed.EventID, "user event",
 			ev{"USER_EVENT_RECEIVED", map[string]any{"namespace": namespace, "key": "order.created"}})
 
-		created := expectLog(ctx, t, tenantID, task, "task",
+		created := expectLog(ctx, t, pool, tenantID, task, "task",
 			ev{"TASK_CREATED", map[string]any{
 				"namespace": namespace,
 				"action_id": "action:plain",
@@ -118,7 +70,7 @@ func TestFlows(t *testing.T) {
 				"trigger":   map[string]any{"event_id": pushed.EventID},
 			}})
 
-		expectRow(ctx, t, "v2_active_runs", "id = $1", row{
+		expectRow(ctx, t, pool, "v2_active_runs", "id = $1", row{
 			"status":              "QUEUED",
 			"display_name":        "plain",
 			"action_id":           "action:plain",
@@ -131,11 +83,11 @@ func TestFlows(t *testing.T) {
 			"last_event_id":       created[0].ID,
 		}, task)
 
-		expectRow(ctx, t, "v2_durable_task", "task_id = $1", nil, task)
+		expectRow(ctx, t, pool, "v2_durable_task", "task_id = $1", nil, task)
 	})
 
 	t.Run("start_then_complete", func(t *testing.T) {
-		tenantID, d := newTenant(ctx, t)
+		pool, tenantID, d := newTenant(t)
 
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "plain", EventKey: "k"}))
 		pushed, err := d.PushEvent(ctx, "k", []byte(`{}`), nil)
@@ -145,9 +97,9 @@ func TestFlows(t *testing.T) {
 		noErr(t, d.Assign(ctx, task))
 		noErr(t, d.Start(ctx, task))
 
-		started := expectLog(ctx, t, tenantID, task, "task", ev{kind: "TASK_CREATED"}, ev{kind: "TASK_STARTED"})
+		started := expectLog(ctx, t, pool, tenantID, task, "task", ev{kind: "TASK_CREATED"}, ev{kind: "TASK_STARTED"})
 
-		expectRow(ctx, t, "v2_active_runs", "id = $1", row{
+		expectRow(ctx, t, pool, "v2_active_runs", "id = $1", row{
 			"status":        "RUNNING",
 			"started_at":    set,
 			"last_event_id": started[1].ID,
@@ -160,13 +112,13 @@ func TestFlows(t *testing.T) {
 			t.Errorf("completing task %s returned satisfied entry %+v; it has no waiter", task, s)
 		}
 
-		done := expectLog(ctx, t, tenantID, task, "task",
+		done := expectLog(ctx, t, pool, tenantID, task, "task",
 			ev{kind: "TASK_CREATED"},
 			ev{kind: "TASK_STARTED"},
 			ev{"TASK_COMPLETED", map[string]any{"reason": "worker_report"}})
 
-		expectRow(ctx, t, "v2_active_runs", "id = $1", nil, task)
-		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{
+		expectRow(ctx, t, pool, "v2_active_runs", "id = $1", nil, task)
+		expectRow(ctx, t, pool, "v2_finalized_runs", "id = $1", row{
 			"status":             "COMPLETED",
 			"display_name":       "plain",
 			"started_at":         set,
@@ -178,7 +130,7 @@ func TestFlows(t *testing.T) {
 	})
 
 	t.Run("start_then_fail", func(t *testing.T) {
-		tenantID, d := newTenant(ctx, t)
+		pool, tenantID, d := newTenant(t)
 
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "plain", EventKey: "k"}))
 		pushed, err := d.PushEvent(ctx, "k", []byte(`{}`), nil)
@@ -190,13 +142,13 @@ func TestFlows(t *testing.T) {
 		_, err = d.Fail(ctx, task, "boom")
 		noErr(t, err)
 
-		done := expectLog(ctx, t, tenantID, task, "task",
+		done := expectLog(ctx, t, pool, tenantID, task, "task",
 			ev{kind: "TASK_CREATED"},
 			ev{kind: "TASK_STARTED"},
 			ev{"TASK_FAILED", map[string]any{"error": "boom"}})
 
-		expectRow(ctx, t, "v2_active_runs", "id = $1", nil, task)
-		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{
+		expectRow(ctx, t, pool, "v2_active_runs", "id = $1", nil, task)
+		expectRow(ctx, t, pool, "v2_finalized_runs", "id = $1", row{
 			"status":             "FAILED",
 			"error_message":      "boom",
 			"finalized_event_id": done[2].ID,
@@ -205,7 +157,7 @@ func TestFlows(t *testing.T) {
 	})
 
 	t.Run("durable_spawn_child_satisfies_parent", func(t *testing.T) {
-		tenantID, d := newTenant(ctx, t)
+		pool, tenantID, d := newTenant(t)
 
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -225,31 +177,31 @@ func TestFlows(t *testing.T) {
 		}
 
 		// after the spawn: the parent's entry, the child queued, and the parent waiting on it
-		parentLog := expectLog(ctx, t, tenantID, parent, "parent",
+		parentLog := expectLog(ctx, t, pool, tenantID, parent, "parent",
 			ev{kind: "TASK_CREATED"},
 			ev{kind: "TASK_STARTED"},
 			ev{"DURABLE_ENTRY_CREATED", map[string]any{"node_id": 1, "kind": "RUN", "task_id": child}})
 
-		expectLog(ctx, t, tenantID, child, "child",
+		expectLog(ctx, t, pool, tenantID, child, "child",
 			ev{"TASK_CREATED", map[string]any{
 				"action_id":      "action:child",
 				"parent_task_id": parent,
 				"waiter":         map[string]any{"task_id": parent, "node_id": 1},
 			}})
 
-		expectRow(ctx, t, "v2_active_runs", "id = $1", row{
+		expectRow(ctx, t, pool, "v2_active_runs", "id = $1", row{
 			"status":         "QUEUED",
 			"display_name":   "child",
 			"parent_task_id": parent,
 		}, child)
 
-		expectRow(ctx, t, "v2_durable_task", "task_id = $1", row{
+		expectRow(ctx, t, pool, "v2_durable_task", "task_id = $1", row{
 			"latest_node_id":         1,
 			"latest_satisfied_order": 0,
 			"last_event_id":          parentLog[2].ID,
 		}, parent)
 
-		expectRow(ctx, t, "v2_wait_condition", "task_id = $1", row{
+		expectRow(ctx, t, pool, "v2_wait_condition", "task_id = $1", row{
 			"durable_node_id":   1,
 			"kind":              "TASK_COMPLETION",
 			"wait_for_task_id":  child,
@@ -266,45 +218,45 @@ func TestFlows(t *testing.T) {
 			t.Errorf("completing child %s returned satisfied entry %+v, want %+v", child, satisfied, want)
 		}
 
-		childLog := expectLog(ctx, t, tenantID, child, "child",
+		childLog := expectLog(ctx, t, pool, tenantID, child, "child",
 			ev{kind: "TASK_CREATED"},
 			ev{kind: "TASK_STARTED"},
 			ev{"TASK_COMPLETED", map[string]any{"satisfied_waiter": map[string]any{"task_id": parent, "node_id": 1}}})
 
-		parentLog = expectLog(ctx, t, tenantID, parent, "parent",
+		parentLog = expectLog(ctx, t, pool, tenantID, parent, "parent",
 			ev{kind: "TASK_CREATED"},
 			ev{kind: "TASK_STARTED"},
 			ev{kind: "DURABLE_ENTRY_CREATED"},
 			ev{"DURABLE_ENTRY_SATISFIED", map[string]any{"node_id": 1, "task_id": child, "status": "COMPLETED", "chunk_id": childLog[2].ChunkID}})
 
-		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED", "parent_task_id": parent}, child)
-		expectRow(ctx, t, "v2_active_runs", "id = $1", nil, child)
-		expectRow(ctx, t, "v2_active_runs", "id = $1", row{"status": "RUNNING"}, parent)
-		expectRow(ctx, t, "v2_durable_task", "task_id = $1", row{
+		expectRow(ctx, t, pool, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED", "parent_task_id": parent}, child)
+		expectRow(ctx, t, pool, "v2_active_runs", "id = $1", nil, child)
+		expectRow(ctx, t, pool, "v2_active_runs", "id = $1", row{"status": "RUNNING"}, parent)
+		expectRow(ctx, t, pool, "v2_durable_task", "task_id = $1", row{
 			"latest_node_id":         1,
 			"latest_satisfied_order": 1,
 			"last_event_id":          parentLog[3].ID,
 		}, parent)
-		expectRow(ctx, t, "v2_wait_condition", "task_id = $1", nil, parent)
+		expectRow(ctx, t, pool, "v2_wait_condition", "task_id = $1", nil, parent)
 
 		// the parent finishes: its durable log row goes with it
 		_, err = d.Complete(ctx, parent, []byte(`{}`))
 		noErr(t, err)
 
-		parentLog = expectLog(ctx, t, tenantID, parent, "parent",
+		parentLog = expectLog(ctx, t, pool, tenantID, parent, "parent",
 			ev{kind: "TASK_CREATED"},
 			ev{kind: "TASK_STARTED"},
 			ev{kind: "DURABLE_ENTRY_CREATED"},
 			ev{kind: "DURABLE_ENTRY_SATISFIED"},
 			ev{kind: "TASK_COMPLETED"})
 
-		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED", "finalized_event_id": parentLog[4].ID}, parent)
-		expectRow(ctx, t, "v2_active_runs", "id = $1", nil, parent)
-		expectRow(ctx, t, "v2_durable_task", "task_id = $1", nil, parent)
+		expectRow(ctx, t, pool, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED", "finalized_event_id": parentLog[4].ID}, parent)
+		expectRow(ctx, t, pool, "v2_active_runs", "id = $1", nil, parent)
+		expectRow(ctx, t, pool, "v2_durable_task", "task_id = $1", nil, parent)
 	})
 
 	t.Run("worker_registers_then_heartbeats", func(t *testing.T) {
-		tenantID, d := newTenant(ctx, t)
+		pool, tenantID, d := newTenant(t)
 
 		worker, err := d.RegisterWorker(ctx, "worker")
 		noErr(t, err)
@@ -314,7 +266,7 @@ func TestFlows(t *testing.T) {
 		var topic uuid.UUID
 		noErr(t, pool.QueryRow(ctx, `SELECT topic_id FROM v2_worker WHERE id = $1`, worker).Scan(&topic))
 
-		workerLog := expectLog(ctx, t, tenantID, topic, "worker",
+		workerLog := expectLog(ctx, t, pool, tenantID, topic, "worker",
 			ev{"WORKER_REGISTERED", map[string]any{
 				"namespace": namespace,
 				"name":      "worker",
@@ -323,7 +275,7 @@ func TestFlows(t *testing.T) {
 			}},
 			ev{kind: "WORKER_HEARTBEAT"})
 
-		expectRow(ctx, t, "v2_worker", "id = $1", row{
+		expectRow(ctx, t, pool, "v2_worker", "id = $1", row{
 			"name":          "worker",
 			"last_event_id": workerLog[1].ID,
 		}, worker)
@@ -337,7 +289,7 @@ func TestLateChild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	tenantID, d := newTenant(ctx, t)
+	pool, tenantID, d := newTenant(t)
 
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -368,12 +320,12 @@ func TestLateChild(t *testing.T) {
 		t.Errorf("the child %s finishing after its parent %s returned satisfied entry %+v, want none", child, parent, satisfied)
 	}
 
-	expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED"}, child)
-	expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED"}, parent)
-	expectRow(ctx, t, "v2_durable_task", "task_id = $1", nil, parent)
-	expectRow(ctx, t, "v2_wait_condition", "task_id = $1", nil, parent)
+	expectRow(ctx, t, pool, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED"}, child)
+	expectRow(ctx, t, pool, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED"}, parent)
+	expectRow(ctx, t, pool, "v2_durable_task", "task_id = $1", nil, parent)
+	expectRow(ctx, t, pool, "v2_wait_condition", "task_id = $1", nil, parent)
 
-	expectLog(ctx, t, tenantID, parent, "parent",
+	expectLog(ctx, t, pool, tenantID, parent, "parent",
 		ev{kind: "TASK_CREATED"},
 		ev{kind: "TASK_STARTED"},
 		ev{kind: "DURABLE_ENTRY_CREATED"},
@@ -386,7 +338,7 @@ func TestWaitConditionPointer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	tenantID, d := newTenant(ctx, t)
+	pool, tenantID, d := newTenant(t)
 
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -400,12 +352,12 @@ func TestWaitConditionPointer(t *testing.T) {
 	spawned, err := d.Spawn(ctx, parent, "child", []byte(`{}`))
 	noErr(t, err)
 
-	parentLog := expectLog(ctx, t, tenantID, parent, "parent",
+	parentLog := expectLog(ctx, t, pool, tenantID, parent, "parent",
 		ev{kind: "TASK_CREATED"},
 		ev{kind: "TASK_STARTED"},
 		ev{kind: "DURABLE_ENTRY_CREATED"})
 
-	expectRow(ctx, t, "v2_wait_condition", "task_id = $1", row{
+	expectRow(ctx, t, pool, "v2_wait_condition", "task_id = $1", row{
 		"wait_for_task_id": spawned.TaskID,
 		"last_event_id":    parentLog[2].ID,
 	}, parent)
@@ -417,7 +369,7 @@ func TestTaskCreatedHeader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	tenantID, d := newTenant(ctx, t)
+	pool, tenantID, d := newTenant(t)
 
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -435,14 +387,14 @@ func TestTaskCreatedHeader(t *testing.T) {
 	// what the driver's spawn passed (driver_test.go: Spawn)
 	metadata := map[string]any{"spawned_by": parent}
 
-	expectRow(ctx, t, "v2_active_runs", "id = $1", row{
+	expectRow(ctx, t, pool, "v2_active_runs", "id = $1", row{
 		"additional_metadata": metadata,
 		"child_index":         0,
 		"child_key":           "child-0",
 		"root_task_id":        child,
 	}, child)
 
-	expectLog(ctx, t, tenantID, child, "child",
+	expectLog(ctx, t, pool, tenantID, child, "child",
 		ev{"TASK_CREATED", map[string]any{
 			"additional_metadata": metadata,
 			"child_index":         0,
@@ -501,7 +453,7 @@ func TestStartedOnce(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			tenantID, d := newTenant(ctx, t)
+			pool, tenantID, d := newTenant(t)
 
 			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -516,7 +468,7 @@ func TestStartedOnce(t *testing.T) {
 			events, err := readEvents(ctx, pool, tenantID)
 			noErr(t, err)
 
-			startedAt, err := readStartedAt(ctx, tenantID)
+			startedAt, err := readStartedAt(ctx, pool, tenantID)
 			noErr(t, err)
 
 			at, problem := startedOnce(byTopic(events)[task], startedAt[task])
@@ -587,7 +539,7 @@ func startedOnce(evs []event, startedAt *time.Time) (*time.Time, string) {
 }
 
 // readStartedAt is started_at of every task of the tenant, active or finalized; nil when NULL.
-func readStartedAt(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]*time.Time, error) {
+func readStartedAt(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) (map[uuid.UUID]*time.Time, error) {
 	rows, err := pool.Query(ctx, `
 		SELECT id, started_at FROM v2_active_runs WHERE tenant_id = $1
 		UNION ALL
@@ -647,7 +599,7 @@ func TestReportNeedsAssignment(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			tenantID, d := newTenant(ctx, t)
+			pool, tenantID, d := newTenant(t)
 
 			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
 			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -660,15 +612,15 @@ func TestReportNeedsAssignment(t *testing.T) {
 				t.Errorf("the report on queued task %s returned %v, want it refused as not active", task, err)
 			}
 
-			created := expectLog(ctx, t, tenantID, task, "task", ev{kind: "TASK_CREATED"})
+			created := expectLog(ctx, t, pool, tenantID, task, "task", ev{kind: "TASK_CREATED"})
 
-			expectRow(ctx, t, "v2_active_runs", "id = $1", row{
+			expectRow(ctx, t, pool, "v2_active_runs", "id = $1", row{
 				"status":        "QUEUED",
 				"started_at":    null,
 				"last_event_id": created[0].ID,
 			}, task)
-			expectRow(ctx, t, "v2_active_runs", "parent_task_id = $1", nil, task)
-			expectRow(ctx, t, "v2_finalized_runs", "id = $1", nil, task)
+			expectRow(ctx, t, pool, "v2_active_runs", "parent_task_id = $1", nil, task)
+			expectRow(ctx, t, pool, "v2_finalized_runs", "id = $1", nil, task)
 		})
 	}
 }
@@ -758,7 +710,7 @@ func TestConcurrency(t *testing.T) {
 
 	t.Logf("seed %d (rerun with INGEST_CHECK_SEED=%d), %d parents, %d at a time", seed, seed, parents, parallel)
 
-	tenantID, d := newTenant(ctx, t)
+	pool, tenantID, d := newTenant(t)
 
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "parent"}))
 	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
@@ -801,9 +753,9 @@ func TestConcurrency(t *testing.T) {
 	t.Logf("%d events on %d topics", len(events), len(topics))
 
 	t.Run("final_event_is_last", func(t *testing.T) { checkFinalIsLast(t, topics) })
-	t.Run("satisfied_order", func(t *testing.T) { checkSatisfiedOrder(ctx, t, topics, rec) })
-	t.Run("views_match_log", func(t *testing.T) { checkViewsMatchLog(ctx, t, tenantID, topics, rec) })
-	t.Run("started_once", func(t *testing.T) { checkStartedOnce(ctx, t, tenantID, topics) })
+	t.Run("satisfied_order", func(t *testing.T) { checkSatisfiedOrder(ctx, t, pool, topics, rec) })
+	t.Run("views_match_log", func(t *testing.T) { checkViewsMatchLog(ctx, t, pool, tenantID, topics, rec) })
+	t.Run("started_once", func(t *testing.T) { checkStartedOnce(ctx, t, pool, tenantID, topics) })
 	t.Run("one_final_report_applies", func(t *testing.T) { checkOneFinalReportApplies(t, rec) })
 }
 
@@ -1034,10 +986,10 @@ func checkFinalIsLast(t *testing.T, topics map[uuid.UUID][]event) {
 
 // checkStartedOnce: every task has at most one TASK_STARTED, and its row's started_at is the time
 // in that event, or NULL without one.
-func checkStartedOnce(ctx context.Context, t *testing.T, tenantID uuid.UUID, topics map[uuid.UUID][]event) {
+func checkStartedOnce(ctx context.Context, t *testing.T, pool *pgxpool.Pool, tenantID uuid.UUID, topics map[uuid.UUID][]event) {
 	r := newReport(t, "started_once")
 
-	startedAt, err := readStartedAt(ctx, tenantID)
+	startedAt, err := readStartedAt(ctx, pool, tenantID)
 	noErr(t, err)
 
 	for topic, evs := range topics {
@@ -1073,7 +1025,7 @@ func checkOneFinalReportApplies(t *testing.T, rec *record) {
 // among the topic's satisfied events; it must equal the order the child's finish returned for the
 // event's node (when the finish returned one), and the durable view's latest_satisfied_order of a
 // parent still running must be the count of its satisfied events.
-func checkSatisfiedOrder(ctx context.Context, t *testing.T, topics map[uuid.UUID][]event, rec *record) {
+func checkSatisfiedOrder(ctx context.Context, t *testing.T, pool *pgxpool.Pool, topics map[uuid.UUID][]event, rec *record) {
 	r := newReport(t, "satisfied_order")
 
 	for _, s := range rec.twice {
@@ -1220,7 +1172,7 @@ func returnedOrder(order int64, ok bool) string {
 // finalized exactly when its topic has a final event, with that event's status and
 // finalized_event_id, and exactly when one finalize returned success. A finalized task has no
 // durable log row and no wait conditions, and nothing waits on it.
-func checkViewsMatchLog(ctx context.Context, t *testing.T, tenantID uuid.UUID, topics map[uuid.UUID][]event, rec *record) {
+func checkViewsMatchLog(ctx context.Context, t *testing.T, pool *pgxpool.Pool, tenantID uuid.UUID, topics map[uuid.UUID][]event, rec *record) {
 	r := newReport(t, "views_match_log")
 
 	type state struct {

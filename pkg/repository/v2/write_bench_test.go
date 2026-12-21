@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
 )
 
 // TestWriteContention measures the scheduler's writes against workers' reports on the same rows,
@@ -42,7 +43,7 @@ func TestWriteContention(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	pool := startPostgres(t)
+	pool := v2test.New(t)
 	tenantID := uuid.New()
 
 	_, err := sqlcv2.New().AssignNamespace(ctx, pool, sqlcv2.AssignNamespaceParams{TenantID: tenantID, Namespace: DefaultNamespace})
@@ -106,8 +107,7 @@ func TestWriteContention(t *testing.T) {
 func benchRepository(t *testing.T, pool *pgxpool.Pool, name string, conns int32) Repository {
 	t.Helper()
 
-	cfg, err := pgxpool.ParseConfig(pool.Config().ConnString())
-	require.NoError(t, err)
+	cfg := pool.Config()
 
 	cfg.ConnConfig.RuntimeParams["application_name"] = name
 	cfg.MaxConns = conns
@@ -177,7 +177,7 @@ func runContention(t *testing.T, ctx context.Context, sched, workers Repository,
 			rows, err := pool.Query(ctx, `
 				SELECT application_name, wait_event_type IS NOT DISTINCT FROM 'Lock'
 				FROM pg_stat_activity
-				WHERE application_name IN ('bench-scheduler', 'bench-workers')
+				WHERE datname = current_database() AND application_name IN ('bench-scheduler', 'bench-workers')
 					AND state IN ('active', 'idle in transaction')`)
 
 			if err == nil {
