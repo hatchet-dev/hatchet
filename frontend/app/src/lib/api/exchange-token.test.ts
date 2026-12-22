@@ -65,6 +65,20 @@ test('exchange token is usable only outside the expiry buffer', () => {
   assert.equal(exchangeTokenIsUsable('not-a-date', now), false);
 });
 
+test('tenant requests omit Cloud cookies on the customer API', async () => {
+  const tenantId = '55555555-5555-4555-8555-555555555555';
+  stubControlPlane([tokenExpiringIn('scoped', 5 * MINUTE_MS)]);
+  const config = await exchangeTokenInterceptor({
+    ...tenantRequest(tenantId),
+    withCredentials: true,
+  });
+
+  assert.equal(config.baseURL, 'https://shard.example');
+  assert.equal(config.withCredentials, false);
+  assert.equal(bearer(config), 'Bearer scoped');
+  assert.equal(config.headers.get('X-Exchange-Token'), 'true');
+});
+
 test('interceptor reuses a cached token that is still usable', async () => {
   const tenantId = '11111111-1111-4111-8111-111111111111';
   const calls = stubControlPlane([tokenExpiringIn('fresh', 5 * MINUTE_MS)]);

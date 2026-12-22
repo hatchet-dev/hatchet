@@ -16,6 +16,20 @@ export const ref = (key: CopyKey, params?: CopyParams): CopyRef => ({
 // One entry of copy.mdx: running text, or a bulleted list.
 export type CopyEntry = string | string[];
 
+// Placeholders can contain values from a customer-operated API. Only links
+// written verbatim in the bundled copy can become navigation targets.
+export function copyLink(source: string, token: string) {
+  const match = token.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
+  if (
+    !match ||
+    !source.includes(token) ||
+    !/^(https?:|mailto:|\/(?!\/))/i.test(match[2])
+  ) {
+    return undefined;
+  }
+  return { label: match[1], href: match[2] };
+}
+
 /**
  * Parses copy.mdx: each `## key` heading starts an entry holding the text up to the next
  * heading. Text lines are joined into one string; an entry whose lines are all "- " bullets is

@@ -248,6 +248,8 @@ async function resolveControlPlaneEnabled(): Promise<boolean> {
  *
  * When control plane is active, tenant-scoped OSS API requests are
  * transparently authenticated with an exchange token and routed to the OSS apiUrl.
+ * The destination can be customer-operated. Treat response values as untrusted
+ * text and validate any navigation targets independently of the API response.
  *
  * If the exchange token cannot be obtained (e.g. network error), the request
  * is rejected with the token error. Proceeding unchanged would send the
