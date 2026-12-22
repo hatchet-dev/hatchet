@@ -8,6 +8,7 @@ import {
 import { HatchetLogo } from '@/components/v1/ui/hatchet-logo';
 import useControlPlane from '@/hooks/use-control-plane';
 import { cloudApi } from '@/lib/api/api';
+import { REDIRECT_TARGET_KEY } from '@/lib/redirect';
 import {
   buildRedirectFrontendHref,
   parseRedirectFrontendOrigin,
@@ -51,7 +52,11 @@ export function DomainRedirectModal() {
   const targetDomain = targetOrigin?.host ?? 'a new domain';
   const targetHref =
     targetOrigin && typeof window !== 'undefined'
-      ? buildRedirectFrontendHref(targetOrigin, window.location)
+      ? buildRedirectFrontendHref(
+          targetOrigin,
+          window.location,
+          sessionStorage.getItem(REDIRECT_TARGET_KEY),
+        )
       : targetOrigin?.origin;
 
   const shouldOpen = useMemo(() => {
@@ -72,7 +77,11 @@ export function DomainRedirectModal() {
       return;
     }
     window.location.assign(
-      buildRedirectFrontendHref(targetOrigin, window.location),
+      buildRedirectFrontendHref(
+        targetOrigin,
+        window.location,
+        sessionStorage.getItem(REDIRECT_TARGET_KEY),
+      ),
     );
   }, [targetOrigin]);
 
