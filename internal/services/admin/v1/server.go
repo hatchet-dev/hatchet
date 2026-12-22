@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,7 +59,7 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 		return &contracts.CancelTasksResponse{}, nil
 	}
 
-	if _, err := a.CancelRunsByExternalIds(ctx, tenant.ID, externalIds); err != nil {
+	if _, err := a.cancelRunsByExternalIds(ctx, tenant.ID, externalIds, false); err != nil {
 		return nil, err
 	}
 
@@ -90,7 +91,7 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 		return &contracts.ReplayTasksResponse{}, nil
 	}
 
-	replayedTaskExternalIds, err := a.replayRunsByExternalIds(ctx, tenant.ID, externalIds)
+	replayedTaskExternalIds, err := a.replayRunsByExternalIds(ctx, tenant.ID, externalIds, false)
 
 	if err != nil {
 		return nil, err
@@ -102,9 +103,21 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 }
 
 func (a *AdminServiceImpl) ReplayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error {
-	_, err := a.replayRunsByExternalIds(ctx, tenantId, externalIds)
+	_, err := a.replayRunsByExternalIds(ctx, tenantId, externalIds, true)
 
 	return err
+}
+
+func (a *AdminServiceImpl) CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) (*uuid.UUID, error) {
+	return a.cancelRunsByExternalIds(ctx, tenantId, externalIds, true)
+}
+
+// A bulk action whose filter matches bulk action runs would cancel itself, or repeat an earlier bulk action.
+// The task of a bulk action workflow has the workflow's name as its step readable id.
+func withoutBulkRunActionTasks(tasks []*sqlcv1.FlattenExternalIdsRow) []*sqlcv1.FlattenExternalIdsRow {
+	return enumerables.Filter(tasks, func(task *sqlcv1.FlattenExternalIdsRow) bool {
+		return !slices.Contains(v1.BulkRunActionWorkflowNames, task.StepReadableID)
+	})
 }
 
 func (a *AdminServiceImpl) triggerBulkRunAction(
@@ -333,11 +346,15 @@ func (a *AdminServiceImpl) ListRunsMatchingFilter(
 	return externalIds, &v1.IdInsertedAt{ID: lastListedRun.ID, InsertedAtUnixMicros: lastListedRun.InsertedAt.Time.UnixMicro()}, nil
 }
 
-func (a *AdminServiceImpl) CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) (*uuid.UUID, error) {
+func (a *AdminServiceImpl) cancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID, excludeBulkRunActions bool) (*uuid.UUID, error) {
 	tasks, err := a.repo.Tasks().FlattenExternalIds(ctx, tenantId, externalIds)
 
 	if err != nil {
 		return nil, err
+	}
+
+	if excludeBulkRunActions {
+		tasks = withoutBulkRunActionTasks(tasks)
 	}
 
 	if len(tasks) == 0 {
@@ -383,13 +400,17 @@ func (a *AdminServiceImpl) HasRunFinished(ctx context.Context, tenantId uuid.UUI
 	return len(finished) > 0, err
 }
 
-func (a *AdminServiceImpl) replayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) ([]string, error) {
+func (a *AdminServiceImpl) replayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID, excludeBulkRunActions bool) ([]string, error) {
 	tasksToReplay := []tasktypes.TaskIdInsertedAtRetryCountWithExternalId{}
 
 	tasks, err := a.repo.Tasks().FlattenExternalIds(ctx, tenantId, externalIds)
 
 	if err != nil {
 		return nil, err
+	}
+
+	if excludeBulkRunActions {
+		tasks = withoutBulkRunActionTasks(tasks)
 	}
 
 	wholeRunOrchestrators := make(map[uuid.UUID]bool)

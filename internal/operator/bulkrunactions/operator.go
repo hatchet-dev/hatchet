@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -128,10 +127,6 @@ func (o *Operator) Start(ctx context.Context, s operator.Session) error {
 	_, err := o.UpdateWorkerActions(ctx, repository.BulkRunActionIds)
 
 	return err
-}
-
-func IsBulkRunAction(actionId string) bool {
-	return slices.Contains(repository.BulkRunActionIds, actionId)
 }
 
 func ValidateNoReservedNames(workflowName string, actionIds ...string) error {

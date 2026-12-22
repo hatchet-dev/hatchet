@@ -20,7 +20,6 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/gocronutils"
 	"github.com/hatchet-dev/hatchet/internal/integrations/alerting"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
-	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
 	"github.com/hatchet-dev/hatchet/internal/queueutils"
 	"github.com/hatchet-dev/hatchet/internal/services/partition"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/recoveryutils"
@@ -1055,10 +1054,6 @@ func (tc *OLAPControllerImpl) handleCreateMonitoringEvent(ctx context.Context, t
 
 		if taskMeta == nil {
 			tc.l.Error().Ctx(ctx).Msgf("could not find task meta for task id %d", msg.TaskId)
-			continue
-		}
-
-		if bulkrunactions.IsBulkRunAction(taskMeta.ActionID) {
 			continue
 		}
 
