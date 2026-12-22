@@ -263,6 +263,61 @@ RSpec.describe Hatchet::WorkerRuntime::Runner do
       batch_runner&.send(:stop_step_action_event_thread)
     end
 
+    it "encrypts a broadcast result with each batch member's own key" do
+      key_provider_class = Class.new(Hatchet::KeyProvider) do
+        def get_key_name(input)
+          input["customer_id"]
+        end
+
+        def generate_data_key(key_name)
+          plaintext = "k" * 32
+          Hatchet::DataKey.new(key_id: key_name, plaintext: plaintext, wrapped: plaintext)
+        end
+
+        def unwrap_data_key(_key_id, wrapped)
+          wrapped
+        end
+      end
+      encryptor = Hatchet::PayloadEncryptor.new(key_provider_class.new)
+
+      config = double("config", payload_encryptor: encryptor)
+      allow(config).to receive(:apply_namespace) { |s| s }
+      allow(client).to receive(:config).and_return(config)
+
+      workflow = Hatchet::Workflow.new(name: "BatchWorkflow", client: client, encrypt_payloads: true)
+      workflow.batch_task(
+        "broadcast_count",
+        batch: Hatchet::BatchTaskConfig.new(max_size: 2, broadcast_output: true),
+      ) do |inputs, _ctx|
+        inputs.each_value { |input| input["customer_id"] = "changed-by-the-task" }
+        { "count" => inputs.size }
+      end
+
+      batch_runner = build_batch_runner(workflow)
+
+      action = batch_action(
+        action_id: "batchworkflow:broadcast_count",
+        payload: %w[customer-1 customer-2].to_h do |customer_id|
+          input = encryptor.encrypt_input(JSON.generate({ "customer_id" => customer_id }))
+          [customer_id, { "payload" => { "input" => input }, "workflow_run_id" => customer_id }]
+        end,
+      )
+
+      events = []
+      allow(dispatcher_client).to receive(:send_batch_action_event) { |**kwargs| events << kwargs }
+
+      batch_runner.send(:execute_batch_task, action)
+
+      completed = events.find { |e| e[:event_type] == :STEP_EVENT_TYPE_COMPLETED }
+      key_ids_by_member_id = completed[:items].to_h do |item|
+        [item[:task_run_external_id], JSON.parse(item[:event_payload])["__hatchet_encrypted_payload"]["kid"]]
+      end
+
+      expect(key_ids_by_member_id).to eq("customer-1" => "customer-1", "customer-2" => "customer-2")
+    ensure
+      batch_runner&.send(:stop_step_action_event_thread)
+    end
+
     it "retries every member after the requested delay when the handler raises RetryAfterError" do
       workflow = Hatchet::Workflow.new(name: "BatchWorkflow", client: client)
       workflow.batch_task(

@@ -154,10 +154,13 @@ module Hatchet
     #   @return [TLSConfig] TLS configuration
     # @!attribute healthcheck
     #   @return [HealthcheckConfig] Healthcheck configuration
+    # @!attribute payload_encryptor
+    #   @return [PayloadEncryptor, nil] Encrypts the inputs and outputs of workflows declared with +encrypt_payloads: true+,
+    #     and decrypts them in tasks and when waiting for a run's result
     attr_reader :token, :host_port, :server_url, :namespace,
                 :logger, :listener_v2_timeout, :grpc_max_recv_message_length,
                 :grpc_max_send_message_length, :worker_preset_labels,
-                :tls_config, :healthcheck
+                :tls_config, :healthcheck, :payload_encryptor
 
     attr_reader :tenant_id
 
@@ -181,6 +184,8 @@ module Hatchet
     # @option options [Hash<String, String>] :worker_preset_labels Default labels applied to all workers (default: {})
     # @option options [TLSConfig] :tls_config Custom TLS configuration
     # @option options [HealthcheckConfig] :healthcheck Custom healthcheck configuration
+    # @option options [PayloadEncryptor] :payload_encryptor Encrypts the inputs and outputs of workflows declared with
+    #   +encrypt_payloads: true+, and decrypts them in tasks and when waiting for a run's result (default: nil)
     #
     # @raise [Error] if token is missing, empty, or not a valid JWT
     def initialize(**options)
@@ -209,6 +214,7 @@ module Hatchet
       # Initialize nested configurations
       @tls_config = options[:tls_config] || TLSConfig.new
       @healthcheck = options[:healthcheck] || HealthcheckConfig.new
+      @payload_encryptor = options[:payload_encryptor]
 
       # Initialize tenant_id from JWT token
       @tenant_id = ""

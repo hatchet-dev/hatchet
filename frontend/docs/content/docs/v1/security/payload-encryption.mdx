@@ -1,0 +1,308 @@
+---
+title: "Payload Encryption"
+---
+
+import { snippets } from "@/lib/generated/snippets";
+import { Snippet } from "@/components/code";
+import { Callout, Tabs } from "@/components/nextra-compat";
+import UniversalTabs from "@/components/UniversalTabs";
+
+# Payload Encryption
+
+Hatchet supports SDK-driven end-to-end payload encryption of task inputs and outputs. When encryption is enabled for a workflow, the Hatchet Engine will only ever be able to see (and will only ever store) ciphertext, and thus never can see the raw payload content being sent to it. This is useful if payloads carry sensitive data.
+
+Encryption is opt-in for each workflow or task, and the keys stay in your key management service (KMS).
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab title="Python">
+    Payload encryption is available from version 2.2.0. Install it with the
+    `encryption` extra:
+
+    ```bash
+    pip install "hatchet-sdk[encryption]"
+    ```
+
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    Payload encryption is available from version 1.53.0, and needs no extra
+    package.
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    Payload encryption uses Go's standard library, and needs no extra
+    dependency.
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    Payload encryption is available from version 0.15.0, and needs no extra
+    gem.
+  </Tabs.Tab>
+</UniversalTabs>
+
+## How it works
+
+The SDKs use envelope encryption, and each process asks your `KeyProvider` for a data key. It then encrypts payloads with it using AES-256-GCM, and sends the data key wrapped by your KMS alongside the ciphertext. A process that reads the payload asks your `KeyProvider` to unwrap the data key, then decrypts it.
+
+## Setting up a key provider with AWS KMS
+
+You can create a key provider by implementing a generate method and an unwrap method. With KMS, those methods map to the `GenerateDataKey` and `Decrypt` APIs. See the following example:
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab title="Python">
+    <Snippet src={snippets.python.encryption.aws_kms.aws_kms_key_provider} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={snippets.typescript.encryption.aws_kms.aws_kms_key_provider}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.encryption.aws_kms.main.aws_kms_key_provider} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.encryption.aws_kms.aws_kms_key_provider} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+Note that the SDK calls the key provider (KMS) synchronously, so it's important for the timeouts you set to be short.
+
+Then pass a `PayloadEncryptor` with your key provider to the client:
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab title="Python">
+    <Snippet src={snippets.python.encryption.aws_kms.client_with_aws_kms} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet src={snippets.typescript.encryption.aws_kms.client_with_aws_kms} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.encryption.aws_kms.main.client_with_aws_kms} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.encryption.aws_kms.client_with_aws_kms} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+## Encrypting a workflow or task
+
+You can set a flag on a workflow or standalone task to encrypt payloads:
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab title="Python">
+    <Snippet src={snippets.python.encryption.worker.encrypted_workflow} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet src={snippets.typescript.encryption.worker.encrypted_workflow} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.encryption.main.encrypted_workflow} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.encryption.worker.encrypted_workflow} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+Runs triggered through that workflow object are encrypted end to end, and tasks receive and return plain values as usual:
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab title="Python">
+    <Snippet
+      src={snippets.python.encryption.trigger.trigger_an_encrypted_workflow}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={snippets.typescript.encryption.trigger.trigger_an_encrypted_workflow}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.encryption.main.trigger_an_encrypted_workflow} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet
+      src={snippets.ruby.encryption.trigger.trigger_an_encrypted_workflow}
+    />
+  </Tabs.Tab>
+</UniversalTabs>
+
+## Using a different key for each customer
+
+If your customers each hold their own key, your `KeyProvider` can choose which one to use from the run's input. Implement the optional method that returns a key name, and then use that name when you generate the data key. For example, with the AWS KMS provider above:
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab title="Python">
+    ```python
+    def get_key_name(self, input: dict[str, Any]) -> str:
+        return input["customer_id"]
+
+    def generate_data_key(self, key_name: str) -> DataKey:
+        response = self.kms.generate_data_key(
+            KeyId=self.kms_key_arns_by_customer_id[key_name], KeySpec="AES_256"
+        )
+
+        return DataKey(
+            key_id=response["KeyId"],
+            plaintext=response["Plaintext"],
+            wrapped=response["CiphertextBlob"],
+        )
+    ```
+
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    ```typescript
+    getKeyName(input: JsonObject): string {
+      return input.customerId as string;
+    }
+
+    async generateDataKey(keyName: string): Promise<DataKey> {
+      const response = await this.kms.send(
+        new GenerateDataKeyCommand({
+          KeyId: this.kmsKeyArnsByCustomerId[keyName],
+          KeySpec: 'AES_256',
+        })
+      );
+
+      return {
+        keyId: response.KeyId!,
+        plaintext: response.Plaintext!,
+        wrapped: response.CiphertextBlob!,
+      };
+    }
+    ```
+
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    ```go
+    var _ hatchet.KeyNameProvider = (*AwsKmsKeyProvider)(nil)
+
+    func (p *AwsKmsKeyProvider) GetKeyName(input map[string]any) (string, error) {
+    	customerID, ok := input["customer_id"].(string)
+    	if !ok {
+    		return "", errors.New("the input has no customer_id")
+    	}
+
+    	return customerID, nil
+    }
+
+    func (p *AwsKmsKeyProvider) GenerateDataKey(keyName string) (hatchet.DataKey, error) {
+    	response, err := p.kms.GenerateDataKey(context.Background(), &kms.GenerateDataKeyInput{
+    		KeyId:   aws.String(p.kmsKeyARNsByCustomerID[keyName]),
+    		KeySpec: types.DataKeySpecAes256,
+    	})
+    	if err != nil {
+    		return hatchet.DataKey{}, err
+    	}
+
+    	return hatchet.DataKey{
+    		KeyID:     aws.ToString(response.KeyId),
+    		Plaintext: response.Plaintext,
+    		Wrapped:   response.CiphertextBlob,
+    	}, nil
+    }
+    ```
+
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    ```ruby
+    def get_key_name(input)
+      input.fetch("customer_id")
+    end
+
+    def generate_data_key(key_name)
+      response = @kms.generate_data_key(
+        key_id: @kms_key_arns_by_customer_id.fetch(key_name),
+        key_spec: "AES_256",
+      )
+
+      Hatchet::DataKey.new(
+        key_id: response.key_id,
+        plaintext: response.plaintext,
+        wrapped: response.ciphertext_blob,
+      )
+    end
+    ```
+
+  </Tabs.Tab>
+</UniversalTabs>
+
+The SDK chooses the key when you trigger a run, and then again on the worker before each task starts, so that the task's output is encrypted with the same key as the run's input. This has a few implications:
+
+- The method needs to return the same name every time for the same input.
+- One key provider handles all of your encrypted workflows, so all of their inputs need to identify the customer. The same goes for the payloads of encrypted events.
+- If an input doesn't identify a customer, raise an error. The run won't be triggered, or the task will fail before it starts. This includes runs of encrypted workflows with an empty input.
+
+Decrypting doesn't use the key name, because each payload stores the id of the KMS key it needs. The key name itself is never sent to Hatchet, but the KMS key id is.
+
+## Encrypting events
+
+An event isn't tied to a single workflow, so you choose whether to encrypt its payload each time you push it:
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab title="Python">
+    <Snippet src={snippets.python.encryption.trigger.push_an_encrypted_event} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={snippets.typescript.encryption.trigger.push_an_encrypted_event}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.encryption.main.push_an_encrypted_event} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.encryption.trigger.push_an_encrypted_event} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+The runs the event triggers receive the decrypted payload as their input, and so do [durable tasks](/v1/durable-tasks) waiting for the event. Only workflows declared as encrypted can read an encrypted event: a task in any other workflow fails when it receives one. Event filters and the expressions of durable event waits can't reference the payload of an encrypted event, because Hatchet can't read it.
+
+## Which workflows can decrypt payloads
+
+A worker only decrypts the input, parent outputs, and event payloads of tasks in workflows declared as encrypted, and the tasks of any other workflow fail if they receive an encrypted payload. Otherwise, Hatchet could pass one workflow's ciphertext as the input of an unencrypted workflow and get the plain text back in that workflow's output. Any task can read the result of a child workflow it spawned, whether or not its own workflow is encrypted.
+
+There's one limitation here: a [durable task](/v1/durable-tasks) can't spawn an encrypted child workflow with an input yet. Hatchet hashes the child's input to detect non-determinism when the durable task replays, and the same input encrypts to different bytes every time. The Python, TypeScript, and Go SDKs fail the durable task with a non-retryable error instead of spawning the child. Encrypted children with no input are fine.
+
+Outside of tasks, the SDKs only decrypt a run's result when you wait for it, e.g. by running a workflow or calling `result()` on a run reference. Fetching runs, events, crons, or scheduled runs through the API (e.g. `runs.get`, `runs.list`, or `events.get`) returns the encrypted form of their payloads, the same as the dashboard shows.
+
+## What is not encrypted
+
+Only the inputs and outputs of runs triggered through a workflow object, task object, or event declared as encrypted will be encrypted, along with the payloads of events pushed with encryption enabled. Everything else is sent in plain text:
+
+- Inputs sent any other way: `runs.create`, `crons.create`, `scheduled.create`, and the dashboard. A worker can still run these tasks, but it will warn that the payload was not encrypted as expected.
+- Logs, stream data, and additional metadata.
+- Filter payloads.
+- The messages and tracebacks of errors raised by your tasks.
+
+Because Hatchet can't read encrypted payloads, expressions evaluated by the engine (concurrency keys, idempotency keys, conditions, and filters) can't reference the input, payload, or parent outputs of an encrypted workflow. The dashboard shows the encrypted form of the payload.
+
+## Rotating keys
+
+Every encrypted payload stores the id of the KMS key that wrapped its data key, and Hatchet never re-encrypts stored payloads.
+
+With AWS KMS, [automatic key rotation](https://docs.aws.amazon.com/kms/latest/developerguide/rotate-keys.html) keeps the same key ARN and needs no changes. To move to a different KMS key, give the provider an alias and point the alias at the new key: the provider stores the key ARN rather than the alias, so payloads wrapped by the old key still unwrap with it.
+
+For any key provider:
+
+- Grant every process that reads payloads access to the new key before any process starts wrapping with it.
+- Keep the old key usable for as long as Hatchet retains payloads encrypted under it. A payload whose key is deleted can never be decrypted.
+
+## Revoking access to a key
+
+Each process keeps data keys in memory so that it doesn't need to call your KMS for every payload. This means that a running process can keep encrypting and decrypting for a while after you revoke its access to a KMS key.
+
+The data key max age sets a limit on that, and it's two hours by default. Once a data key reaches its max age, the process has to go back to your `KeyProvider`, and if that fails then encrypting and decrypting fail too. The SDKs never fall back to sending plain text. If your KMS has a short outage, processes keep working with the data keys they have until those reach the max age.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab title="Python">
+    Set `data_key_max_age` on the `PayloadEncryptor`.
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    Set `dataKeyMaxAgeMs` in the options of the `PayloadEncryptor`.
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    Pass `hatchet.WithDataKeyMaxAge` to `hatchet.NewPayloadEncryptor`.
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    Set `data_key_max_age_seconds` on the `PayloadEncryptor`.
+  </Tabs.Tab>
+</UniversalTabs>
+
+A shorter max age means that revoking a key takes effect sooner, but also means more calls to your KMS and less room for KMS outages. Setting it to zero calls your KMS for every payload.

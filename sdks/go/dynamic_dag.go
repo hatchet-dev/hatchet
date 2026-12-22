@@ -49,7 +49,7 @@ type DynamicDag struct {
 // on the result to register it with Hatchet. Returns an error if tasks is empty or a task appears
 // more than once.
 func (c *Client) NewDynamicDag(name string, tasks []DynamicDagTask) (*DynamicDag, error) {
-	workflowName := newWorkflow(name, c.legacyClient).GetName()
+	workflowName := newWorkflow(name, c.legacyClient, c.payloadEncryptor).GetName()
 
 	taskOpts := make([]*v1.CreateTaskOpts, len(tasks))
 	standaloneTasks := make([]*StandaloneTask, len(tasks))
@@ -156,7 +156,7 @@ func newDynamicDag(workflowId string, request *v1.CreateWorkflowVersionRequest, 
 	return &DynamicDag{
 		client:          client,
 		workflowId:      workflowId,
-		workflow:        newWorkflow(request.Name, client.legacyClient),
+		workflow:        newWorkflow(request.Name, client.legacyClient, client.payloadEncryptor),
 		request:         request,
 		standaloneTasks: standaloneTasks,
 	}, nil

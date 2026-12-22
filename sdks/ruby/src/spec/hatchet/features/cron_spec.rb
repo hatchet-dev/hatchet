@@ -58,7 +58,6 @@ RSpec.describe Hatchet::Features::Cron do
         cron_expression: "0 0 * * *",
         input: { key: "value" },
         additional_metadata: { source: "api" },
-        priority: nil,
       )
       expect(workflow_run_api).to have_received(:cron_workflow_trigger_create).with(
         "test-tenant", "my-workflow", cron_request,

@@ -60,7 +60,7 @@ module Hatchet
           cron_expression: validated_expression,
           input: input,
           additional_metadata: additional_metadata,
-          priority: priority,
+          **(priority.nil? ? {} : { priority: priority }),
         )
 
         @workflow_run_api.cron_workflow_trigger_create(

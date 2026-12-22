@@ -76,7 +76,12 @@ module Hatchet
           # Build result hash keyed by task readable_id (matching listener format)
           result = {}
           response.task_runs.each do |readable_id, detail|
-            result[readable_id] = JSON.parse(detail.output) if detail.output && !detail.output.empty?
+            next if detail.output.nil? || detail.output.empty?
+
+            result[readable_id] = PayloadEncryptor.decrypt_payload_if_encrypted(
+              JSON.parse(detail.output),
+              @client.config.payload_encryptor,
+            )
           end
           return result
         when :FAILED

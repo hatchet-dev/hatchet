@@ -8,6 +8,7 @@ import (
 	v1 "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	v0Client "github.com/hatchet-dev/hatchet/pkg/client" //nolint:staticcheck
 	"github.com/hatchet-dev/hatchet/pkg/worker"
+	"github.com/hatchet-dev/hatchet/sdks/go/internal/encryption"
 )
 
 type durableTaskRuntime interface {
@@ -28,6 +29,7 @@ func runDurableChildWorkflowIfSupported(
 	workflowName string,
 	input any,
 	runOpts *runOpts,
+	payloadEncryptor *PayloadEncryptor,
 ) (*WorkflowRunRef, bool, error) {
 	hCtx, ok := ctx.(Context)
 	if !ok {
@@ -37,6 +39,10 @@ func runDurableChildWorkflowIfSupported(
 	runtime, ok := ctx.(durableTaskRuntime)
 	if !ok || runtime.DurableTaskListener() == nil || !runtime.DurableEvictionSupported() {
 		return nil, false, nil
+	}
+
+	if err := refuseDurableSpawnOfEncryptedInput(workflowName, input); err != nil {
+		return nil, true, err
 	}
 
 	childOpts, err := durableChildWorkflowOpts(hCtx, workflowName, runOpts)
@@ -75,7 +81,7 @@ func runDurableChildWorkflowIfSupported(
 
 	entry := entries[0]
 	resultFn := func() (*WorkflowResult, error) {
-		payload, err := waitForDurableChildResult(ctx, listener, hCtx, invocationCount, workflowName, entry)
+		payload, err := waitForDurableChildResult(ctx, listener, hCtx, invocationCount, workflowName, entry, payloadEncryptor)
 		if err != nil {
 			return nil, err
 		}
@@ -97,6 +103,7 @@ func runManyDurableChildWorkflows(
 	otelCtx context.Context,
 	workflowName string,
 	inputs []RunManyOpt,
+	payloadEncryptor *PayloadEncryptor,
 ) ([]WorkflowRunRef, bool, error) {
 	hCtx, ok := ctx.(Context)
 	if !ok {
@@ -116,6 +123,10 @@ func runManyDurableChildWorkflows(
 	var triggerCtx context.Context
 	triggers := make([]*v1.TriggerWorkflowRequest, len(inputs))
 	for i, input := range inputs {
+		if err := refuseDurableSpawnOfEncryptedInput(workflowName, input.Input); err != nil {
+			return nil, true, err
+		}
+
 		runOpts := &runOpts{}
 		for _, opt := range input.Opts {
 			opt(runOpts)
@@ -161,7 +172,7 @@ func runManyDurableChildWorkflows(
 		refs[i] = WorkflowRunRef{
 			RunId: entry.WorkflowRunID,
 			resultFn: func() (*WorkflowResult, error) {
-				payload, err := waitForDurableChildResult(ctx, listener, hCtx, invocationCount, workflowName, entry)
+				payload, err := waitForDurableChildResult(ctx, listener, hCtx, invocationCount, workflowName, entry, payloadEncryptor)
 				if err != nil {
 					return nil, err
 				}
@@ -223,6 +234,7 @@ func waitForDurableChildResult(
 	invocationCount int32,
 	workflowName string,
 	entry v0Client.TriggerRunAckEntry,
+	payloadEncryptor *PayloadEncryptor,
 ) (any, error) {
 	if hookProvider, ok := ctx.(durableEvictionHookProvider); ok {
 		if hook := hookProvider.DurableEvictionHook(); hook != nil {
@@ -251,5 +263,19 @@ func waitForDurableChildResult(
 		return nil, fmt.Errorf("failed to decode durable child workflow result: %w", err)
 	}
 
-	return payload, nil
+	return encryption.DecryptRunOutput(payload, payloadEncryptor)
+}
+
+func refuseDurableSpawnOfEncryptedInput(workflowName string, input any) error {
+	if _, isEncrypted := input.(map[string]EncryptedPayload); !isEncrypted {
+		return nil
+	}
+
+	// The engine hashes a durably spawned child's input to detect non-determinism on replay,
+	// and the same input encrypts to different bytes every time.
+	return NewNonRetryableError(fmt.Errorf(
+		"`%s` sets WithEncryptedPayloads, so a durable task cannot spawn it yet: "+
+			"replaying the durable task would fail with a non-determinism error",
+		workflowName,
+	))
 }

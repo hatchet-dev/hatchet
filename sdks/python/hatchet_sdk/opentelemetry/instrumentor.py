@@ -533,10 +533,11 @@ class HatchetInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             JSONSerializableMapping | None,
             Priority | None,
             str | None,
+            bool,
         ],
         kwargs: dict[
             str,
-            str | JSONSerializableMapping | Priority | None,
+            str | JSONSerializableMapping | Priority | bool | None,
         ],
     ) -> Event:
         params = self._extract_bound_args(wrapped, args, kwargs)
@@ -546,10 +547,11 @@ class HatchetInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         additional_metadata = cast("JSONSerializableMapping | None", params[2])
         priority = cast("Priority | None", params[3])
         scope = cast("str | None", params[4])
+        encrypt_payload = cast("bool", params[5])
 
         attributes = {
             "event_key": event_key,
-            "payload": json.dumps(payload, default=str),
+            "payload": None if encrypt_payload else json.dumps(payload, default=str),
             "additional_metadata": json.dumps(additional_metadata, default=str),
             "priority": priority,
             "scope": scope,
@@ -578,6 +580,7 @@ class HatchetInstrumentor(BaseInstrumentor):  # type: ignore[misc]
                 ),
                 priority=priority,
                 scope=scope,
+                encrypt_payload=encrypt_payload,
             )
 
     def _wrap_bulk_push_event(
@@ -629,10 +632,11 @@ class HatchetInstrumentor(BaseInstrumentor):  # type: ignore[misc]
             JSONSerializableMapping | None,
             Priority | None,
             str | None,
+            bool,
         ],
         kwargs: dict[
             str,
-            str | JSONSerializableMapping | Priority | None,
+            str | JSONSerializableMapping | Priority | bool | None,
         ],
     ) -> Event:
         params = self._extract_bound_args(wrapped, args, kwargs)
@@ -642,10 +646,11 @@ class HatchetInstrumentor(BaseInstrumentor):  # type: ignore[misc]
         additional_metadata = cast("JSONSerializableMapping | None", params[2])
         priority = cast("Priority | None", params[3])
         scope = cast("str | None", params[4])
+        encrypt_payload = cast("bool", params[5])
 
         attributes = {
             "event_key": event_key,
-            "payload": json.dumps(payload, default=str),
+            "payload": None if encrypt_payload else json.dumps(payload, default=str),
             "additional_metadata": json.dumps(additional_metadata, default=str),
             "priority": priority,
             "scope": scope,
@@ -674,6 +679,7 @@ class HatchetInstrumentor(BaseInstrumentor):  # type: ignore[misc]
                 ),
                 priority=priority,
                 scope=scope,
+                encrypt_payload=encrypt_payload,
             )
 
     async def _wrap_aio_bulk_push_event(

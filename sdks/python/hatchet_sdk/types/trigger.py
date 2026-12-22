@@ -28,3 +28,7 @@ class BulkPushEventWithMetadata(BaseModel):
     additional_metadata: JSONSerializableMapping = Field(default_factory=dict)
     priority: Priority | None = None
     scope: str | None = None
+    encrypt_payload: bool = Field(
+        default=False,
+        description="Whether to encrypt the payload with the client's `payload_encryptor` before sending it to Hatchet.",
+    )

@@ -23,7 +23,9 @@ module Hatchet
       ?deps: Hash[Symbol, untyped],
       ?priority: Integer?,
       ?filter_payload: Hash[String, untyped]?,
-      ?worker_context: WorkerContext?
+      ?worker_context: WorkerContext?,
+      ?worker_id: String?,
+      ?payload_encryptor: PayloadEncryptor?
     ) -> void
 
     def task_output: (Task | Symbol | String task_ref) -> Hash[String, untyped]?

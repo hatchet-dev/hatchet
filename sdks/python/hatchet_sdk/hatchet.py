@@ -385,6 +385,7 @@ class Hatchet:
         idempotency: (
             TTLBasedIdempotencyConfig | StatusBasedIdempotencyConfig | None
         ) = None,
+        encrypt_payloads: bool = False,
     ) -> Workflow[None]: ...
 
     @overload
@@ -409,6 +410,7 @@ class Hatchet:
         idempotency: (
             TTLBasedIdempotencyConfig | StatusBasedIdempotencyConfig | None
         ) = None,
+        encrypt_payloads: bool = False,
     ) -> Workflow[TWorkflowInput]: ...
 
     def workflow(
@@ -432,6 +434,7 @@ class Hatchet:
         idempotency: (
             TTLBasedIdempotencyConfig | StatusBasedIdempotencyConfig | None
         ) = None,
+        encrypt_payloads: bool = False,
     ) -> Workflow[None] | Workflow[TWorkflowInput]:
         """
         Define a Hatchet workflow, which can then declare `task`s and be `run`, `schedule`d, and so on.
@@ -464,6 +467,8 @@ class Hatchet:
 
         :param idempotency: An optional idempotency configuration for the workflow, controlling how Hatchet should determine if two runs of this workflow are "the same" for the purposes of deduplication and idempotent execution.
 
+        :param encrypt_payloads: Whether to encrypt the inputs and outputs of this workflow with the client's `payload_encryptor` before sending them to Hatchet. Expressions evaluated by the engine (concurrency keys, idempotency keys, conditions, and filters) cannot reference the input, payload, or parent outputs of an encrypted workflow.
+
         :returns: The created `Workflow` object, which can be used to declare tasks, run the workflow, and so on.
         """
 
@@ -487,6 +492,7 @@ class Hatchet:
                 default_filters=default_filters or [],
                 default_additional_metadata=default_additional_metadata or {},
                 idempotency=idempotency,
+                encrypt_payloads=encrypt_payloads,
             ),
             self,
         )
@@ -539,6 +545,7 @@ class Hatchet:
         idempotency: (
             TTLBasedIdempotencyConfig | StatusBasedIdempotencyConfig | None
         ) = None,
+        encrypt_payloads: bool = False,
         max_reassignments_allowed: int | None = None,
     ) -> Callable[
         [Callable[Concatenate[None, Context, P], R | CoroutineLike[R]]],
@@ -574,6 +581,7 @@ class Hatchet:
         idempotency: (
             TTLBasedIdempotencyConfig | StatusBasedIdempotencyConfig | None
         ) = None,
+        encrypt_payloads: bool = False,
         max_reassignments_allowed: int | None = None,
     ) -> Callable[
         [Callable[Concatenate[TWorkflowInput, Context, P], R | CoroutineLike[R]]],
@@ -608,6 +616,7 @@ class Hatchet:
         idempotency: (
             TTLBasedIdempotencyConfig | StatusBasedIdempotencyConfig | None
         ) = None,
+        encrypt_payloads: bool = False,
         max_reassignments_allowed: int | None = None,
     ) -> Callable[
         [Callable[Concatenate[TWorkflowInput, Context, P], R | CoroutineLike[R]]],
@@ -658,6 +667,8 @@ class Hatchet:
 
         :param idempotency: An optional idempotency configuration for the task, controlling how Hatchet should determine if two runs of this task are "the same" for the purposes of deduplication and idempotent execution.
 
+        :param encrypt_payloads: Whether to encrypt the inputs and outputs of this task with the client's `payload_encryptor` before sending them to Hatchet. Expressions evaluated by the engine (concurrency keys, idempotency keys, conditions, and filters) cannot reference the input, payload, or parent outputs of an encrypted task.
+
         :param max_reassignments_allowed: The maximum number of times Hatchet will reassign the task to a new worker when the worker running it stops heartbeating or never acknowledges it. Once reached, the task fails instead of being reassigned. Set to `0` to never reassign the task, e.g. if re-running it would be unsafe. If not set, the server's default limit applies. The server's limit also caps this value.
 
         :returns: A decorator which creates a `Standalone` task object.
@@ -688,6 +699,7 @@ class Hatchet:
                     default_filters=default_filters or [],
                     default_additional_metadata=default_additional_metadata or {},
                     idempotency=idempotency,
+                    encrypt_payloads=encrypt_payloads,
                 ),
                 self,
             )
@@ -1031,6 +1043,7 @@ class Hatchet:
         idempotency: (
             TTLBasedIdempotencyConfig | StatusBasedIdempotencyConfig | None
         ) = None,
+        encrypt_payloads: bool = False,
         max_reassignments_allowed: int | None = None,
     ) -> Callable[
         [Callable[Concatenate[None, DurableContext, P], R | CoroutineLike[R]]],
@@ -1067,6 +1080,7 @@ class Hatchet:
         idempotency: (
             TTLBasedIdempotencyConfig | StatusBasedIdempotencyConfig | None
         ) = None,
+        encrypt_payloads: bool = False,
         max_reassignments_allowed: int | None = None,
     ) -> Callable[
         [
@@ -1106,6 +1120,7 @@ class Hatchet:
         idempotency: (
             TTLBasedIdempotencyConfig | StatusBasedIdempotencyConfig | None
         ) = None,
+        encrypt_payloads: bool = False,
         max_reassignments_allowed: int | None = None,
     ) -> Callable[
         [
@@ -1162,6 +1177,8 @@ class Hatchet:
 
         :param idempotency: An optional idempotency configuration for the task, controlling how Hatchet should determine if two runs of this task are "the same" for the purposes of deduplication and idempotent execution.
 
+        :param encrypt_payloads: Whether to encrypt the inputs and outputs of this task with the client's `payload_encryptor` before sending them to Hatchet. Expressions evaluated by the engine (concurrency keys, idempotency keys, conditions, and filters) cannot reference the input, payload, or parent outputs of an encrypted task.
+
         :param max_reassignments_allowed: The maximum number of times Hatchet will reassign the task to a new worker when the worker running it stops heartbeating or never acknowledges it. Once reached, the task fails instead of being reassigned. Set to `0` to never reassign the task, e.g. if re-running it would be unsafe. If not set, the server's default limit applies. The server's limit also caps this value.
 
         :returns: A decorator which creates a `Standalone` task object.
@@ -1191,6 +1208,7 @@ class Hatchet:
                     default_filters=default_filters or [],
                     default_additional_metadata=default_additional_metadata or {},
                     idempotency=idempotency,
+                    encrypt_payloads=encrypt_payloads,
                 ),
                 self,
             )

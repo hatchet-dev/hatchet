@@ -12,6 +12,8 @@ module Hatchet
     attr_reader client: Client?
     attr_reader on_failure: Task?
     attr_reader on_success: Task?
+    attr_reader encrypt_payloads: bool
+    attr_reader payload_encryptor: PayloadEncryptor?
     attr_accessor id: String?
 
     def initialize: (
@@ -23,6 +25,7 @@ module Hatchet
       ?task_defaults: Hash[Symbol, untyped]?,
       ?default_filters: Array[DefaultFilter],
       ?sticky: Symbol?,
+      ?encrypt_payloads: bool,
       ?client: Client?
     ) -> void
 
@@ -38,5 +41,6 @@ module Hatchet
     def create_bulk_run_item: (?input: Hash[String, untyped], ?key: String?, ?options: TriggerWorkflowOptions?) -> Hash[Symbol, untyped]
     def schedule: (Time time, ?input: Hash[String, untyped], ?options: TriggerWorkflowOptions?) -> untyped
     def create_cron: (String cron_name, String expression, ?input: Hash[String, untyped]) -> untyped
+    def encrypt_input_if_payloads_encrypted: (Hash[String, untyped] input) -> Hash[String, untyped]
   end
 end

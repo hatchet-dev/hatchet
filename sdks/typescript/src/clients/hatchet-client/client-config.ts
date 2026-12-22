@@ -1,6 +1,7 @@
 import { ChannelCredentials } from 'nice-grpc';
 import { z } from 'zod/v4';
 import type { Context } from '@hatchet/v1/client/worker/context';
+import type { PayloadEncryptor } from '@hatchet/v1/encryption';
 import { Logger, LogLevel } from '@util/logger';
 
 export const RetrierConfigSchema = z.object({
@@ -195,5 +196,10 @@ export type ClientConfig = Omit<
   middleware?: TaskMiddleware;
   authHandler?: AuthHandlerFn;
   requiresAuth?: boolean;
+  /**
+   * Encrypts the inputs and outputs of workflows declared with `encryptPayloads: true`, and decrypts them in tasks
+   * and when waiting for a run's result.
+   */
+  payload_encryptor?: PayloadEncryptor;
 };
 export type ClientTLSConfig = z.infer<typeof ClientTLSConfigSchema>;

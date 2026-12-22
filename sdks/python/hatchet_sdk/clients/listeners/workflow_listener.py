@@ -12,6 +12,7 @@ from hatchet_sdk.contracts.dispatcher_pb2 import (
     WorkflowRunEvent,
 )
 from hatchet_sdk.contracts.dispatcher_pb2_grpc import DispatcherStub
+from hatchet_sdk.encryption import decrypt_payload_if_encrypted
 from hatchet_sdk.exceptions import (
     CancelledRunError,
     DedupeViolationError,
@@ -59,7 +60,9 @@ class PooledWorkflowRunListener(
             raise CancelledRunError(workflow_run_id)
 
         return {
-            result.task_name: json.loads(result.output)
+            result.task_name: decrypt_payload_if_encrypted(
+                json.loads(result.output), self.config.payload_encryptor
+            )
             for result in event.results
             if result.output
         }

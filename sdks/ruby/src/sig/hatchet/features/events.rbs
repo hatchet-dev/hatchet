@@ -9,7 +9,8 @@ module Hatchet
         ?additional_metadata: Hash[String, String]?,
         ?priority: Integer?,
         ?scope: String?,
-        ?namespace: String?
+        ?namespace: String?,
+        ?encrypt_payload: bool
       ) -> untyped
 
       def push: (
@@ -17,7 +18,8 @@ module Hatchet
         Hash[String, untyped] payload,
         ?additional_metadata: Hash[String, String]?,
         ?namespace: String?,
-        ?priority: Integer?
+        ?priority: Integer?,
+        ?encrypt_payload: bool
       ) -> untyped
 
       def bulk_push: (

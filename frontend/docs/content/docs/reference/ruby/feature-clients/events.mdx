@@ -50,14 +50,15 @@ response = hatchet.events.create(
 
 Parameters:
 
-| Name                  | Type             | Description                        | Default    |
-| --------------------- | ---------------- | ---------------------------------- | ---------- |
-| `key`                 | `String`         | The event key/name.                | _required_ |
-| `data`                | `Hash`           | The event payload data.            | _required_ |
-| `additional_metadata` | `Hash \| nil`    | Additional metadata for the event. | `nil`      |
-| `priority`            | `Integer \| nil` | Event priority.                    | `nil`      |
-| `scope`               | `String \| nil`  | The scope for event filtering.     | `nil`      |
-| `namespace`           | `String \| nil`  | Override namespace for this event. | `nil`      |
+| Name                  | Type             | Description                                                                                                                                                                                                     | Default    |
+| --------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `key`                 | `String`         | The event key/name.                                                                                                                                                                                             | _required_ |
+| `data`                | `Hash`           | The event payload data.                                                                                                                                                                                         | _required_ |
+| `additional_metadata` | `Hash \| nil`    | Additional metadata for the event.                                                                                                                                                                              | `nil`      |
+| `priority`            | `Integer \| nil` | Event priority.                                                                                                                                                                                                 | `nil`      |
+| `scope`               | `String \| nil`  | The scope for event filtering.                                                                                                                                                                                  | `nil`      |
+| `namespace`           | `String \| nil`  | Override namespace for this event.                                                                                                                                                                              | `nil`      |
+| `encrypt_payload`     | `Boolean`        | Whether to encrypt the payload with the client's `payload_encryptor` before sending it to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event. | `false`    |
 
 Returns:
 
@@ -67,10 +68,10 @@ Returns:
 
 Raises:
 
-| Type             | Description                                   |
-| ---------------- | --------------------------------------------- |
-| `ArgumentError`  | If required parameters are missing.           |
-| `Hatchet::Error` | If the API request fails or returns an error. |
+| Type             | Description                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------ |
+| `ArgumentError`  | If required parameters are missing, or if `encrypt_payload` is set and no `payload_encryptor` is configured. |
+| `Hatchet::Error` | If the API request fails or returns an error.                                                                |
 
 #### `push`
 
@@ -86,13 +87,14 @@ response = hatchet.events.push(
 
 Parameters:
 
-| Name                  | Type             | Description                        | Default    |
-| --------------------- | ---------------- | ---------------------------------- | ---------- |
-| `event_key`           | `String`         | The event key/name.                | _required_ |
-| `payload`             | `Hash`           | The event payload data.            | _required_ |
-| `additional_metadata` | `Hash \| nil`    | Additional metadata for the event. | `nil`      |
-| `namespace`           | `String \| nil`  | Override namespace for this event. | `nil`      |
-| `priority`            | `Integer \| nil` | Event priority.                    | `nil`      |
+| Name                  | Type             | Description                                                                                                                                                                                                     | Default    |
+| --------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `event_key`           | `String`         | The event key/name.                                                                                                                                                                                             | _required_ |
+| `payload`             | `Hash`           | The event payload data.                                                                                                                                                                                         | _required_ |
+| `additional_metadata` | `Hash \| nil`    | Additional metadata for the event.                                                                                                                                                                              | `nil`      |
+| `namespace`           | `String \| nil`  | Override namespace for this event.                                                                                                                                                                              | `nil`      |
+| `priority`            | `Integer \| nil` | Event priority.                                                                                                                                                                                                 | `nil`      |
+| `encrypt_payload`     | `Boolean`        | Whether to encrypt the payload with the client's `payload_encryptor` before sending it to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event. | `false`    |
 
 Returns:
 
@@ -120,10 +122,10 @@ response = hatchet.events.bulk_push(events_data)
 
 Parameters:
 
-| Name        | Type            | Description                                                                                            | Default    |
-| ----------- | --------------- | ------------------------------------------------------------------------------------------------------ | ---------- |
-| `events`    | `Array<Hash>`   | Array of event hashes, each containing :key, :data, and optionally :additional_metadata and :priority. | _required_ |
-| `namespace` | `String \| nil` | Override namespace for all events.                                                                     | `nil`      |
+| Name        | Type            | Description                                                                                                                                                                                              | Default    |
+| ----------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `events`    | `Array<Hash>`   | Array of event hashes, each containing :key, :data, and optionally :additional_metadata, :priority, and :encrypt_payload (whether to encrypt that event's payload with the client's `payload_encryptor`) | _required_ |
+| `namespace` | `String \| nil` | Override namespace for all events.                                                                                                                                                                       | `nil`      |
 
 Returns:
 

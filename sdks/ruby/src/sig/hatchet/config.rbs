@@ -23,6 +23,7 @@ module Hatchet
     attr_reader tls_config: TLSConfig
     attr_reader healthcheck: HealthcheckConfig
     attr_reader otel: OpenTelemetryConfig
+    attr_reader payload_encryptor: PayloadEncryptor?
 
     def initialize: (
       ?token: String,
@@ -41,7 +42,8 @@ module Hatchet
       ?grpc_enable_fork_support: bool,
       ?tls_config: TLSConfig,
       ?healthcheck: HealthcheckConfig,
-      ?otel: OpenTelemetryConfig
+      ?otel: OpenTelemetryConfig,
+      ?payload_encryptor: PayloadEncryptor?
     ) -> void
 
     def apply_namespace: (String? resource_name, ?namespace_override: String?) -> String?

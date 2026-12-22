@@ -31,7 +31,7 @@ describe('Context', () => {
         log_level: 'INFO',
       },
     } as unknown as HatchetClient;
-    const worker = {} as InternalWorker;
+    const worker = { encrypted_action_set: new Set() } as unknown as InternalWorker;
 
     const context = new Context(action, client, worker);
 

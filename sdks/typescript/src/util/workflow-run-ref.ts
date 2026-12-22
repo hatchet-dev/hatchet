@@ -6,6 +6,7 @@ import { Status } from 'nice-grpc';
 import { getGrpcErrorCode, getGrpcErrorDetails } from './grpc-error';
 import { RunsClient } from '@hatchet/v1';
 import { WorkflowRunEventType } from '../protoc/dispatcher';
+import { decryptPayloadIfEncrypted } from '../v1/encrypted-payload';
 
 type EventualWorkflowRunId =
   | string
@@ -156,17 +157,22 @@ export default class WorkflowRunRef<T> {
 
               const outputs: Record<string, unknown> = {};
 
-              mostRecentJobRun.stepRuns?.forEach((stepRun) => {
+              for (const stepRun of mostRecentJobRun.stepRuns ?? []) {
                 const readable = mostRecentJobRun.job?.steps?.find(
                   (step) => step.metadata.id === stepRun.stepId
                 );
                 const readableStepName = `${readable?.readableId}`;
+                let parsedOutput: unknown;
                 try {
-                  outputs[readableStepName] = JSON.parse(stepRun.output || '{}');
+                  parsedOutput = JSON.parse(stepRun.output || '{}');
                 } catch {
-                  outputs[readableStepName] = stepRun.output;
+                  parsedOutput = stepRun.output;
                 }
-              });
+                outputs[readableStepName] = await decryptPayloadIfEncrypted(
+                  parsedOutput,
+                  this.client.config.payload_encryptor
+                );
+              }
 
               if (!this._standaloneTaskName) {
                 resolve(outputs as T);
@@ -177,20 +183,20 @@ export default class WorkflowRunRef<T> {
               return;
             }
 
-            const result = event.results.reduce(
-              (acc, r) => ({
-                ...acc,
-                [r.taskName]: JSON.parse(r.output || '{}'),
-              }),
-              {} as T
-            );
+            const result: Record<string, unknown> = {};
+            for (const r of event.results) {
+              result[r.taskName] = await decryptPayloadIfEncrypted(
+                JSON.parse(r.output || '{}'),
+                this.client.config.payload_encryptor
+              );
+            }
 
             if (!this._standaloneTaskName) {
-              resolve(result);
+              resolve(result as T);
               return;
             }
 
-            resolve((result as Record<string, unknown>)[this._standaloneTaskName] as T);
+            resolve(result[this._standaloneTaskName] as T);
             return;
           }
         }

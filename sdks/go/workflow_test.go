@@ -32,7 +32,7 @@ type ComplexStruct struct {
 
 func TestConvertInputToType_NilInput(t *testing.T) {
 	expectedType := reflect.TypeOf(TestStruct{})
-	result := convertInputToType(nil, expectedType)
+	result := convertInputToType(nil, expectedType, false)
 
 	assert.Equal(t, reflect.Zero(expectedType), result)
 	assert.Equal(t, TestStruct{}, result.Interface())
@@ -42,7 +42,7 @@ func TestConvertInputToType_DirectAssignable(t *testing.T) {
 	input := TestStruct{Name: "John", Age: 30, Active: true}
 	expectedType := reflect.TypeOf(TestStruct{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	assert.Equal(t, input, result.Interface())
 }
@@ -55,7 +55,7 @@ func TestConvertInputToType_MapToStruct(t *testing.T) {
 	}
 	expectedType := reflect.TypeOf(TestStruct{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	expected := TestStruct{Name: "Alice", Age: 25, Active: true}
 	assert.Equal(t, expected, result.Interface())
@@ -71,7 +71,7 @@ func TestConvertInputToType_MapToStructWithPointer(t *testing.T) {
 	}
 	expectedType := reflect.TypeOf(TestStruct{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	expected := TestStruct{Name: "Bob", Age: 35, Active: false, Height: &height}
 	assert.Equal(t, expected, result.Interface())
@@ -93,7 +93,7 @@ func TestConvertInputToType_NestedStruct(t *testing.T) {
 	}
 	expectedType := reflect.TypeOf(NestedStruct{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	expected := NestedStruct{
 		ID:       123,
@@ -128,7 +128,7 @@ func TestConvertInputToType_ComplexStruct(t *testing.T) {
 	}
 	expectedType := reflect.TypeOf(ComplexStruct{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 	resultStruct := result.Interface().(ComplexStruct)
 
 	assert.Equal(t, []int{1, 2, 3, 4, 5}, resultStruct.Values)
@@ -144,7 +144,7 @@ func TestConvertInputToType_EmptyStruct(t *testing.T) {
 	input := map[string]interface{}{}
 	expectedType := reflect.TypeOf(TestStruct{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	expected := TestStruct{}
 	assert.Equal(t, expected, result.Interface())
@@ -154,7 +154,7 @@ func TestConvertInputToType_InvalidJSONMarshaling(t *testing.T) {
 	input := make(chan int)
 	expectedType := reflect.TypeOf(TestStruct{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	assert.Equal(t, input, result.Interface())
 }
@@ -174,14 +174,14 @@ func TestConvertInputToType_MalformedMapData(t *testing.T) {
 		}
 	}()
 
-	_ = convertInputToType(input, expectedType)
+	_ = convertInputToType(input, expectedType, false)
 }
 
 func TestConvertInputToType_NonStructType(t *testing.T) {
 	input := map[string]interface{}{"key": "value"}
 	expectedType := reflect.TypeOf("")
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	assert.Equal(t, input, result.Interface())
 }
@@ -190,7 +190,7 @@ func TestConvertInputToType_StringToString(t *testing.T) {
 	input := "hello world"
 	expectedType := reflect.TypeOf("")
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	assert.Equal(t, input, result.Interface())
 }
@@ -199,7 +199,7 @@ func TestConvertInputToType_IntToInt(t *testing.T) {
 	input := 42
 	expectedType := reflect.TypeOf(0)
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	assert.Equal(t, input, result.Interface())
 }
@@ -208,7 +208,7 @@ func TestConvertInputToType_SliceToSlice(t *testing.T) {
 	input := []string{"a", "b", "c"}
 	expectedType := reflect.TypeOf([]string{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	assert.Equal(t, input, result.Interface())
 }
@@ -217,7 +217,7 @@ func TestConvertInputToType_MapToMap(t *testing.T) {
 	input := map[string]int{"one": 1, "two": 2}
 	expectedType := reflect.TypeOf(map[string]int{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	assert.Equal(t, input, result.Interface())
 }
@@ -236,7 +236,7 @@ func TestConvertInputToType_PointerStruct(t *testing.T) {
 	}
 	expectedType := reflect.TypeOf(NestedStruct{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 
 	expected := NestedStruct{
 		ID:       456,
@@ -257,7 +257,7 @@ func TestConvertInputToType_StructWithNilPointer(t *testing.T) {
 	}
 	expectedType := reflect.TypeOf(ComplexStruct{})
 
-	result := convertInputToType(input, expectedType)
+	result := convertInputToType(input, expectedType, false)
 	resultStruct := result.Interface().(ComplexStruct)
 
 	assert.Nil(t, resultStruct.Optional)
@@ -282,5 +282,5 @@ func TestConvertInputToType_NumberTypesConversion(t *testing.T) {
 		}
 	}()
 
-	_ = convertInputToType(input, expectedType)
+	_ = convertInputToType(input, expectedType, false)
 }

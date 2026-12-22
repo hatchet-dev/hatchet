@@ -85,16 +85,29 @@ module Hatchet
 
           raise Hatchet::TaskRunError, result[:error_message] || "child task failed" if result[:is_failure]
 
-          result[:payload] || {}
+          decrypt_wait_for_matches(result[:payload] || {})
         end
       else
         with_eviction_wait(wait_kind: "wait_for", resource_id: key) do
-          legacy_wait_for(key, conditions)
+          decrypt_wait_for_matches(legacy_wait_for(key, conditions))
         end
       end
     end
 
     private
+
+    # The wait result is shaped like +{"CREATE" => {key => [match, ...]}}+, and an event match is the event's payload.
+    def decrypt_wait_for_matches(wait_result)
+      wait_result.transform_values do |matches_by_key|
+        next matches_by_key unless matches_by_key.is_a?(Hash)
+
+        matches_by_key.transform_values do |matches|
+          next matches unless matches.is_a?(Array)
+
+          matches.map { |match| PayloadEncryptor.decrypt_payload_if_encrypted(match, @payload_encryptor) }
+        end
+      end
+    end
 
     # Monotonically increasing per-context wait index, used to disambiguate
     # multiple sleep/wait calls with otherwise identical resource ids.

@@ -65,6 +65,12 @@ type pushOpt struct {
 	additionalMetadata map[string]string
 	priority           *int32
 	scope              *string
+	encryptPayload     bool
+}
+
+// PayloadEncryptor encrypts a serialized JSON payload and returns the serialized encrypted payload object.
+type PayloadEncryptor interface {
+	EncryptSerializedPayload(serializedPayload []byte) ([]byte, error)
 }
 
 type PushOpFunc func(*pushOpt) error
@@ -108,6 +114,8 @@ type EventWithAdditionalMetadata struct {
 	Key                string            `json:"key"`
 	Priority           *int32            `json:"priority"`
 	Scope              *string           `json:"scope"`
+	// EncryptPayload encrypts Event with the client's payload encryptor before it is sent to Hatchet.
+	EncryptPayload bool `json:"-"`
 }
 
 type eventClientImpl struct {
@@ -124,6 +132,8 @@ type eventClientImpl struct {
 	ctx *contextLoader
 
 	sharedMeta map[string]string
+
+	payloadEncryptor PayloadEncryptor
 }
 
 func newEvent(conn *grpc.ClientConn, opts *sharedClientOpts) EventClient {
@@ -135,6 +145,8 @@ func newEvent(conn *grpc.ClientConn, opts *sharedClientOpts) EventClient {
 		v:          opts.v,
 		ctx:        opts.ctxLoader,
 		sharedMeta: opts.sharedMeta,
+
+		payloadEncryptor: opts.payloadEncryptor,
 	}
 }
 
@@ -163,6 +175,36 @@ func WithFilterScope(scope *string) PushOpFunc {
 	}
 }
 
+// WithEncryptedEventPayload encrypts the event's payload with the client's payload encryptor before it is sent to Hatchet.
+func WithEncryptedEventPayload() PushOpFunc {
+	return func(r *pushOpt) error {
+		r.encryptPayload = true
+		return nil
+	}
+}
+
+func (a *eventClientImpl) serializePayload(eventKey string, payload interface{}, encryptPayload bool) (string, error) {
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+
+	if !encryptPayload {
+		return string(payloadBytes), nil
+	}
+
+	if a.payloadEncryptor == nil {
+		return "", fmt.Errorf("the `%s` event sets WithEncryptedEventPayload, but no payload encryptor is set on the client (hatchet.WithPayloadEncryptor)", eventKey)
+	}
+
+	encryptedPayloadBytes, err := a.payloadEncryptor.EncryptSerializedPayload(payloadBytes)
+	if err != nil {
+		return "", err
+	}
+
+	return string(encryptedPayloadBytes), nil
+}
+
 func (a *eventClientImpl) Push(ctx context.Context, eventKey string, payload interface{}, options ...PushOpFunc) error {
 	sourceInfo, _ := getSourceInfo(ctx)
 
@@ -183,24 +225,24 @@ func (a *eventClientImpl) Push(ctx context.Context, eventKey string, payload int
 		EventTimestamp: timestamppb.Now(),
 	}
 
-	payloadBytes, err := json.Marshal(payload)
+	opts := &pushOpt{}
+
+	for _, optionFunc := range options {
+		err := optionFunc(opts)
+		if err != nil {
+			span.SetStatus(codes.Error, err.Error())
+			return err
+		}
+	}
+
+	serializedPayload, err := a.serializePayload(eventKey, payload, opts.encryptPayload)
 
 	if err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		return err
 	}
 
-	request.Payload = string(payloadBytes)
-
-	opts := &pushOpt{}
-
-	for _, optionFunc := range options {
-		err = optionFunc(opts)
-		if err != nil {
-			span.SetStatus(codes.Error, err.Error())
-			return err
-		}
-	}
+	request.Payload = serializedPayload
 
 	if opts.additionalMetadata == nil {
 		opts.additionalMetadata = make(map[string]string)
@@ -250,7 +292,7 @@ func (a *eventClientImpl) BulkPush(ctx context.Context, payload []EventWithAddit
 
 	for _, p := range payload {
 
-		ePayload, err := json.Marshal(p.Event)
+		ePayload, err := a.serializePayload(p.Key, p.Event, p.EncryptPayload)
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
 			return err
@@ -270,7 +312,7 @@ func (a *eventClientImpl) BulkPush(ctx context.Context, payload []EventWithAddit
 		events = append(events, &eventcontracts.PushEventRequest{
 			Key:                a.namespace + p.Key,
 			EventTimestamp:     timestamppb.Now(),
-			Payload:            string(ePayload),
+			Payload:            ePayload,
 			AdditionalMetadata: &eMetadataString,
 			Priority:           p.Priority,
 			Scope:              p.Scope,

@@ -8,6 +8,7 @@ import tenacity
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from hatchet_sdk.encryption import PayloadEncryptor
 from hatchet_sdk.logger import logger
 from hatchet_sdk.token import get_addresses_from_jwt, get_tenant_id_from_jwt
 from hatchet_sdk.utils.opentelemetry import OTelAttribute
@@ -280,6 +281,10 @@ class ClientConfig(BaseSettings):
     force_shutdown_on_shutdown_signal: bool = False
     tenacity: TenacityConfig = Field(default_factory=lambda: TenacityConfig())
     embedded: EmbeddedHatchetConfig | None = None
+    payload_encryptor: PayloadEncryptor | None = Field(
+        default=None,
+        description="Encrypts the inputs and outputs of workflows declared with `encrypt_payloads=True`, and decrypts them in tasks and when waiting for a run's result.",
+    )
 
     sync_result_poll_interval: timedelta = Field(
         default=DEFAULT_SYNC_RESULT_POLL_INTERVAL,

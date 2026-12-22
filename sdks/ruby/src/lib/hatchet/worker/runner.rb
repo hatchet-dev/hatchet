@@ -299,6 +299,7 @@ module Hatchet
           retry_count: action.retry_count,
           parent_outputs: parse_parent_outputs(action),
           worker_id: ContextVars.worker_id,
+          payload_encryptor: task.workflow.payload_encryptor,
         )
       end
 
@@ -332,10 +333,28 @@ module Hatchet
       end
 
       def run_task(action, task, ctx)
-        input = parse_input(action)
+        input = decrypt_input(task, parse_input(action))
+        key_name = output_key_name(task, input)
         ctx.deps = resolve_dependencies(task.deps, input, ctx) if task.deps && !task.deps.empty?
         result = task.call(input, ctx)
-        send_result(action, result)
+        send_result(action, task, result, key_name)
+      end
+
+      def output_key_name(task, input)
+        task.workflow.payload_encryptor&.get_key_name(input || {})
+      end
+
+      def decrypt_input(task, input)
+        workflow = task.workflow
+
+        if workflow.encrypt_payloads && !input.nil? && input != {} && !PayloadEncryptor.encrypted_payload?(input)
+          @logger.warn(
+            "`#{workflow.name}` sets `encrypt_payloads: true`, but this run's input was sent in plain text. " \
+            "Only inputs sent through a workflow or task object declared with `encrypt_payloads: true` are encrypted.",
+          )
+        end
+
+        PayloadEncryptor.decrypt_payload_if_encrypted(input, workflow.payload_encryptor)
       end
 
       def batch_action?(action)
@@ -360,12 +379,14 @@ module Hatchet
         ctx = build_context(action, task)
 
         begin
-          result = task.call(batch_items, ctx)
+          inputs = batch_items.transform_values { |input| decrypt_input(task, input) }
+          key_names = inputs.transform_values { |input| output_key_name(task, input) }
+          result = task.call(inputs, ctx)
 
           # If the handler cancelled the batch (ctx.cancel), a CANCELLED batch event
           # covering every member was already sent from within cancel itself. Don't also
           # send a COMPLETED event for the same members afterward.
-          send_batch_result(action, task, batch_items, result) unless ctx.cancelled?
+          send_batch_result(action, task, batch_items, result, key_names) unless ctx.cancelled?
         rescue StandardError => e
           @logger.error("Error in batch task #{action.action_id}: #{e.message}")
           send_batch_failure_for_all(action, batch_items.keys, e)
@@ -381,10 +402,12 @@ module Hatchet
         @logger.warn("Failed to send batch STARTED event: #{e.message}")
       end
 
-      def send_batch_result(action, task, batch_items, result)
+      def send_batch_result(action, task, batch_items, result, key_names)
         if task.batch.broadcast_output
-          payload = JSON.generate(result.nil? ? {} : result)
-          items = batch_items.keys.map { |id| { task_run_external_id: id, event_payload: payload } }
+          payloads_by_key_name = key_names.values.uniq.to_h do |key_name|
+            [key_name, serialize_output(task, result.nil? ? {} : result, key_name)]
+          end
+          items = key_names.map { |id, key_name| { task_run_external_id: id, event_payload: payloads_by_key_name[key_name] } }
           @dispatcher_client.send_batch_action_event(action: action, event_type: :STEP_EVENT_TYPE_COMPLETED, items: items)
           return
         end
@@ -412,7 +435,7 @@ module Hatchet
         failed_items = []
 
         result.each do |id, value|
-          completed_items << { task_run_external_id: id, event_payload: JSON.generate(value) }
+          completed_items << { task_run_external_id: id, event_payload: serialize_output(task, value, key_names.fetch(id)) }
         rescue StandardError => e
           failed_items << { task_run_external_id: id, event_payload: JSON.generate({ "error" => e.message }) }
         end
@@ -531,8 +554,8 @@ module Hatchet
         nil
       end
 
-      def send_result(action, result)
-        payload = result.nil? ? "{}" : JSON.generate(result)
+      def send_result(action, task, result, key_name)
+        payload = result.nil? ? "{}" : serialize_output(task, result, key_name)
 
         @dispatcher_client.send_step_action_event(
           action: action,
@@ -540,6 +563,26 @@ module Hatchet
           payload: payload,
           retry_count: action.retry_count,
         )
+      end
+
+      def serialize_output(task, output, key_name)
+        payload_encryptor = task.workflow.payload_encryptor
+        return JSON.generate(output) if payload_encryptor.nil?
+
+        begin
+          serialized_output = JSON.generate(output)
+        rescue StandardError => e
+          # The error message can quote the value it failed on, and failure messages are sent to the engine in plain text.
+          raise Error,
+                "Failed to serialize task output: #{e.class}. The message is omitted because the payload is encrypted.",
+                cause: nil
+        end
+
+        begin
+          JSON.generate(payload_encryptor.encrypt(serialized_output, key_name))
+        rescue StandardError => e
+          raise Error, "Failed to encrypt task output: #{e.message}"
+        end
       end
 
       def send_failure(action, error, retryable:, retry_after_ms: nil)
