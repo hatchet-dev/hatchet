@@ -660,8 +660,12 @@ export interface OrganizationAvailableShard {
    */
   region: string;
   /**
-   * Optional shard discriminator when multiple shards share the same provider and cloud region.
-   * @pattern ^[a-z0-9-]+$
+   * Bound installation ID for explicit self-hosted placement. Omitted for managed regions.
+   * @format uuid
+   */
+  shardId?: string;
+  /**
+   * Managed shard discriminator or self-hosted installation display name.
    * @example "shard-foo"
    */
   shardName?: string;
@@ -1207,7 +1211,7 @@ export interface OrganizationResourceLimit {
 }
 
 /**
- * Shard selector as `provider:cloud-region` or `provider:cloud-region:shard-name`. The shard name is optional.
+ * Managed target as `provider:cloud-region[:shard-name]`. To create on a bound installation, explicitly select `self-hosted:<shard UUID>`.
  * @pattern ^[a-z0-9-]+:[a-z0-9-]+(:[a-z0-9-]+)?$
  * @example "aws:us-west-2"
  */

@@ -13,10 +13,10 @@ import type {
   OrganizationAvailableShard,
   OrganizationForUser,
 } from '@/lib/api/generated/control-plane/data-contracts';
-import { shardDeploymentKey } from '@/lib/shard-deployment-key';
+import { tenantDeploymentRegion } from '@/lib/shard-deployment-key';
 import { XMarkIcon } from '@heroicons/react/24/outline';
 import type { KeyboardEvent } from 'react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useState } from 'react';
 import invariant from 'tiny-invariant';
 
 type NewTenantInputFormProps = {
@@ -115,15 +115,12 @@ export function NewTenantInputForm({
   const [tags, setTags] = useState<string[]>([]);
   const [tagInputValue, setTagInputValue] = useState('');
 
-  const shardKeys = useMemo(
-    () => availableShards.map(shardDeploymentKey),
-    [availableShards],
+  const deploymentRegion = tenantDeploymentRegion(
+    availableShards,
+    selectedDeploymentRegion,
   );
-
-  const deploymentRegion =
-    selectedDeploymentRegion && shardKeys.includes(selectedDeploymentRegion)
-      ? selectedDeploymentRegion
-      : shardKeys[0];
+  const cannotSubmitRegion =
+    showRegionSelect && (isShardsLoading || !deploymentRegion);
 
   const addTag = useCallback(
     (value: string) => {
@@ -148,6 +145,9 @@ export function NewTenantInputForm({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (cannotSubmitRegion) {
+      return;
+    }
     if (isControlPlaneEnabled) {
       invariant(organizationId);
       onSubmit({
@@ -165,19 +165,16 @@ export function NewTenantInputForm({
 
   const shouldFocusOrganization = isControlPlaneEnabled && !organizationId;
 
-  const cannotSubmitRegion =
-    showRegionSelect &&
-    (isShardsLoading ||
-      availableShards.length === 0 ||
-      (availableShards.length > 0 && !deploymentRegion));
-
   return (
     <form onSubmit={handleSubmit} className="grid gap-6 max-w-lg w-full">
       {isControlPlaneEnabled && organizations && (
         <OrganizationSelect
           organizations={organizations}
           organizationId={organizationId}
-          setOrganizationId={onOrganizationIdChange}
+          setOrganizationId={(id) => {
+            setSelectedDeploymentRegion(undefined);
+            onOrganizationIdChange(id);
+          }}
           isSaving={isSaving}
           shouldFocusOrganization={shouldFocusOrganization}
         />

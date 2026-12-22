@@ -8,7 +8,7 @@ import {
 } from '@/components/v1/ui/select';
 import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
 import {
-  formatShardDeploymentKey,
+  shardDeploymentLabel,
   shardDeploymentKey,
 } from '@/lib/shard-deployment-key';
 
@@ -29,7 +29,8 @@ export function RegionSelect({
   disabled = false,
   id = 'deployment-region',
 }: RegionSelectProps) {
-  const selectDisabled = disabled || isLoading || shards.length <= 1;
+  const selectDisabled =
+    disabled || isLoading || !shards.length || (shards.length === 1 && !!value);
 
   return (
     <div className="grid gap-2">
@@ -38,7 +39,7 @@ export function RegionSelect({
         Choose where this tenant is deployed.
       </p>
       <Select
-        value={value}
+        value={value ?? ''}
         onValueChange={onValueChange}
         disabled={selectDisabled}
       >
@@ -50,7 +51,7 @@ export function RegionSelect({
         <SelectContent>
           {shards.map((shard) => {
             const key = shardDeploymentKey(shard);
-            const label = formatShardDeploymentKey(key) ?? shard.region;
+            const label = shardDeploymentLabel(shard);
             return (
               <SelectItem key={key} value={key}>
                 {label}
