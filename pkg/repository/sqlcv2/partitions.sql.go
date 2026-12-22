@@ -12,6 +12,63 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimPartitions = `-- name: ClaimPartitions :many
+SELECT
+    c.partition_id::smallint AS partition_id,
+    c.generation::bigint AS generation
+FROM
+    v2_claim_partitions($1::uuid, $2::interval) c
+`
+
+type ClaimPartitionsParams struct {
+	ProcessID uuid.UUID       `json:"process_id"`
+	Ttl       pgtype.Interval `json:"ttl"`
+}
+
+type ClaimPartitionsRow struct {
+	PartitionID int16 `json:"partition_id"`
+	Generation  int64 `json:"generation"`
+}
+
+// Renews the scheduler's lease, claims its fair share and lists every partition it holds afterwards,
+// in one statement.
+func (q *Queries) ClaimPartitions(ctx context.Context, db DBTX, arg ClaimPartitionsParams) ([]*ClaimPartitionsRow, error) {
+	rows, err := db.Query(ctx, claimPartitions, arg.ProcessID, arg.Ttl)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ClaimPartitionsRow
+	for rows.Next() {
+		var i ClaimPartitionsRow
+		if err := rows.Scan(&i.PartitionID, &i.Generation); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countLiveSchedulers = `-- name: CountLiveSchedulers :one
+SELECT
+    count(*)
+FROM
+    v2_process
+WHERE
+    kind = 'SCHEDULER'
+    AND expires_at > now()
+`
+
+func (q *Queries) CountLiveSchedulers(ctx context.Context, db DBTX) (int64, error) {
+	row := db.QueryRow(ctx, countLiveSchedulers)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteExpiredProcesses = `-- name: DeleteExpiredProcesses :one
 SELECT
     v2_delete_expired_processes(now() - $1::interval)
@@ -54,4 +111,34 @@ type HeartbeatProcessParams struct {
 func (q *Queries) HeartbeatProcess(ctx context.Context, db DBTX, arg HeartbeatProcessParams) error {
 	_, err := db.Exec(ctx, heartbeatProcess, arg.ProcessID, arg.Kind, arg.Ttl)
 	return err
+}
+
+const releasePartitions = `-- name: ReleasePartitions :one
+SELECT
+    v2_release_partitions($1::uuid)
+`
+
+func (q *Queries) ReleasePartitions(ctx context.Context, db DBTX, processID uuid.UUID) (int32, error) {
+	row := db.QueryRow(ctx, releasePartitions, processID)
+	var v2_release_partitions int32
+	err := row.Scan(&v2_release_partitions)
+	return v2_release_partitions, err
+}
+
+const releaseSomePartitions = `-- name: ReleaseSomePartitions :one
+SELECT
+    v2_release_partitions($1::uuid, $2::smallint[])
+`
+
+type ReleaseSomePartitionsParams struct {
+	ProcessID    uuid.UUID `json:"process_id"`
+	PartitionIds []int16   `json:"partition_ids"`
+}
+
+// Cooperative rebalance: an owner above its fair share hands partitions back.
+func (q *Queries) ReleaseSomePartitions(ctx context.Context, db DBTX, arg ReleaseSomePartitionsParams) (int32, error) {
+	row := db.QueryRow(ctx, releaseSomePartitions, arg.ProcessID, arg.PartitionIds)
+	var v2_release_partitions int32
+	err := row.Scan(&v2_release_partitions)
+	return v2_release_partitions, err
 }
