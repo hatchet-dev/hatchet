@@ -3,10 +3,10 @@ import { EnvironmentForm, isEnvironmentDraftValid } from './environment-form';
 import { Button } from '@/components/v1/ui/button';
 import { InlineError } from '@/components/v1/ui/inline-error';
 import { Spinner } from '@/components/v1/ui/loading';
+import { RadioGroup, RadioGroupCardItem } from '@/components/v1/ui/radio-group';
 import type { OrganizationEnvironment } from '@/lib/api/generated/control-plane/data-contracts';
 import type { EnvironmentDraft } from '@/lib/environments';
 import { ENVIRONMENT_COLORS, ENVIRONMENT_PRESETS } from '@/lib/environments';
-import { cn } from '@/lib/utils';
 import { useMemo, useState } from 'react';
 
 type Choice =
@@ -102,44 +102,49 @@ export function TenantEnvironmentPicker({
           previewTenantName={tenantName}
         />
       ) : (
-        <div
-          role="radiogroup"
+        <RadioGroup
           aria-label="Environment"
-          className="grid grid-cols-2 gap-1.5"
+          value={choiceKey(choice)}
+          onValueChange={(key) => {
+            const env = environments.find(
+              (e) => choiceKey({ kind: 'existing', id: e.metadata.id }) === key,
+            );
+            const preset = presets.find(
+              (p) => choiceKey({ kind: 'preset', draft: p }) === key,
+            );
+            if (env) {
+              setChoice({ kind: 'existing', id: env.metadata.id });
+            } else if (preset) {
+              setChoice({ kind: 'preset', draft: preset });
+            }
+          }}
+          className="grid-cols-2 gap-1.5"
         >
           {environments.map((env) => (
             <EnvironmentOption
               key={env.metadata.id}
-              selected={
-                choice?.kind === 'existing' && choice.id === env.metadata.id
-              }
-              onSelect={() =>
-                setChoice({ kind: 'existing', id: env.metadata.id })
-              }
+              value={choiceKey({ kind: 'existing', id: env.metadata.id })}
               environment={env}
             />
           ))}
           {presets.map((preset) => (
             <EnvironmentOption
               key={preset.name}
-              selected={
-                choice?.kind === 'preset' && choice.draft.name === preset.name
-              }
-              onSelect={() => setChoice({ kind: 'preset', draft: preset })}
+              value={choiceKey({ kind: 'preset', draft: preset })}
               environment={preset}
             />
           ))}
-          <button
-            type="button"
+          <Button
+            variant="outline"
             onClick={() => setMode('custom')}
-            className="flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left text-[12.5px] hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="h-auto justify-start gap-2.5 rounded-lg px-3 py-2.5 text-[12.5px] font-normal"
           >
             <span className="w-[34px] text-center text-[11px] text-muted-foreground">
               Aa
             </span>
             Custom…
-          </button>
-        </div>
+          </Button>
+        </RadioGroup>
       )}
 
       <InlineError errors={errors} />
@@ -178,28 +183,29 @@ export function TenantEnvironmentPicker({
   );
 }
 
+function choiceKey(choice: Choice | undefined) {
+  if (!choice) {
+    return '';
+  }
+  return choice.kind === 'existing'
+    ? `existing:${choice.id}`
+    : `preset:${choice.draft.name}`;
+}
+
 function EnvironmentOption({
   environment,
-  selected,
-  onSelect,
+  value,
 }: {
   environment: EnvironmentDraft;
-  selected: boolean;
-  onSelect: () => void;
+  value: string;
 }) {
   return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      onClick={onSelect}
-      className={cn(
-        'flex min-w-0 items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left text-[12.5px] hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-        selected && 'border-2 border-foreground px-[11px] py-[9px]',
-      )}
+    <RadioGroupCardItem
+      value={value}
+      className="flex min-w-0 items-center gap-2.5 px-3 py-2.5 text-[12.5px]"
     >
       <EnvironmentBadge environment={environment} />
       <span className="min-w-0 truncate">{environment.name}</span>
-    </button>
+    </RadioGroupCardItem>
   );
 }

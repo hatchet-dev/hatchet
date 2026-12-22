@@ -1,6 +1,8 @@
+import { Button } from '@/components/v1/ui/button';
 import { Input } from '@/components/v1/ui/input';
+import { Label } from '@/components/v1/ui/label';
+import { RadioGroup, RadioGroupCardItem } from '@/components/v1/ui/radio-group';
 import { ENVIRONMENT_COLORS, isEnvironmentColor } from '@/lib/environments';
-import { cn } from '@/lib/utils';
 import { CheckIcon } from '@heroicons/react/24/outline';
 import { useId, useState } from 'react';
 
@@ -25,44 +27,46 @@ export function EnvironmentColorPicker({
 
   return (
     <div className="flex flex-col gap-2">
-      <div role="radiogroup" aria-label="Color" className="flex gap-2">
-        {ENVIRONMENT_COLORS.map((option) => {
-          const selected = option.value === value.toLowerCase();
-          return (
-            <button
-              key={option.value}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              aria-label={option.label}
-              title={option.label}
-              onClick={() => {
-                setHexDraft(option.value);
-                onChange(option.value);
-              }}
-              style={{ backgroundColor: option.value }}
-              className={cn(
-                'flex size-6 items-center justify-center rounded-full text-white ring-offset-2 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                selected && 'ring-2 ring-foreground',
-              )}
-            >
-              {selected && <CheckIcon className="size-3.5" strokeWidth={3} />}
-            </button>
-          );
-        })}
-      </div>
+      <RadioGroup
+        aria-label="Color"
+        value={isPaletteColor ? value.toLowerCase() : ''}
+        onValueChange={(color) => {
+          setHexDraft(color);
+          onChange(color);
+        }}
+        className="flex gap-2"
+      >
+        {ENVIRONMENT_COLORS.map((option) => (
+          <RadioGroupCardItem
+            key={option.value}
+            value={option.value}
+            aria-label={option.label}
+            title={option.label}
+            style={{ backgroundColor: option.value }}
+            className="group flex size-6 items-center justify-center rounded-full border-0 p-0 text-white data-[state=checked]:ring-2 data-[state=checked]:ring-foreground data-[state=checked]:ring-offset-2"
+          >
+            <CheckIcon
+              className="hidden size-3.5 group-data-[state=checked]:block"
+              strokeWidth={3}
+            />
+          </RadioGroupCardItem>
+        ))}
+      </RadioGroup>
 
       {showCustom ? (
         <div className="flex items-center gap-2">
-          <label htmlFor={hexInputId} className="text-xs text-muted-foreground">
+          <Label
+            htmlFor={hexInputId}
+            className="text-xs font-normal text-muted-foreground"
+          >
             Custom
-          </label>
-          <input
+          </Label>
+          <Input
             type="color"
             aria-label="Pick a custom color"
             value={isEnvironmentColor(hexDraft) ? hexDraft : '#64748b'}
             onChange={(e) => selectCustom(e.target.value)}
-            className="size-7 cursor-pointer rounded border bg-transparent p-0.5"
+            className="h-7 w-9 cursor-pointer p-0.5"
           />
           <Input
             id={hexInputId}
@@ -75,13 +79,14 @@ export function EnvironmentColorPicker({
           />
         </div>
       ) : (
-        <button
-          type="button"
+        <Button
+          variant="link"
+          size="xs"
           onClick={() => setShowCustom(true)}
-          className="self-start text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+          className="self-start p-0 text-xs text-muted-foreground hover:text-foreground"
         >
           Custom color…
-        </button>
+        </Button>
       )}
     </div>
   );
