@@ -72,6 +72,7 @@ describe('shard-deployment-key rendering', () => {
     const cases: {
       name: string;
       region: string | undefined;
+      shardName?: string;
       want: string | undefined;
     }[] = [
       {
@@ -88,6 +89,12 @@ describe('shard-deployment-key rendering', () => {
         name: 'self-hosted shard',
         region: 'self-hosted:private-cluster',
         want: 'Self-hosted / private-cluster',
+      },
+      {
+        name: 'bound installation displays its name instead of its ID',
+        region: 'self-hosted:b22ad868-5aa0-44e5-bf58-904213ac8111',
+        shardName: 'Office: East',
+        want: 'Self-hosted / Office: East',
       },
       {
         name: 'self-hosted shard with a colon in its name',
@@ -107,7 +114,11 @@ describe('shard-deployment-key rendering', () => {
     ];
 
     for (const tc of cases) {
-      assert.strictEqual(formatShardDeploymentKey(tc.region), tc.want, tc.name);
+      assert.strictEqual(
+        formatShardDeploymentKey(tc.region, tc.shardName),
+        tc.want,
+        tc.name,
+      );
     }
   });
 });

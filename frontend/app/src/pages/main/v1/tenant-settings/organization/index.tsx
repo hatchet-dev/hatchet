@@ -1693,7 +1693,10 @@ function TenantsSection({
       columnLabel: 'Region',
       cellRenderer: (tenant: OrganizationTenant) =>
         tenant.region ? (
-          <TenantRegionBadge region={tenant.region} />
+          <TenantRegionBadge
+            region={tenant.region}
+            shardName={tenant.shardName}
+          />
         ) : (
           <span className="text-muted-foreground">—</span>
         ),

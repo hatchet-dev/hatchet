@@ -357,6 +357,8 @@ export interface OrganizationTenant {
   archivedAt?: string;
   /** Control-plane deployment location for this tenant. */
   region?: ShardRegionKey;
+  /** Display name of the bound self-hosted installation. Use region for tenant placement. */
+  shardName?: string;
   /** Tags applied to this tenant that control which org members can access it */
   tags?: string[];
 }
