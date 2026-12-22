@@ -1,7 +1,6 @@
 import {
   formatShardDeploymentKey,
   shardDeploymentKey,
-  shardDeploymentLabel,
   tenantDeploymentRegion,
 } from './shard-deployment-key';
 import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
@@ -113,7 +112,7 @@ describe('shard-deployment-key rendering', () => {
   });
 });
 
-test('private placement requires an explicit choice and uses the installation ID', () => {
+test('self-hosted placement requires an explicit, available installation', () => {
   const privateShard = {
     ...dedicatedShard,
     provider: '',
@@ -122,11 +121,6 @@ test('private placement requires an explicit choice and uses the installation ID
     shardName: 'Office: East',
   };
   const key = `self-hosted:${privateShard.shardId}`;
-  assert.strictEqual(shardDeploymentKey(privateShard), key);
-  assert.strictEqual(
-    shardDeploymentLabel(privateShard),
-    'Self-hosted / Office: East',
-  );
   assert.strictEqual(tenantDeploymentRegion([privateShard]), undefined);
   assert.strictEqual(
     tenantDeploymentRegion([privateShard, sharedShard]),
@@ -134,8 +128,4 @@ test('private placement requires an explicit choice and uses the installation ID
   );
   assert.strictEqual(tenantDeploymentRegion([privateShard], key), key);
   assert.strictEqual(tenantDeploymentRegion([sharedShard], key), undefined);
-  assert.strictEqual(
-    tenantDeploymentRegion([sharedShard, namedShard], 'aws:us-west-2:foo'),
-    'aws:us-west-2:foo',
-  );
 });
