@@ -5,11 +5,18 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.2] - 2026-12-15
+## [2.1.3] - 2026-12-22
 
 ### Changed
 
 - Regenerated REST and protobuf bindings for `additional_metadata_operator`, `running_filter`, and `idempotency_keys` on `TasksFilter` and `V1TaskFilter`, which select the runs to cancel or replay. `hatchet.runs` doesn't accept them yet.
+
+## [2.1.2] - 2026-12-21
+
+### Fixed
+
+- Internal logs from the shared workflow run listener, such as `interrupted read_with_interrupt task of listener`, are no longer sent to the log store under the task run that happened to start the listener. Previously the listener inherited that task's context, including its OpenTelemetry trace, and kept it after the task had finished.
+- `WorkflowRunRef.result` and `TaskRunRef.result` now raise `TimeoutError` if the run's status is fetched after `timeout` has elapsed. Previously they returned the late result.
 
 ## [2.1.1] - 2026-12-14
 

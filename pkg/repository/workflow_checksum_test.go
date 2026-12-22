@@ -303,6 +303,43 @@ func TestMergeWorkflowConcurrencyOntoOrchestrator(t *testing.T) {
 	}
 }
 
+func TestMergeWorkflowConcurrencyOntoOrchestrator_ScheduleTimeout(t *testing.T) {
+	const orchestratorDefault, taskTimeout = "720h", "5m"
+
+	concurrency := []CreateConcurrencyOpts{{Expression: "input.key"}}
+	task := func(id string) CreateStepOpts {
+		timeout := taskTimeout
+		return CreateStepOpts{ReadableId: id, Action: "default:" + id, ScheduleTimeout: &timeout}
+	}
+	onFailure := task("on-failure")
+	onFailureTimeout := "1m"
+	onFailure.ScheduleTimeout = &onFailureTimeout
+
+	tests := []struct {
+		name string
+		opts CreateWorkflowVersionOpts
+		want string
+	}{
+		{"single task with on-failure", CreateWorkflowVersionOpts{Tasks: []CreateStepOpts{task("a")}, OnFailure: &onFailure, Concurrency: concurrency}, taskTimeout},
+		{"no workflow concurrency", CreateWorkflowVersionOpts{Tasks: []CreateStepOpts{task("a")}, OnFailure: &onFailure}, orchestratorDefault},
+		{"multiple tasks", CreateWorkflowVersionOpts{Tasks: []CreateStepOpts{task("a"), task("b")}, Concurrency: concurrency}, orchestratorDefault},
+		{"dynamic dag", CreateWorkflowVersionOpts{Tasks: []CreateStepOpts{task("a")}, IsDynamicDag: true, Concurrency: concurrency}, orchestratorDefault},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			timeout := orchestratorDefault
+			orchestrator := CreateStepOpts{IsDagOrchestrator: true, ScheduleTimeout: &timeout}
+
+			mergeWorkflowConcurrencyOntoOrchestrator(&tt.opts, &orchestrator)
+
+			if got := *orchestrator.ScheduleTimeout; got != tt.want {
+				t.Errorf("orchestrator schedule timeout = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFieldsSetDifferentlyFromRegisteredTask(t *testing.T) {
 	timeout := "30s"
 	retries := 3

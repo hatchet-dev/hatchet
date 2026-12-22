@@ -75,6 +75,8 @@ type ServerConfigFile struct {
 
 	SecurityCheck SecurityCheckConfigFile `mapstructure:"securityCheck" json:"securityCheck,omitempty"`
 
+	ShardStream ConfigFileShardStream `mapstructure:"shardStream" json:"shardStream,omitempty"`
+
 	TenantAlerting ConfigFileTenantAlerting `mapstructure:"tenantAlerting" json:"tenantAlerting,omitempty"`
 
 	Email ConfigFileEmail `mapstructure:"email" json:"email,omitempty"`
@@ -442,6 +444,21 @@ type InternalClientTLSConfigFile struct {
 	TLSServerName string `mapstructure:"tlsServerName" json:"tlsServerName,omitempty"`
 
 	Base shared.TLSConfigFile `mapstructure:"base" json:"base,omitempty"`
+}
+
+// ConfigFileShardStream opts the API into accepting administrative calls from
+// a trusted control plane. A stored credential alone never enables the stream.
+type ConfigFileShardStream struct {
+	Enabled bool   `mapstructure:"enabled" json:"enabled,omitempty"`
+	Token   string `mapstructure:"token" json:"-"`
+	URL     string `mapstructure:"url" json:"url,omitempty"`
+}
+
+// ShardStreamConfig includes optional services supplied by the embedding API.
+type ShardStreamConfig struct {
+	ConfigFileShardStream
+	Meters    v1.MetersRepository
+	UptimeURL string
 }
 
 type SecurityCheckConfigFile struct {
@@ -929,6 +946,8 @@ type ServerConfig struct {
 	// from the engine. Nil means the aggregator is not started (OSS / self-host).
 	O11yUsageFlush o11yusage.FlushFunc
 
+	ShardStream ShardStreamConfig
+
 	Pylon *PylonConfig
 
 	FePosthog *FePosthogConfig
@@ -1138,6 +1157,10 @@ func BindAllEnv(v *viper.Viper) {
 	// security check options
 	_ = v.BindEnv("securityCheck.enabled", "SERVER_SECURITY_CHECK_ENABLED")
 	_ = v.BindEnv("securityCheck.endpoint", "SERVER_SECURITY_CHECK_ENDPOINT")
+
+	_ = v.BindEnv("shardStream.enabled", "SERVER_SHARD_STREAM_ENABLED")
+	_ = v.BindEnv("shardStream.token", "SERVER_SHARD_STREAM_TOKEN")
+	_ = v.BindEnv("shardStream.url", "SERVER_SHARD_STREAM_URL")
 
 	// default tenant entitlements
 	_ = v.BindEnv("runtime.defaultTenantEntitlements.auditLogs", "SERVER_DEFAULT_TENANT_ENTITLEMENT_AUDIT_LOGS")

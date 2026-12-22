@@ -1057,6 +1057,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		FePosthog:              feAnalyticsConfig,
 		Pylon:                  &pylon,
 		Runtime:                cf.Runtime,
+		ShardStream:            server.ShardStreamConfig{ConfigFileShardStream: cf.ShardStream},
 		PayloadStore:           cf.PayloadStore,
 		Auth:                   auth,
 		Encryption:             encryptionSvc,

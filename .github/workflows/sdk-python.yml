@@ -22,6 +22,9 @@ defaults:
   run:
     working-directory: ./sdks/python
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubicloud-standard-2
@@ -92,6 +95,9 @@ jobs:
     uses: ./.github/workflows/sdk-python-e2e.yml
 
   publish:
+    permissions:
+      contents: write
+      pull-requests: read
     runs-on: ubicloud-standard-4
     needs: [lint, test]
     if: github.ref == 'refs/heads/main'

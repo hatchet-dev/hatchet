@@ -1,6 +1,7 @@
 import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+from contextvars import Context
 from typing import Generic, Literal, TypeVar
 
 import grpc
@@ -213,7 +214,9 @@ class PooledListener(Generic[R, T], ABC):
             await self.requests.put(self.create_request_body(id))
 
             if not self.listener_task or self.listener_task.done():
-                self.listener_task = asyncio.create_task(self._init_producer())
+                self.listener_task = asyncio.create_task(
+                    self._init_producer(), context=Context()
+                )
 
             return await self.events[subscription_id].get()
         except asyncio.CancelledError:

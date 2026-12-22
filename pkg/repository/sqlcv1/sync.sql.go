@@ -13,6 +13,76 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const syncCreateTenant = `-- name: SyncCreateTenant :execrows
+INSERT INTO "Tenant" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "name",
+    "slug",
+    "dataRetentionPeriod",
+    "version",
+    "uiVersion",
+    "onboardingData",
+    "environment",
+    "analyticsOptOut",
+    "alertMemberEmails",
+    "canUpgradeV1"
+) VALUES (
+    $1::uuid,
+    $2::timestamp,
+    $3::timestamp,
+    $4::text,
+    $5::text,
+    $6::text,
+    $7::"TenantMajorEngineVersion",
+    $8::"TenantMajorUIVersion",
+    $9::jsonb,
+    $10::"TenantEnvironment",
+    $11::boolean,
+    $12::boolean,
+    $13::boolean
+) ON CONFLICT ("id") DO NOTHING
+`
+
+type SyncCreateTenantParams struct {
+	ID                  uuid.UUID                      `json:"id"`
+	Createdat           pgtype.Timestamp               `json:"createdat"`
+	Updatedat           pgtype.Timestamp               `json:"updatedat"`
+	Name                string                         `json:"name"`
+	Slug                string                         `json:"slug"`
+	Dataretentionperiod string                         `json:"dataretentionperiod"`
+	Version             enums.TenantMajorEngineVersion `json:"version"`
+	Uiversion           TenantMajorUIVersion           `json:"uiversion"`
+	OnboardingData      []byte                         `json:"onboardingData"`
+	Environment         *enums.TenantEnvironment       `json:"environment"`
+	Analyticsoptout     bool                           `json:"analyticsoptout"`
+	Alertmemberemails   bool                           `json:"alertmemberemails"`
+	Canupgradev1        bool                           `json:"canupgradev1"`
+}
+
+func (q *Queries) SyncCreateTenant(ctx context.Context, db DBTX, arg SyncCreateTenantParams) (int64, error) {
+	result, err := db.Exec(ctx, syncCreateTenant,
+		arg.ID,
+		arg.Createdat,
+		arg.Updatedat,
+		arg.Name,
+		arg.Slug,
+		arg.Dataretentionperiod,
+		arg.Version,
+		arg.Uiversion,
+		arg.OnboardingData,
+		arg.Environment,
+		arg.Analyticsoptout,
+		arg.Alertmemberemails,
+		arg.Canupgradev1,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const syncListUsers = `-- name: SyncListUsers :many
 SELECT
     "id",
@@ -302,7 +372,7 @@ func (q *Queries) SyncUpsertTenant(ctx context.Context, db DBTX, arg SyncUpsertT
 const syncUpsertTenantAlertingSettings = `-- name: SyncUpsertTenantAlertingSettings :one
 INSERT INTO "TenantAlertingSettings" ("id", "tenantId")
 VALUES ($1::uuid, $2::uuid)
-ON CONFLICT ("id") DO UPDATE
+ON CONFLICT ("tenantId") DO UPDATE
 SET "tenantId" = EXCLUDED."tenantId"
 RETURNING id, "createdAt", "updatedAt", "deletedAt", "tenantId", "maxFrequency", "lastAlertedAt", "tickerId", "enableExpiringTokenAlerts", "enableWorkflowRunFailureAlerts", "enableTenantResourceLimitAlerts"
 `
@@ -312,7 +382,7 @@ type SyncUpsertTenantAlertingSettingsParams struct {
 	Tenantid uuid.UUID `json:"tenantid"`
 }
 
-// dummy update to avoid "ON CONFLICT DO NOTHING" which doesn't return the row
+// Each tenant has one settings row, regardless of the proposed settings ID.
 func (q *Queries) SyncUpsertTenantAlertingSettings(ctx context.Context, db DBTX, arg SyncUpsertTenantAlertingSettingsParams) (*TenantAlertingSettings, error) {
 	row := db.QueryRow(ctx, syncUpsertTenantAlertingSettings, arg.ID, arg.Tenantid)
 	var i TenantAlertingSettings

@@ -1,0 +1,45 @@
+name: v2 schema
+on:
+  pull_request:
+    paths:
+      - "sql/schema/v2*.sql"
+      - "sql/migrations/v2/**"
+      - "hack/v2-schema/**"
+      - ".github/workflows/v2-schema.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    name: formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: check the v2 schema formatting
+        run: |
+          python3 hack/v2-schema/format.py --check sql/schema/v2.sql
+          if ls sql/migrations/v2/*.sql >/dev/null 2>&1; then
+            python3 hack/v2-schema/format.py --check sql/migrations/v2/*.sql
+          fi
+  load:
+    name: loads on postgres 15
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: hatchet
+          POSTGRES_PASSWORD: hatchet
+          POSTGRES_DB: hatchet
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: load the v2 schema
+        run: psql "postgres://hatchet:hatchet@localhost:5432/hatchet" -v ON_ERROR_STOP=1 -q -f sql/schema/v2.sql

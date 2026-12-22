@@ -25,7 +25,7 @@ const (
 	// queuePollInterval is the base polling interval for a queue loop.
 	queuePollInterval = 1 * time.Second
 
-	// emptyPollsBeforeBackoff is the number of consecutive polls which return no queue items
+	// emptyPollsBeforeBackoff is the number of consecutive timer polls which return no queue items
 	// before the loop starts backing off. Enqueues wake the loop immediately via notifyQueueCh,
 	// so backing off only delays polls of queues with no work.
 	emptyPollsBeforeBackoff = 3
@@ -238,11 +238,13 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 
 	for {
 		var carrier map[string]string
+		isTimerPoll := false
 
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+			isTimerPoll = true
 		case carrier = <-q.notifyQueueCh:
 		}
 
@@ -420,47 +422,54 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 
 				tenantMetricsEnabled := q.promGate.Enabled(ctx, q.tenantId)
 
-				if numFlushed > 0 {
-					now := time.Now()
+				var workflowNames map[uuid.UUID]string
 
-					var workflowNames map[uuid.UUID]string
+				if tenantMetricsEnabled {
+					workflowIds := make([]uuid.UUID, 0, len(ar.assigned))
+					seen := make(map[uuid.UUID]struct{}, len(ar.assigned))
 
-					if tenantMetricsEnabled {
-						workflowIds := make([]uuid.UUID, 0, len(ar.assigned))
-						seen := make(map[uuid.UUID]struct{}, len(ar.assigned))
+					for _, assignedItem := range ar.assigned {
+						qi := assignedItem.QueueItem
 
-						for _, assignedItem := range ar.assigned {
-							qi := assignedItem.QueueItem
-
-							if qi.RetryCount != 0 || !qi.TaskInsertedAt.Valid {
-								continue
-							}
-
-							if _, ok := seen[qi.WorkflowID]; !ok {
-								seen[qi.WorkflowID] = struct{}{}
-								workflowIds = append(workflowIds, qi.WorkflowID)
-							}
+						if qi.RetryCount != 0 || !qi.TaskInsertedAt.Valid {
+							continue
 						}
 
-						var err error
-						workflowNames, err = q.repo.ListWorkflowNamesByIds(ctx, workflowIds)
-
-						if err != nil {
-							q.l.Warn().Err(err).Msg("could not list workflow names for metric labels")
-						}
-
-						if workflowNames == nil {
-							workflowNames = make(map[uuid.UUID]string, len(workflowIds))
-						}
-
-						// an unresolved workflow id (deleted workflow, failed lookup) gets an
-						// explicit label rather than merging into an empty workflow_name
-						for _, id := range workflowIds {
-							if _, ok := workflowNames[id]; !ok {
-								workflowNames[id] = "unknown"
-							}
+						if _, ok := seen[qi.WorkflowID]; !ok {
+							seen[qi.WorkflowID] = struct{}{}
+							workflowIds = append(workflowIds, qi.WorkflowID)
 						}
 					}
+
+					for _, qi := range ar.schedulingTimedOut {
+						if _, ok := seen[qi.WorkflowID]; !ok {
+							seen[qi.WorkflowID] = struct{}{}
+							workflowIds = append(workflowIds, qi.WorkflowID)
+						}
+					}
+
+					var err error
+					workflowNames, err = q.repo.ListWorkflowNamesByIds(ctx, workflowIds)
+
+					if err != nil {
+						q.l.Warn().Err(err).Msg("could not list workflow names for metric labels")
+					}
+
+					if workflowNames == nil {
+						workflowNames = make(map[uuid.UUID]string, len(workflowIds))
+					}
+
+					// an unresolved workflow id (deleted workflow, failed lookup) gets an
+					// explicit label rather than merging into an empty workflow_name
+					for _, id := range workflowIds {
+						if _, ok := workflowNames[id]; !ok {
+							workflowNames[id] = "unknown"
+						}
+					}
+				}
+
+				if numFlushed > 0 {
+					now := time.Now()
 
 					for _, assignedItem := range ar.assigned {
 						prometheus.AssignedTasks.Inc()
@@ -495,10 +504,11 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 					}
 				}
 
-				for range ar.schedulingTimedOut {
+				for _, qi := range ar.schedulingTimedOut {
 					prometheus.SchedulingTimedOut.Inc()
 					if tenantMetricsEnabled {
 						prometheus.TenantSchedulingTimedOut.WithLabelValues(q.tenantId.String()).Inc()
+						prometheus.TenantSchedulingTimedOutByWorkflowCounter.WithLabelValues(q.tenantId.String(), workflowNames[qi.WorkflowID]).Inc()
 					}
 				}
 
@@ -530,10 +540,13 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 			).Dur("elapsed", elapsed).Int("item_count", len(qis)).Msg("queue processing took longer than 100ms")
 		}
 
-		if isEmptyPoll {
-			q.consecutiveEmptyPolls++
-		} else {
+		// A burst of wake-ups can read the queue many times within milliseconds, so only polls
+		// started by the timer count towards the backoff. ListQueueItems can miss an item that
+		// commits late, and relies on the next polls coming soon to find it.
+		if !isEmptyPoll {
 			q.consecutiveEmptyPolls = 0
+		} else if isTimerPoll {
+			q.consecutiveEmptyPolls++
 		}
 
 		resetTimer()

@@ -1043,6 +1043,11 @@ func mergeWorkflowConcurrencyOntoSingleTask(opts *CreateWorkflowVersionOpts) {
 // that task limits the whole run. Workflow-level settings would instead be stored as
 // parent strategies, which the in-memory concurrency index can't handle.
 func mergeWorkflowConcurrencyOntoOrchestrator(opts *CreateWorkflowVersionOpts, orchestrator *CreateStepOpts) {
+	// a single task's schedule timeout also covers the wait for these limits
+	if len(opts.Concurrency) > 0 && len(opts.Tasks) == 1 && !opts.IsDynamicDag {
+		orchestrator.ScheduleTimeout = opts.Tasks[0].ScheduleTimeout
+	}
+
 	orchestrator.Concurrency = append(orchestrator.Concurrency, opts.Concurrency...)
 	opts.Concurrency = nil
 }

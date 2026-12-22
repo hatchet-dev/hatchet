@@ -66,6 +66,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/shardstream/dialer"
 )
 
 type apiService struct {
@@ -211,8 +212,10 @@ func (t *APIServer) RunWithServer(e *echo.Echo) (func() error, error) {
 	}()
 
 	t.usage.Start()
+	stopShardStream := dialer.Start(t.config)
 
 	cleanup := func() error {
+		stopShardStream()
 		err := e.Shutdown(context.Background())
 
 		if stopPrometheus != nil {
