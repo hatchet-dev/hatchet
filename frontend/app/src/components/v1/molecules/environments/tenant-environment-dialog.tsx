@@ -64,9 +64,16 @@ export function TenantEnvironmentDialog({
     ...orgApi.environmentCreateMutation(organizationId),
     onError: handleApiError,
   });
+  const updateEnvironment = useMutation({
+    ...orgApi.environmentUpdateMutation(organizationId),
+    onError: handleApiError,
+  });
 
-  // Retrying after a failed assignment must not create the same name again.
-  const createdIds = useRef(new Map<string, string>());
+  // Retrying after a failed assignment must not create the same name again,
+  // but must keep label and color edits made since the first attempt.
+  const created = useRef(
+    new Map<string, { id: string; draft: EnvironmentDraft }>(),
+  );
 
   const assign = async (environmentId: string | null) => {
     setErrors([]);
@@ -78,12 +85,23 @@ export function TenantEnvironmentDialog({
   const createAndAssign = async (draft: EnvironmentDraft) => {
     setErrors([]);
     const key = draft.name.toLowerCase();
-    let environmentId = createdIds.current.get(key);
+    const previous = created.current.get(key);
+    let environmentId = previous?.id;
     if (!environmentId) {
       environmentId = (await createEnvironment.mutateAsync(draft)).metadata.id;
-      createdIds.current.set(key, environmentId);
+      void invalidate();
+    } else if (
+      previous &&
+      (previous.draft.shortName !== draft.shortName ||
+        previous.draft.color !== draft.color)
+    ) {
+      await updateEnvironment.mutateAsync({
+        environment: environmentId,
+        data: { shortName: draft.shortName, color: draft.color },
+      });
       void invalidate();
     }
+    created.current.set(key, { id: environmentId, draft });
     await assign(environmentId);
   };
 
@@ -112,7 +130,11 @@ export function TenantEnvironmentDialog({
           tenantName={tenantName}
           environments={environments}
           currentEnvironmentId={currentEnvironmentId}
-          isSaving={setEnvironment.isPending || createEnvironment.isPending}
+          isSaving={
+            setEnvironment.isPending ||
+            createEnvironment.isPending ||
+            updateEnvironment.isPending
+          }
           errors={errors}
           onSelectEnvironment={(id) => assign(id).catch(ignoreHandled)}
           onCreateEnvironment={(draft) =>
