@@ -4,6 +4,7 @@ package v2
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -41,6 +42,7 @@ func newTestPool(t testing.TB, db *pgxpool.Pool, interval time.Duration) *Schedu
 	l := zerolog.Nop()
 	opts := DefaultPoolOpts()
 	opts.OwnershipInterval = interval
+	opts.ChunkCheckInterval = time.Hour
 
 	repo, stop, err := repov2.NewRepository(context.Background(), db, &l)
 	require.NoError(t, err)
@@ -300,6 +302,29 @@ func TestPool_ReleaseWaitsOnALock_TickEndsWithinTheLease(t *testing.T) {
 		require.NoError(t, batch.Rollback(ctx))
 		<-ticked
 	}
+}
+
+// The day partitions of v2_finalized_runs are for the whole database, so a scheduler creates a
+// missing one even when it owns no scheduler partition.
+func TestPool_OwnsNoPartition_FinalizedRunPartitionsAreStillCreated(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	db := startPostgres(t)
+
+	a := newTestPool(t, db, time.Hour)
+	require.Empty(t, a.Owned(), "the pool has not claimed anything")
+
+	// the partition for the day after tomorrow is missing
+	table := fmt.Sprintf("v2_finalized_runs_%s", time.Now().UTC().AddDate(0, 0, 2).Format("20060102"))
+	mustExec(t, db, fmt.Sprintf(`DROP TABLE %s`, table))
+
+	a.ensureFinalizedRunPartitions(ctx)
+
+	var exists bool
+	require.NoError(t, db.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists))
+
+	assert.True(t, exists, "invariant: a scheduler creates the v2_finalized_runs day partitions whether or not it owns a scheduler partition; %s is missing", table)
 }
 
 // BenchmarkClaimTick times one ownership tick of a process that holds its share already, the steady

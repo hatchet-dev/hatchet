@@ -73,6 +73,40 @@ WHERE
     partition_id = ANY(@partition_ids::smallint[])
     AND state = 'ACTIVE';
 
+-- name: ActivateNextChunk :one
+SELECT
+    v2_activate_next_chunk(@partition_id::smallint)::bigint AS chunk_id;
+
+-- name: GetOpenChunk :one
+SELECT
+    c.id,
+    c.first_event_id,
+    c.opened_at
+FROM
+    v2_partition p
+JOIN
+    v2_stream_chunk c ON c.id = p.active_chunk_id
+WHERE
+    p.id = @partition_id::smallint;
+
+-- name: SealChunks :many
+-- Seals the partitions' closing chunks past the grace period; returns the sealed chunk ids.
+SELECT
+    v2_seal_chunks(@partition_ids::smallint[], @grace::interval)::bigint;
+
+-- name: OldestClosingChunkAge :one
+-- Seconds the oldest CLOSING chunk of any partition has waited for its seal; zero when there is none.
+SELECT
+    COALESCE(EXTRACT(EPOCH FROM now() - min(closed_at)), 0)::double precision AS seconds
+FROM
+    v2_stream_chunk
+WHERE
+    state = 'CLOSING';
+
+-- name: CreateFinalizedRunPartition :one
+SELECT
+    create_v2_uuid7_range_partition('v2_finalized_runs', @target_date::date);
+
 -- name: AssertPartitionOwner :batchexec
 -- Fencing: aborts the batch it rides in when the process no longer holds the partition under the
 -- generation its claim gave it.

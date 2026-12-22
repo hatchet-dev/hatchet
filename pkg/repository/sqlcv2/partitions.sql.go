@@ -12,6 +12,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const activateNextChunk = `-- name: ActivateNextChunk :one
+SELECT
+    v2_activate_next_chunk($1::smallint)::bigint AS chunk_id
+`
+
+func (q *Queries) ActivateNextChunk(ctx context.Context, db DBTX, partitionID int16) (int64, error) {
+	row := db.QueryRow(ctx, activateNextChunk, partitionID)
+	var chunk_id int64
+	err := row.Scan(&chunk_id)
+	return chunk_id, err
+}
+
 const claimPartitions = `-- name: ClaimPartitions :many
 SELECT
     c.partition_id::smallint AS partition_id,
@@ -69,6 +81,18 @@ func (q *Queries) CountLiveSchedulers(ctx context.Context, db DBTX) (int64, erro
 	return count, err
 }
 
+const createFinalizedRunPartition = `-- name: CreateFinalizedRunPartition :one
+SELECT
+    create_v2_uuid7_range_partition('v2_finalized_runs', $1::date)
+`
+
+func (q *Queries) CreateFinalizedRunPartition(ctx context.Context, db DBTX, targetDate pgtype.Date) (int32, error) {
+	row := db.QueryRow(ctx, createFinalizedRunPartition, targetDate)
+	var create_v2_uuid7_range_partition int32
+	err := row.Scan(&create_v2_uuid7_range_partition)
+	return create_v2_uuid7_range_partition, err
+}
+
 const deleteExpiredProcesses = `-- name: DeleteExpiredProcesses :one
 SELECT
     v2_delete_expired_processes(now() - $1::interval)
@@ -95,6 +119,32 @@ WHERE
 func (q *Queries) DeleteProcess(ctx context.Context, db DBTX, processID uuid.UUID) error {
 	_, err := db.Exec(ctx, deleteProcess, processID)
 	return err
+}
+
+const getOpenChunk = `-- name: GetOpenChunk :one
+SELECT
+    c.id,
+    c.first_event_id,
+    c.opened_at
+FROM
+    v2_partition p
+JOIN
+    v2_stream_chunk c ON c.id = p.active_chunk_id
+WHERE
+    p.id = $1::smallint
+`
+
+type GetOpenChunkRow struct {
+	ID           int64              `json:"id"`
+	FirstEventID pgtype.Int8        `json:"first_event_id"`
+	OpenedAt     pgtype.Timestamptz `json:"opened_at"`
+}
+
+func (q *Queries) GetOpenChunk(ctx context.Context, db DBTX, partitionID int16) (*GetOpenChunkRow, error) {
+	row := db.QueryRow(ctx, getOpenChunk, partitionID)
+	var i GetOpenChunkRow
+	err := row.Scan(&i.ID, &i.FirstEventID, &i.OpenedAt)
+	return &i, err
 }
 
 const heartbeatProcess = `-- name: HeartbeatProcess :exec
@@ -230,6 +280,23 @@ func (q *Queries) ListTenantPartitions(ctx context.Context, db DBTX) ([]*ListTen
 	return items, nil
 }
 
+const oldestClosingChunkAge = `-- name: OldestClosingChunkAge :one
+SELECT
+    COALESCE(EXTRACT(EPOCH FROM now() - min(closed_at)), 0)::double precision AS seconds
+FROM
+    v2_stream_chunk
+WHERE
+    state = 'CLOSING'
+`
+
+// Seconds the oldest CLOSING chunk of any partition has waited for its seal; zero when there is none.
+func (q *Queries) OldestClosingChunkAge(ctx context.Context, db DBTX) (float64, error) {
+	row := db.QueryRow(ctx, oldestClosingChunkAge)
+	var seconds float64
+	err := row.Scan(&seconds)
+	return seconds, err
+}
+
 const releasePartitions = `-- name: ReleasePartitions :one
 SELECT
     v2_release_partitions($1::uuid)
@@ -258,4 +325,35 @@ func (q *Queries) ReleaseSomePartitions(ctx context.Context, db DBTX, arg Releas
 	var v2_release_partitions int32
 	err := row.Scan(&v2_release_partitions)
 	return v2_release_partitions, err
+}
+
+const sealChunks = `-- name: SealChunks :many
+SELECT
+    v2_seal_chunks($1::smallint[], $2::interval)::bigint
+`
+
+type SealChunksParams struct {
+	PartitionIds []int16         `json:"partition_ids"`
+	Grace        pgtype.Interval `json:"grace"`
+}
+
+// Seals the partitions' closing chunks past the grace period; returns the sealed chunk ids.
+func (q *Queries) SealChunks(ctx context.Context, db DBTX, arg SealChunksParams) ([]int64, error) {
+	rows, err := db.Query(ctx, sealChunks, arg.PartitionIds, arg.Grace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var column_1 int64
+		if err := rows.Scan(&column_1); err != nil {
+			return nil, err
+		}
+		items = append(items, column_1)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
