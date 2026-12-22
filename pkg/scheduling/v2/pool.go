@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
@@ -19,6 +20,9 @@ type PoolOpts struct {
 	// OwnershipInterval is how often the pool renews its lease and reconciles partition ownership.
 	// The lease TTL is 3 * OwnershipInterval.
 	OwnershipInterval time.Duration
+	// ChunkCheckInterval is how often the pool checks and seals event-log chunks for owned partitions.
+	ChunkCheckInterval time.Duration
+	Chunks             repov2.ChunkPolicy
 	// OnOwnershipChange, if set, runs whenever Owned changes, including when a partition is regained at
 	// a new generation. Excess partitions are reported gone before they are released in the database.
 	OnOwnershipChange func(owned []repov2.Grant)
@@ -26,14 +30,27 @@ type PoolOpts struct {
 
 func DefaultPoolOpts() PoolOpts {
 	return PoolOpts{
-		OwnershipInterval: 2 * time.Second,
+		OwnershipInterval:  2 * time.Second,
+		ChunkCheckInterval: 5 * time.Second,
+		Chunks: repov2.ChunkPolicy{
+			MaxRows:   1 << 22,
+			SealGrace: 30 * time.Second,
+		},
 	}
 }
 
+// finalizedRunPartitionsInterval is how often a scheduler makes sure the day partitions of
+// v2_finalized_runs exist, the same interval v1 creates its day partitions on. They are created two
+// days ahead, and a deployment whose partitions have gone stale gets today's as soon as its first
+// tenant opts in to v2, when the loop starts.
+const finalizedRunPartitionsInterval = 15 * time.Minute
+
 // SchedulingPool is one scheduler process's membership in the group of schedulers that share the
-// v2 partitions. It runs the process's loops: claim and renew a fair share of the partitions, and
-// refresh the partition cache. Owned reports the partitions it holds, and OnOwnershipChange tells the
-// caller when that set changes. It has the role and the name of v1's SchedulingPool.
+// v2 partitions. It runs the process's loops: claim and renew a fair share of the partitions, close
+// and seal the event-log chunks of the partitions it owns, keep the day partitions of
+// v2_finalized_runs created, and refresh the partition cache. Owned reports the partitions it
+// holds, and OnOwnershipChange tells the caller when that set changes. It has the role and the name
+// of v1's SchedulingPool.
 type SchedulingPool struct {
 	repo    repov2.Repository
 	l       *zerolog.Logger
@@ -79,6 +96,15 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 
 	wg.Go(func() {
 		repov2.TickIfAnyTenant(ctx, p.repo.Tenants(), p.opts.OwnershipInterval, p.reconcile)
+	})
+
+	wg.Go(func() {
+		repov2.TickIfAnyTenant(ctx, p.repo.Tenants(), p.opts.ChunkCheckInterval, p.maintainChunks)
+	})
+
+	// Separate loop so slow chunk seals do not delay day-partition maintenance.
+	wg.Go(func() {
+		repov2.TickIfAnyTenant(ctx, p.repo.Tenants(), finalizedRunPartitionsInterval, p.ensureFinalizedRunPartitions)
 	})
 
 	return func() error {
@@ -192,4 +218,53 @@ func (p *SchedulingPool) release(ctx context.Context, grants []repov2.Grant) {
 	}
 
 	p.l.Info().Int("released", len(grants)).Msg("v2 scheduler: released partitions above fair share")
+}
+
+func (p *SchedulingPool) maintainChunks(ctx context.Context) {
+	p.reportOldestClosingChunk(ctx)
+	p.closeAndSealChunks(ctx)
+}
+
+// reportOldestClosingChunk checks all partitions, not just owned ones, so an unsealed chunk whose
+// owner is stuck or gone still surfaces in metrics.
+func (p *SchedulingPool) reportOldestClosingChunk(ctx context.Context) {
+	age, err := p.repo.Scheduler().OldestClosingChunkAge(ctx)
+
+	if err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not read oldest closing chunk")
+		return
+	}
+
+	prometheus.V2OldestClosingChunkAge.Set(age.Seconds())
+}
+
+// ensureFinalizedRunPartitions makes sure the day partitions of the v2_finalized_runs table exist,
+// from yesterday to the day after tomorrow. The table is shared by the whole database, so every
+// scheduler does this, whichever scheduler partitions it owns. Creating a partition that exists
+// does nothing.
+func (p *SchedulingPool) ensureFinalizedRunPartitions(ctx context.Context) {
+	if err := p.repo.Scheduler().EnsureFinalizedRunPartitions(ctx); err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not create v2_finalized_runs partitions")
+	}
+}
+
+func (p *SchedulingPool) closeAndSealChunks(ctx context.Context) {
+	owned := p.Owned()
+
+	if len(owned) == 0 {
+		return
+	}
+
+	ctx, span := telemetry.NewSpan(ctx, "v2-scheduler-close-chunks")
+	defer span.End()
+
+	closed, err := p.repo.Scheduler().CloseAndSealChunks(ctx, p.process.ID(), owned, p.opts.Chunks)
+
+	if err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not close or seal chunks")
+	}
+
+	if closed > 0 {
+		p.l.Info().Int("chunks", closed).Msg("v2 scheduler: closed chunks")
+	}
 }

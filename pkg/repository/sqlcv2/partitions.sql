@@ -73,6 +73,38 @@ WHERE
 -- name: AssignNamespace :one
 SELECT v2_assign_namespace(@tenant_id::uuid, @namespace::text)::smallint AS partition_id;
 
+-- name: ActivateNextChunk :one
+SELECT
+    v2_activate_next_chunk(@partition_id::smallint)::bigint AS chunk_id;
+
+-- name: GetOpenChunk :one
+SELECT
+    c.id,
+    c.first_event_id,
+    c.opened_at
+FROM
+    v2_partition p
+JOIN
+    v2_stream_chunk c ON c.id = p.active_chunk_id
+WHERE
+    p.id = @partition_id::smallint;
+
+-- name: SealChunks :many
+SELECT
+    v2_seal_chunks(@partition_ids::smallint[], @grace::interval)::bigint;
+
+-- name: OldestClosingChunkAge :one
+SELECT
+    COALESCE(EXTRACT(EPOCH FROM now() - min(closed_at)), 0)::double precision AS seconds
+FROM
+    v2_stream_chunk
+WHERE
+    state = 'CLOSING';
+
+-- name: CreateFinalizedRunPartition :one
+SELECT
+    create_v2_uuid7_range_partition('v2_finalized_runs', @target_date::date);
+
 -- name: AssertPartitionOwner :batchexec
 -- Raises V2P01 if the process no longer owns the partition at the given generation,
 -- and locks the partition row FOR SHARE for the rest of the transaction.

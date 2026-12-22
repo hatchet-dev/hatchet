@@ -4,12 +4,14 @@ package v2
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -18,10 +20,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
 )
-
-// The tests in this file run the ownership side of the repository against Postgres with the v2
-// schema. Each test starts its own database, so the owners of the 64 partitions in one test
-// cannot leak into another.
 
 func startPostgres(t testing.TB) *pgxpool.Pool {
 	t.Helper()
@@ -57,6 +55,61 @@ func queryOne[T any](t testing.TB, db sqlcv2.DBTX, sql string, args ...any) T {
 	return v
 }
 
+func activeChunk(t testing.TB, db sqlcv2.DBTX, partitionID int16) (int64, string) {
+	t.Helper()
+
+	var (
+		id    int64
+		table string
+	)
+
+	err := db.QueryRow(context.Background(), `
+		SELECT c.id, c.table_name
+		FROM v2_partition p JOIN v2_stream_chunk c ON c.id = p.active_chunk_id
+		WHERE p.id = $1`, partitionID).Scan(&id, &table)
+	require.NoError(t, err)
+
+	return id, table
+}
+
+func insertEvent(ctx context.Context, db sqlcv2.DBTX, table string) error {
+	_, err := db.Exec(ctx,
+		fmt.Sprintf("INSERT INTO %s (tenant_namespace_id, topic_id, kind, payload) VALUES (1, $1, 1, '')", pgx.Identifier{table}.Sanitize()),
+		uuid.Must(uuid.NewV7()))
+
+	return err
+}
+
+// waitForLockWait returns true once another backend matching fragment is waiting on a lock, or false if done fires first.
+func waitForLockWait(t testing.TB, db sqlcv2.DBTX, fragment string, done <-chan error) bool {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Logf("finished without waiting on a lock: %v", err)
+			return false
+		default:
+		}
+
+		n := queryOne[int64](t, db, `
+			SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%' AND pid <> pg_backend_pid()`, fragment)
+
+		if n > 0 {
+			return true
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("neither finished nor waited on a lock within 10 s: %s", fragment)
+
+	return false
+}
+
 func placeTenant(t testing.TB, db sqlcv2.DBTX, tenantID uuid.UUID) {
 	t.Helper()
 
@@ -82,6 +135,66 @@ func TestAssignNamespace_HashAtIntMinIsPlaced(t *testing.T) {
 
 	placeTenant(t, pool, hashAtIntMin)
 	assert.True(t, placed(t, pool, hashAtIntMin), "invariant: every namespace can be placed, whatever its hash")
+}
+
+func TestCloseAndSealChunks_OnePartitionFails_OthersCloseAndSeal(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+	repo := newTestRepository(t, pool)
+	sched := repo.Scheduler()
+
+	process := uuid.New()
+	owned, err := sched.ClaimPartitions(ctx, process, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, owned, 64)
+
+	// Closing partition 0's chunk reads this sequence, so it now fails.
+	mustExec(t, pool, `ALTER SEQUENCE v2_event_id_s0 RENAME TO v2_event_id_s0_gone`)
+
+	mustExec(t, pool, `SELECT nextval('v2_event_id_s1')`)
+	closing, _ := activeChunk(t, pool, 1)
+
+	closed, err := sched.CloseAndSealChunks(ctx, process, owned[:2], ChunkPolicy{MaxRows: 1, SealGrace: 0})
+	require.Error(t, err, "partition 0's failure is reported")
+
+	next, _ := activeChunk(t, pool, 1)
+	assert.NotEqual(t, closing, next,
+		"invariant: one partition's failed close does not stop the close of the others; partition 1 still has chunk %d open", closing)
+	assert.Equal(t, 1, closed)
+	assert.Equal(t, "SEALED", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, closing),
+		"invariant: one partition's failed close does not stop the seal of the others' closing chunks")
+}
+
+func TestCreateFinalizedRunPartition_Concurrent_BothSucceed(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+
+	const create = `SELECT create_v2_uuid7_range_partition('v2_finalized_runs', '2031-01-01'::date)`
+
+	first, err := pool.Begin(ctx)
+	require.NoError(t, err)
+
+	defer first.Rollback(ctx) // nolint: errcheck
+
+	mustExec(t, first, create)
+
+	second := make(chan error, 1)
+
+	go func() {
+		_, err := pool.Exec(ctx, create)
+		second <- err
+	}()
+
+	require.True(t, waitForLockWait(t, pool, "create_v2_uuid7_range_partition", second),
+		"precondition: the second creation waits for the first")
+
+	require.NoError(t, first.Commit(ctx))
+
+	assert.NoError(t, <-second, "invariant: creating a day's partition succeeds whoever else creates it at the same time")
 }
 
 func claimRaw(ctx context.Context, conn sqlcv2.DBTX, process uuid.UUID) ([]int16, error) {
@@ -224,6 +337,75 @@ func TestDeleteExpiredProcesses_ReleasesTheirPartitions(t *testing.T) {
 
 	assert.Len(t, heldByB, 64,
 		"invariant: a deleted process's partitions are claimable; B claimed %d of the 64 A held", len(heldByB))
+}
+
+func TestSealChunks_TimeoutIsPerPartitionAndRetryRejectsLateInserts(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+
+	// Give the function's 5s lock timeout time to fire before the statement timeout.
+	config := pool.Config()
+	config.ConnConfig.RuntimeParams["statement_timeout"] = "10s"
+	sealer, err := pgxpool.NewWithConfig(ctx, config)
+	require.NoError(t, err)
+	defer sealer.Close()
+
+	sched := newTestRepository(t, sealer).Scheduler()
+
+	const partition int16 = 0
+
+	chunk, table := activeChunk(t, pool, partition)
+
+	inflight, err := pool.Begin(ctx)
+	require.NoError(t, err)
+
+	defer inflight.Rollback(ctx) // nolint: errcheck
+
+	require.NoError(t, insertEvent(ctx, inflight, table))
+
+	other, _ := activeChunk(t, pool, 1)
+	mustExec(t, pool, `SELECT v2_activate_next_chunk($1::smallint)`, partition)
+	mustExec(t, pool, `SELECT v2_activate_next_chunk(1::smallint)`)
+
+	process := uuid.New()
+	grants, err := sched.ClaimPartitions(ctx, process, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, grants, 64)
+
+	_, err = sched.CloseAndSealChunks(ctx, process, grants[:2], ChunkPolicy{})
+
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "55P03", pgErr.Code, "the seal must time out on the in-flight insert")
+	assert.Equal(t, "CLOSING", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, chunk))
+	assert.Equal(t, "SEALED", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, other),
+		"one partition's lock timeout must not prevent the next partition from sealing")
+
+	age, err := sched.OldestClosingChunkAge(ctx)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, age, 5*time.Second,
+		"the unsealed chunk has been CLOSING for at least the seal's 5s lock timeout; got %s", age)
+
+	require.NoError(t, inflight.Commit(ctx))
+	_, err = sched.CloseAndSealChunks(ctx, process, grants[:2], ChunkPolicy{})
+	require.NoError(t, err)
+
+	assert.Equal(t, "SEALED", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, chunk))
+
+	age, err = sched.OldestClosingChunkAge(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, age, "no chunk is CLOSING once both are sealed")
+
+	assert.Equal(t, int64(1), queryOne[int64](t, pool, fmt.Sprintf(`SELECT count(*) FROM %s`, pgx.Identifier{table}.Sanitize())),
+		"the in-flight insert committed before the seal")
+
+	err = insertEvent(ctx, pool, table)
+
+	require.ErrorAs(t, err, &pgErr)
+	assert.Equal(t, "V2C01", pgErr.Code,
+		"invariant: no row commits into a SEALED chunk; the insert into chunk %d after its seal returned %v", chunk, err)
 }
 
 func BenchmarkFence(b *testing.B) {
