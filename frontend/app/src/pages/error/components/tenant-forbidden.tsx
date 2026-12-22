@@ -1,5 +1,6 @@
 import { ErrorPageLayout } from './layout';
 import { InviteModal } from '@/components/modals/invite-modal';
+import { MembershipClaims } from '@/components/modals/membership-claims';
 import { Badge } from '@/components/v1/ui/badge';
 import { Button } from '@/components/v1/ui/button';
 import useControlPlane from '@/hooks/use-control-plane';
@@ -263,6 +264,8 @@ export function TenantForbidden() {
           {tenant || 'unknown'}
         </div>
       </div>
+
+      <MembershipClaims />
 
       {availableTenants.length > 0 && (
         <div className="w-full rounded-md border bg-muted/20 p-1">

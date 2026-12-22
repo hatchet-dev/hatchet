@@ -34,7 +34,7 @@ func TestGeneratedHandlerBindingLogsAndRedactsReadFailure(t *testing.T) {
 			l := zerolog.New(&logs)
 			e := echo.New()
 			e.Binder = &requestBinder{Binder: e.Binder, l: &l}
-			e.HTTPErrorHandler = retryableLimitErrorHandler(e.DefaultHTTPErrorHandler)
+			e.HTTPErrorHandler = apiErrorHandler(e.DefaultHTTPErrorHandler)
 			e.POST("/login", gen.NewStrictHandler(nil).UserUpdateLogin)
 			req := httptest.NewRequest(http.MethodPost, "/login", io.NopCloser(failingRequestBody{cause}))
 			req.Header.Set(echo.HeaderContentType, contentType)

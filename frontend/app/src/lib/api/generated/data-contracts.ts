@@ -1930,6 +1930,8 @@ export interface APIMetaPosthog {
 }
 
 export interface APIMeta {
+  /** Cloud dashboard origin for a bound self-hosted installation. Absent before enrollment commits. */
+  cloudFrontendUrl?: string;
   auth?: APIMetaAuth;
   /**
    * the Pylon app ID for usepylon.com chat support

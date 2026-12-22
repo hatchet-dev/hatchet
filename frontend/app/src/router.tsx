@@ -1,5 +1,6 @@
 import { config } from './config';
 import { cliAuthorizeSearchSchema } from './pages/cli/authorize/search';
+import { enrollmentSearch } from './pages/cloud-enrollment/enrollment';
 import { NotFound } from './pages/error/components/not-found';
 import ErrorBoundary from './pages/error/index.tsx';
 import { concurrencySearchSchema } from './pages/main/v1/concurrency/search';
@@ -422,6 +423,16 @@ export const cliAuthorizeRoute = createRoute({
   validateSearch: cliAuthorizeSearchSchema,
 });
 
+const cloudEnrollmentRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: 'cloud-enrollment',
+  validateSearch: enrollmentSearch,
+  component: lazyRouteComponent(
+    () => import('./pages/cloud-enrollment'),
+    'default',
+  ),
+});
+
 const onboardingInvitesRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: 'onboarding/invites',
@@ -820,6 +831,15 @@ const tenantSettingsOverviewRoute = createRoute({
   ),
 });
 
+const tenantSettingsCloudEnrollmentRoute = createRoute({
+  getParentRoute: () => tenantSettingsLayoutRoute,
+  path: 'cloud-enrollment',
+  component: lazyRouteComponent(
+    () => import('./pages/cloud-enrollment/installation'),
+    'default',
+  ),
+});
+
 const tenantSettingsApiTokensRoute = createRoute({
   getParentRoute: () => tenantSettingsLayoutRoute,
   path: 'api-tokens',
@@ -1177,6 +1197,7 @@ const tenantRoutes = [
   tenantSettingsLayoutRoute.addChildren([
     tenantSettingsIndexRoute,
     tenantSettingsOverviewRoute,
+    tenantSettingsCloudEnrollmentRoute,
     tenantSettingsApiTokensRoute,
     tenantSettingsGithubRoute,
     tenantSettingsMembersRoute,
@@ -1205,6 +1226,7 @@ const routeTree = rootRoute.addChildren([
     onboardingNoTenantsRoute,
     onboardingInvitesRoute,
     cliAuthorizeRoute,
+    cloudEnrollmentRoute,
     organizationsRoute.addChildren([
       organizationSettingsLayoutRoute.addChildren([
         organizationsIndexRoute,
@@ -1301,6 +1323,7 @@ export const appRoutes = {
   onboardingNoTenantsRoute,
   onboardingInvitesRoute,
   cliAuthorizeRoute,
+  cloudEnrollmentRoute,
   tenantRoute,
   tenantEventsRoute,
   tenantLogsRoute,
@@ -1329,6 +1352,7 @@ export const appRoutes = {
   tenantSettingsLayoutRoute,
   tenantSettingsIndexRoute,
   tenantSettingsOverviewRoute,
+  tenantSettingsCloudEnrollmentRoute,
   tenantSettingsApiTokensRoute,
   tenantSettingsGithubRoute,
   tenantSettingsMembersRoute,

@@ -1,6 +1,6 @@
 import source from '../copy.mdx?raw';
 import type { CopyKey, CopyParams, CopyRef } from '../lib/copy';
-import { createCopy, parseCopy, ref } from '../lib/copy';
+import { copyLink, createCopy, parseCopy, ref } from '../lib/copy';
 import { cn } from '@/lib/utils';
 import type { ReactNode } from 'react';
 import { Fragment } from 'react';
@@ -13,9 +13,6 @@ export const t = (key: CopyKey, params?: CopyParams): string =>
 
 export const textOf = resolveText;
 export const listOf = resolveList;
-
-// absolute http(s) and mailto links, or paths on this site (not protocol-relative //host)
-const SAFE_HREF = /^(https?:|mailto:|\/(?!\/))/i;
 
 const INLINE = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\([^)\s]+\))/g;
 
@@ -45,11 +42,9 @@ export function renderInline(text: string): ReactNode[] {
         </strong>,
       );
     } else {
-      const [, label, href] = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/) ?? [];
-
-      // copy is ours, but a link is only ever rendered with a scheme that cannot run script
-      if (!SAFE_HREF.test(href ?? '')) {
-        nodes.push(label);
+      const link = copyLink(source, token);
+      if (!link) {
+        nodes.push(token);
         last = at + token.length;
         continue;
       }
@@ -57,12 +52,12 @@ export function renderInline(text: string): ReactNode[] {
       nodes.push(
         <a
           key={at}
-          href={href}
+          href={link.href}
           target="_blank"
           rel="noreferrer"
           className="text-primary underline underline-offset-2 hover:opacity-80"
         >
-          {label}
+          {link.label}
         </a>,
       );
     }

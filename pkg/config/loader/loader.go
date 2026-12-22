@@ -880,16 +880,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 			publicJwt = strings.TrimSpace(string(keysetBytes))
 		}
 
-		publicJWTHandle, handleErr := encryption.InsecureHandleFromBytes([]byte(publicJwt))
-
-		if handleErr != nil {
-			return nil, nil, fmt.Errorf("could not create keyset handle from control plane exchange token JWT public keyset: %w", handleErr)
-		}
-
-		auth.ExchangeTokenClient, err = exchangetoken.NewExchangeTokenClient(publicJWTHandle, &exchangetoken.ExchangeTokenOpts{
-			Issuer:   cf.Auth.ControlPlaneExchangeTokenConfig.Issuer,
-			Audience: cf.Auth.ControlPlaneExchangeTokenConfig.Audience,
-		})
+		auth.ExchangeTokenClient, err = LoadExchangeTokenClient(publicJwt, cf.Auth.ControlPlaneExchangeTokenConfig.Issuer, cf.Auth.ControlPlaneExchangeTokenConfig.Audience)
 
 		if err != nil {
 			return nil, nil, fmt.Errorf("could not create exchange token client: %w", err)
@@ -1091,6 +1082,19 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		OLAPStatusUpdates:      cf.OLAPStatusUpdates,
 		MQMaxDeathCount:        cf.MessageQueue.RabbitMQ.MaxDeathCount,
 	}, nil
+}
+
+// LoadExchangeTokenClient constructs the dashboard token verifier from a trusted public Tink keyset.
+func LoadExchangeTokenClient(publicKeyset, issuer, audience string) (exchangetoken.ExchangeTokenClient, error) {
+	handle, err := encryption.InsecureHandleFromBytes([]byte(publicKeyset))
+	if err != nil {
+		return nil, fmt.Errorf("could not load control plane exchange token public keyset: %w", err)
+	}
+
+	return exchangetoken.NewExchangeTokenClient(handle, &exchangetoken.ExchangeTokenOpts{
+		Issuer:   issuer,
+		Audience: audience,
+	})
 }
 
 // createPubSubV1 constructs the best-effort pub/sub with strictly disjoint

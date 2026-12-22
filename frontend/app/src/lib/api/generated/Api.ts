@@ -2804,6 +2804,35 @@ export class Api<
       xResources: ["tenant"],
     }), { resources: new Set<string>(["tenant"]) });
   /**
+   * @description Available only to a signed-in tenant owner on a standalone OSS installation. Pairing covers the whole installation.
+   *
+   * @tags Tenant
+   * @name TenantCloudEnrollmentGet
+   * @summary Get the installation's Cloud pairing information and client endpoints
+   * @request GET:/api/v1/tenants/{tenant}/cloud-enrollment
+   * @secure
+   */
+  tenantCloudEnrollmentGet = Object.assign((tenant: string, params: RequestParams = {}) =>
+    this.request<
+      {
+        publicKey: string;
+        fingerprint: string;
+        /** Private HTTPS API origin from SERVER_URL, when configured. */
+        apiUrl?: string;
+        /** Client-facing gRPC address from SERVER_GRPC_BROADCAST_ADDRESS. */
+        grpcHostPort?: string;
+        status: string;
+      },
+      void | APIErrors
+    >({
+      path: `/api/v1/tenants/${tenant}/cloud-enrollment`,
+      method: "GET",
+      secure: true,
+      format: "json",
+      ...params,
+      xResources: ["tenant"],
+    }), { resources: new Set<string>(["tenant"]) });
+  /**
    * @description Revoke an API token for a tenant
    *
    * @tags API Token

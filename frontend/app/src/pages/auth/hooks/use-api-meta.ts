@@ -2,32 +2,40 @@ import useControlPlane from '@/hooks/use-control-plane.ts';
 import api from '@/lib/api';
 import { controlPlaneApi } from '@/lib/api/api.ts';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
 
-export default function useApiMeta() {
-  const { isControlPlaneEnabled } = useControlPlane();
+function dashboardOrigin(meta: unknown) {
+  return meta &&
+    typeof meta === 'object' &&
+    'cloudFrontendUrl' in meta &&
+    typeof meta.cloudFrontendUrl === 'string'
+    ? meta.cloudFrontendUrl
+    : undefined;
+}
+
+export default function useApiMeta({ watchEnrollment = false } = {}) {
+  const { isControlPlaneEnabled, isControlPlaneLoading } = useControlPlane();
   const metaQuery = useQuery({
     queryKey: ['metadata:get', isControlPlaneEnabled],
-    queryFn: async () => {
-      try {
-        return await (isControlPlaneEnabled
-          ? controlPlaneApi.metadataGet()
-          : api.metadataGet());
-      } catch (error) {
-        console.error('Failed to get API metadata', error);
-        return null;
-      }
-    },
+    queryFn: async () =>
+      isControlPlaneEnabled
+        ? controlPlaneApi.metadataGet()
+        : api.metadataGet({ timeout: 15_000 }),
+    enabled:
+      !isControlPlaneLoading && !(watchEnrollment && isControlPlaneEnabled),
     retry: false,
     staleTime: 1000 * 60,
+    refetchOnWindowFocus: watchEnrollment ? 'always' : true,
+    refetchInterval: (query) =>
+      watchEnrollment && !dashboardOrigin(query.state.data?.data)
+        ? 30_000
+        : false,
   });
 
-  const data = useMemo(() => {
-    return metaQuery.data?.data;
-  }, [metaQuery.data]);
-
   return {
-    meta: data,
-    isLoading: false,
+    meta: metaQuery.data?.data,
+    isLoading: isControlPlaneLoading || metaQuery.isLoading,
+    cloudFrontendUrl: isControlPlaneEnabled
+      ? undefined
+      : dashboardOrigin(metaQuery.data?.data),
   };
 }

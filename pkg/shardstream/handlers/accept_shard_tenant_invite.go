@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/shardstream"
 )
 
@@ -22,16 +23,14 @@ func (h *shard) acceptShardTenantInvite(ctx context.Context, input acceptShardTe
 	}
 	defer rollback()
 
-	// The control plane sends the ID the user has on this shard.
-	upsertedUser, err := syncRepo.SyncUpsertUser(ctx, tx, input.TenantMember.User)
-	if err != nil {
-		return nil, fmt.Errorf("error upserting user %s: %w", input.TenantMember.User.ID, err)
+	if h.enrolled {
+		if _, err := sqlcv1.New().LockShardCloudLinks(ctx, tx); err != nil {
+			return nil, err
+		}
 	}
 
-	memberParams := input.TenantMember.TenantMember
-	memberParams.Userid = upsertedUser.ID
-	if _, err = syncRepo.SyncUpsertTenantMember(ctx, tx, memberParams); err != nil {
-		return nil, fmt.Errorf("error upserting tenant member %s: %w", memberParams.ID, err)
+	if err := h.addMember(ctx, tx, input.TenantMember, false); err != nil {
+		return nil, fmt.Errorf("accept tenant invite: %w", err)
 	}
 	if err := commit(ctx); err != nil {
 		return nil, &shardstream.UnconfirmedError{Err: fmt.Errorf("commit invite: %w", err)}

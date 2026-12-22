@@ -466,6 +466,7 @@ SELECT u."email"
 FROM "User" u
 JOIN "TenantMember" tm ON u."id" = tm."userId"
 WHERE u."emailVerified" = true
+AND shard_member_active(tm.id)
 AND tm."tenantId" = $1::uuid
 `
 
@@ -814,7 +815,7 @@ SELECT
         WHERE s.tenant_id = $1::uuid
           AND s.worker_id IN (SELECT "id" FROM active_workers)
     ), 0)::bigint AS "usedWorkerSlotsCount",
-    (SELECT COUNT(*) FROM "TenantMember" WHERE "tenantId" = $1::uuid) AS "tenantMembersCount"
+    (SELECT COUNT(*) FROM "TenantMember" WHERE "tenantId" = $1::uuid AND shard_member_active(id)) AS "tenantMembersCount"
 `
 
 type GetTenantUsageDataRow struct {
@@ -952,6 +953,7 @@ FROM
     "TenantMember"
 WHERE
     "tenantId" = $1::uuid
+    AND shard_member_active(id)
 `
 
 func (q *Queries) ListTenantMembers(ctx context.Context, db DBTX, tenantid uuid.UUID) ([]*TenantMember, error) {

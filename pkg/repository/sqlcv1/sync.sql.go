@@ -13,6 +13,543 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const activateShardCloudMember = `-- name: ActivateShardCloudMember :exec
+UPDATE shard_cloud_member SET active = true
+WHERE cloud_id = $1::uuid AND local_id IS NOT NULL AND NOT active
+`
+
+func (q *Queries) ActivateShardCloudMember(ctx context.Context, db DBTX, cloudID uuid.UUID) error {
+	_, err := db.Exec(ctx, activateShardCloudMember, cloudID)
+	return err
+}
+
+const bindCloudInstallation = `-- name: BindCloudInstallation :execrows
+UPDATE shard_identity_write_lock
+SET state = 'bound', enrollment_proof = NULL,
+    cloud_shard_id = $1::uuid,
+    exchange_public_keyset = $2::text,
+    exchange_issuer = $3::text,
+    exchange_audience = $4::text,
+    cloud_frontend_url = $5::text
+WHERE id = true AND state = 'importing' AND enrollment_proof = $6::text
+`
+
+type BindCloudInstallationParams struct {
+	ShardID      uuid.UUID `json:"shard_id"`
+	PublicKeyset string    `json:"public_keyset"`
+	Issuer       string    `json:"issuer"`
+	Audience     string    `json:"audience"`
+	FrontendUrl  string    `json:"frontend_url"`
+	Attempt      string    `json:"attempt"`
+}
+
+func (q *Queries) BindCloudInstallation(ctx context.Context, db DBTX, arg BindCloudInstallationParams) (int64, error) {
+	result, err := db.Exec(ctx, bindCloudInstallation,
+		arg.ShardID,
+		arg.PublicKeyset,
+		arg.Issuer,
+		arg.Audience,
+		arg.FrontendUrl,
+		arg.Attempt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const findShardUsersByEmail = `-- name: FindShardUsersByEmail :many
+SELECT id, "deletedAt" FROM "User"
+WHERE lower(btrim(email)) = $1::text
+LIMIT 2
+`
+
+type FindShardUsersByEmailRow struct {
+	ID        uuid.UUID        `json:"id"`
+	DeletedAt pgtype.Timestamp `json:"deletedAt"`
+}
+
+func (q *Queries) FindShardUsersByEmail(ctx context.Context, db DBTX, email string) ([]*FindShardUsersByEmailRow, error) {
+	rows, err := db.Query(ctx, findShardUsersByEmail, email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*FindShardUsersByEmailRow
+	for rows.Next() {
+		var i FindShardUsersByEmailRow
+		if err := rows.Scan(&i.ID, &i.DeletedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getCloudInstallation = `-- name: GetCloudInstallation :one
+SELECT state, installation_seed_enc, enrollment_proof,
+       exchange_public_keyset, exchange_issuer, exchange_audience, cloud_frontend_url
+FROM shard_identity_write_lock WHERE id = true
+`
+
+type GetCloudInstallationRow struct {
+	State                string      `json:"state"`
+	InstallationSeedEnc  pgtype.Text `json:"installation_seed_enc"`
+	EnrollmentProof      pgtype.Text `json:"enrollment_proof"`
+	ExchangePublicKeyset pgtype.Text `json:"exchange_public_keyset"`
+	ExchangeIssuer       pgtype.Text `json:"exchange_issuer"`
+	ExchangeAudience     pgtype.Text `json:"exchange_audience"`
+	CloudFrontendUrl     pgtype.Text `json:"cloud_frontend_url"`
+}
+
+func (q *Queries) GetCloudInstallation(ctx context.Context, db DBTX) (*GetCloudInstallationRow, error) {
+	row := db.QueryRow(ctx, getCloudInstallation)
+	var i GetCloudInstallationRow
+	err := row.Scan(
+		&i.State,
+		&i.InstallationSeedEnc,
+		&i.EnrollmentProof,
+		&i.ExchangePublicKeyset,
+		&i.ExchangeIssuer,
+		&i.ExchangeAudience,
+		&i.CloudFrontendUrl,
+	)
+	return &i, err
+}
+
+const getCloudUserForTenant = `-- name: GetCloudUserForTenant :one
+SELECT u.id, u."createdAt", u."updatedAt", u."deletedAt", u.email, u."emailVerified", u.name, cm.cloud_id AS grant_id, cm.active
+FROM shard_cloud_user cu
+JOIN "User" u ON u.id = cu.local_id
+JOIN shard_cloud_member cm ON cm.cloud_user_id = cu.cloud_id
+JOIN "TenantMember" m ON m.id = cm.local_id AND m."userId" = u.id AND m."tenantId" = cm.tenant_id
+JOIN "Tenant" t ON t.id = cm.tenant_id
+WHERE cu.cloud_id = $1::uuid AND cm.tenant_id = $2::uuid
+    AND t.slug <> 'internal' AND t."deletedAt" IS NULL AND u."deletedAt" IS NULL
+`
+
+type GetCloudUserForTenantParams struct {
+	CloudID  uuid.UUID `json:"cloud_id"`
+	TenantID uuid.UUID `json:"tenant_id"`
+}
+
+type GetCloudUserForTenantRow struct {
+	User    User      `json:"user"`
+	GrantID uuid.UUID `json:"grant_id"`
+	Active  bool      `json:"active"`
+}
+
+func (q *Queries) GetCloudUserForTenant(ctx context.Context, db DBTX, arg GetCloudUserForTenantParams) (*GetCloudUserForTenantRow, error) {
+	row := db.QueryRow(ctx, getCloudUserForTenant, arg.CloudID, arg.TenantID)
+	var i GetCloudUserForTenantRow
+	err := row.Scan(
+		&i.User.ID,
+		&i.User.CreatedAt,
+		&i.User.UpdatedAt,
+		&i.User.DeletedAt,
+		&i.User.Email,
+		&i.User.EmailVerified,
+		&i.User.Name,
+		&i.GrantID,
+		&i.Active,
+	)
+	return &i, err
+}
+
+const getShardCloudInviteMember = `-- name: GetShardCloudInviteMember :one
+SELECT m.id, m."createdAt", m."updatedAt", m."tenantId", m."userId", m.role, m."canViewPayloads" FROM shard_cloud_member cm
+JOIN shard_cloud_user cu ON cu.cloud_id = cm.cloud_user_id
+JOIN "TenantMember" m ON m.id = cm.local_id AND m."userId" = cu.local_id AND m."tenantId" = cm.tenant_id
+WHERE cm.cloud_id = $1::uuid AND cm.cloud_user_id = $2::uuid
+  AND cm.tenant_id = $3::uuid
+`
+
+type GetShardCloudInviteMemberParams struct {
+	CloudID     uuid.UUID `json:"cloud_id"`
+	CloudUserID uuid.UUID `json:"cloud_user_id"`
+	TenantID    uuid.UUID `json:"tenant_id"`
+}
+
+func (q *Queries) GetShardCloudInviteMember(ctx context.Context, db DBTX, arg GetShardCloudInviteMemberParams) (*TenantMember, error) {
+	row := db.QueryRow(ctx, getShardCloudInviteMember, arg.CloudID, arg.CloudUserID, arg.TenantID)
+	var i TenantMember
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TenantId,
+		&i.UserId,
+		&i.Role,
+		&i.CanViewPayloads,
+	)
+	return &i, err
+}
+
+const getShardCloudMember = `-- name: GetShardCloudMember :one
+SELECT cloud_id, local_id, granted_at, active, cloud_user_id, tenant_id FROM shard_cloud_member WHERE cloud_id = $1::uuid
+`
+
+func (q *Queries) GetShardCloudMember(ctx context.Context, db DBTX, cloudID uuid.UUID) (*ShardCloudMember, error) {
+	row := db.QueryRow(ctx, getShardCloudMember, cloudID)
+	var i ShardCloudMember
+	err := row.Scan(
+		&i.CloudID,
+		&i.LocalID,
+		&i.GrantedAt,
+		&i.Active,
+		&i.CloudUserID,
+		&i.TenantID,
+	)
+	return &i, err
+}
+
+const getShardCloudUser = `-- name: GetShardCloudUser :one
+SELECT u.id, u."createdAt", u."updatedAt", u."deletedAt", u.email, u."emailVerified", u.name FROM shard_cloud_user cu JOIN "User" u ON u.id = cu.local_id
+WHERE cu.cloud_id = $1::uuid
+`
+
+func (q *Queries) GetShardCloudUser(ctx context.Context, db DBTX, cloudID uuid.UUID) (*User, error) {
+	row := db.QueryRow(ctx, getShardCloudUser, cloudID)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.Email,
+		&i.EmailVerified,
+		&i.Name,
+	)
+	return &i, err
+}
+
+const getShardEnrollmentProof = `-- name: GetShardEnrollmentProof :one
+SELECT enrollment_proof
+FROM shard_identity_write_lock
+WHERE id = true
+  AND state = 'importing'
+`
+
+func (q *Queries) GetShardEnrollmentProof(ctx context.Context, db DBTX) (pgtype.Text, error) {
+	row := db.QueryRow(ctx, getShardEnrollmentProof)
+	var enrollment_proof pgtype.Text
+	err := row.Scan(&enrollment_proof)
+	return enrollment_proof, err
+}
+
+const grantShardCloudMember = `-- name: GrantShardCloudMember :execrows
+WITH granted AS (
+    INSERT INTO "TenantMember" (id, "tenantId", "userId", role, "canViewPayloads")
+    SELECT gen_random_uuid(), t.id, cu.local_id, $7::"TenantMemberRole", $8::boolean
+    FROM "Tenant" t, shard_cloud_user cu
+    WHERE t.id = $3::uuid AND t.slug <> 'internal' AND t."deletedAt" IS NULL
+      AND cu.cloud_id = $2::uuid
+      AND NOT EXISTS (
+          SELECT FROM shard_cloud_member previous
+          WHERE previous.tenant_id = t.id AND previous.cloud_user_id = cu.cloud_id
+            AND previous.cloud_id <> $1::uuid AND previous.granted_at >= $4::timestamp
+      )
+    ON CONFLICT ("tenantId", "userId") DO UPDATE SET
+        role = EXCLUDED.role,
+        "canViewPayloads" = EXCLUDED."canViewPayloads",
+        "updatedAt" = now()
+    RETURNING id
+)
+INSERT INTO shard_cloud_member (cloud_id, local_id, cloud_user_id, tenant_id, granted_at, active)
+SELECT $1::uuid, granted.id, $2::uuid, $3::uuid, $4::timestamp, $5::boolean FROM granted
+ON CONFLICT (cloud_id) DO UPDATE SET local_id = EXCLUDED.local_id, active = EXCLUDED.active
+WHERE shard_cloud_member.local_id IS NULL AND $6::boolean
+  AND shard_cloud_member.tenant_id = EXCLUDED.tenant_id
+  AND shard_cloud_member.cloud_user_id = EXCLUDED.cloud_user_id
+`
+
+type GrantShardCloudMemberParams struct {
+	CloudID         uuid.UUID              `json:"cloud_id"`
+	CloudUserID     uuid.UUID              `json:"cloud_user_id"`
+	TenantID        uuid.UUID              `json:"tenant_id"`
+	GrantedAt       pgtype.Timestamp       `json:"granted_at"`
+	Active          bool                   `json:"active"`
+	Restore         bool                   `json:"restore"`
+	Role            enums.TenantMemberRole `json:"role"`
+	CanViewPayloads bool                   `json:"can_view_payloads"`
+}
+
+func (q *Queries) GrantShardCloudMember(ctx context.Context, db DBTX, arg GrantShardCloudMemberParams) (int64, error) {
+	result, err := db.Exec(ctx, grantShardCloudMember,
+		arg.CloudID,
+		arg.CloudUserID,
+		arg.TenantID,
+		arg.GrantedAt,
+		arg.Active,
+		arg.Restore,
+		arg.Role,
+		arg.CanViewPayloads,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const initializeCloudInstallation = `-- name: InitializeCloudInstallation :exec
+UPDATE shard_identity_write_lock SET installation_seed_enc = $1::text
+WHERE id = true AND state = 'standalone' AND installation_seed_enc IS NULL
+`
+
+func (q *Queries) InitializeCloudInstallation(ctx context.Context, db DBTX, seed string) error {
+	_, err := db.Exec(ctx, initializeCloudInstallation, seed)
+	return err
+}
+
+const linkShardCloudUser = `-- name: LinkShardCloudUser :exec
+INSERT INTO shard_cloud_user (cloud_id, local_id)
+VALUES ($1::uuid, $2::uuid)
+`
+
+type LinkShardCloudUserParams struct {
+	CloudID uuid.UUID `json:"cloud_id"`
+	LocalID uuid.UUID `json:"local_id"`
+}
+
+func (q *Queries) LinkShardCloudUser(ctx context.Context, db DBTX, arg LinkShardCloudUserParams) error {
+	_, err := db.Exec(ctx, linkShardCloudUser, arg.CloudID, arg.LocalID)
+	return err
+}
+
+const listShardIdentityMembers = `-- name: ListShardIdentityMembers :many
+SELECT
+    m."id",
+    m."tenantId",
+    m."userId",
+    m."role",
+    m."canViewPayloads",
+    m."createdAt",
+    m."updatedAt"
+FROM
+    "TenantMember" m
+JOIN
+    "Tenant" t ON t."id" = m."tenantId"
+JOIN
+    "User" u ON u.id = m."userId"
+WHERE
+    t.slug <> 'internal' AND t."deletedAt" IS NULL AND u."deletedAt" IS NULL
+ORDER BY m."id"
+`
+
+type ListShardIdentityMembersRow struct {
+	ID              uuid.UUID              `json:"id"`
+	TenantId        uuid.UUID              `json:"tenantId"`
+	UserId          uuid.UUID              `json:"userId"`
+	Role            enums.TenantMemberRole `json:"role"`
+	CanViewPayloads bool                   `json:"canViewPayloads"`
+	CreatedAt       pgtype.Timestamp       `json:"createdAt"`
+	UpdatedAt       pgtype.Timestamp       `json:"updatedAt"`
+}
+
+func (q *Queries) ListShardIdentityMembers(ctx context.Context, db DBTX) ([]*ListShardIdentityMembersRow, error) {
+	rows, err := db.Query(ctx, listShardIdentityMembers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListShardIdentityMembersRow
+	for rows.Next() {
+		var i ListShardIdentityMembersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantId,
+			&i.UserId,
+			&i.Role,
+			&i.CanViewPayloads,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listShardIdentityTenants = `-- name: ListShardIdentityTenants :many
+SELECT
+    "id",
+    "name",
+    "slug",
+    "createdAt",
+    "updatedAt",
+    "deletedAt"
+FROM
+    "Tenant"
+WHERE
+    slug <> 'internal'
+ORDER BY "id"
+`
+
+type ListShardIdentityTenantsRow struct {
+	ID        uuid.UUID        `json:"id"`
+	Name      string           `json:"name"`
+	Slug      string           `json:"slug"`
+	CreatedAt pgtype.Timestamp `json:"createdAt"`
+	UpdatedAt pgtype.Timestamp `json:"updatedAt"`
+	DeletedAt pgtype.Timestamp `json:"deletedAt"`
+}
+
+func (q *Queries) ListShardIdentityTenants(ctx context.Context, db DBTX) ([]*ListShardIdentityTenantsRow, error) {
+	rows, err := db.Query(ctx, listShardIdentityTenants)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListShardIdentityTenantsRow
+	for rows.Next() {
+		var i ListShardIdentityTenantsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Slug,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listShardIdentityUsers = `-- name: ListShardIdentityUsers :many
+SELECT u.id, u.email, u."createdAt", u."updatedAt"
+FROM "User" u
+WHERE u."deletedAt" IS NULL AND EXISTS (
+    SELECT FROM "TenantMember" m
+    JOIN "Tenant" t ON t.id = m."tenantId"
+    WHERE m."userId" = u.id AND t.slug <> 'internal' AND t."deletedAt" IS NULL
+)
+ORDER BY u.id
+`
+
+type ListShardIdentityUsersRow struct {
+	ID        uuid.UUID        `json:"id"`
+	Email     string           `json:"email"`
+	CreatedAt pgtype.Timestamp `json:"createdAt"`
+	UpdatedAt pgtype.Timestamp `json:"updatedAt"`
+}
+
+func (q *Queries) ListShardIdentityUsers(ctx context.Context, db DBTX) ([]*ListShardIdentityUsersRow, error) {
+	rows, err := db.Query(ctx, listShardIdentityUsers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListShardIdentityUsersRow
+	for rows.Next() {
+		var i ListShardIdentityUsersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockShardCloudLinks = `-- name: LockShardCloudLinks :one
+SELECT id FROM shard_identity_write_lock WHERE id AND state = 'bound' FOR UPDATE
+`
+
+// Serialize first links and retries, including concurrent claims in different tenants.
+func (q *Queries) LockShardCloudLinks(ctx context.Context, db DBTX) (bool, error) {
+	row := db.QueryRow(ctx, lockShardCloudLinks)
+	var id bool
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockShardIdentity = `-- name: LockShardIdentity :execrows
+
+UPDATE shard_identity_write_lock
+SET state = 'importing',
+    enrollment_proof = $1::text
+WHERE id = true
+  AND (state = 'standalone' OR (state = 'importing' AND enrollment_proof = $1::text))
+`
+
+// The lock is one row. standalone accepts identity writes. importing holds
+// enrollment_proof and rejects them. bound keeps writes closed after the import
+// commits. A proof is present only while importing.
+// A retry may resume its own attempt, never replace an uncertain import.
+func (q *Queries) LockShardIdentity(ctx context.Context, db DBTX, enrollmentproof string) (int64, error) {
+	result, err := db.Exec(ctx, lockShardIdentity, enrollmentproof)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const retireOlderShardCloudMember = `-- name: RetireOlderShardCloudMember :exec
+UPDATE shard_cloud_member SET local_id = NULL
+WHERE cloud_user_id = $1::uuid AND tenant_id = $2::uuid
+  AND local_id IS NOT NULL AND granted_at < $3::timestamp
+`
+
+type RetireOlderShardCloudMemberParams struct {
+	CloudUserID uuid.UUID        `json:"cloud_user_id"`
+	TenantID    uuid.UUID        `json:"tenant_id"`
+	GrantedAt   pgtype.Timestamp `json:"granted_at"`
+}
+
+func (q *Queries) RetireOlderShardCloudMember(ctx context.Context, db DBTX, arg RetireOlderShardCloudMemberParams) error {
+	_, err := db.Exec(ctx, retireOlderShardCloudMember, arg.CloudUserID, arg.TenantID, arg.GrantedAt)
+	return err
+}
+
+const shardIdentityWriteLockForShare = `-- name: ShardIdentityWriteLockForShare :one
+SELECT state <> 'standalone' AS locked
+FROM shard_identity_write_lock
+WHERE id = true
+FOR SHARE
+`
+
+// Held to the end of the caller's transaction so LockShardIdentity waits for
+// an identity write that has already started.
+func (q *Queries) ShardIdentityWriteLockForShare(ctx context.Context, db DBTX) (bool, error) {
+	row := db.QueryRow(ctx, shardIdentityWriteLockForShare)
+	var locked bool
+	err := row.Scan(&locked)
+	return locked, err
+}
+
+const shardIdentityWritesLocked = `-- name: ShardIdentityWritesLocked :one
+SELECT state <> 'standalone' AS locked
+FROM shard_identity_write_lock
+WHERE id = true
+`
+
+func (q *Queries) ShardIdentityWritesLocked(ctx context.Context, db DBTX) (bool, error) {
+	row := db.QueryRow(ctx, shardIdentityWritesLocked)
+	var locked bool
+	err := row.Scan(&locked)
+	return locked, err
+}
+
 const syncCreateTenant = `-- name: SyncCreateTenant :execrows
 INSERT INTO "Tenant" (
     "id",
@@ -587,4 +1124,22 @@ func (q *Queries) SyncUpsertUser(ctx context.Context, db DBTX, arg SyncUpsertUse
 		&i.Name,
 	)
 	return &i, err
+}
+
+const unlockShardIdentity = `-- name: UnlockShardIdentity :execrows
+UPDATE shard_identity_write_lock
+SET state = 'standalone',
+    enrollment_proof = NULL
+WHERE id = true
+  AND state = 'importing'
+  AND enrollment_proof = $1::text
+`
+
+// Clears the lock only when this proof is the one importing.
+func (q *Queries) UnlockShardIdentity(ctx context.Context, db DBTX, enrollmentproof string) (int64, error) {
+	result, err := db.Exec(ctx, unlockShardIdentity, enrollmentproof)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

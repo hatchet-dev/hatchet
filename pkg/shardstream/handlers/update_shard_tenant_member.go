@@ -21,12 +21,18 @@ type updateShardTenantMemberInput struct {
 type updateShardTenantMemberOutput struct{}
 
 func (h *shard) updateShardTenantMember(ctx context.Context, input updateShardTenantMemberInput) (*updateShardTenantMemberOutput, error) {
-	syncRepo := h.server.V1.Sync()
-	_, err := syncRepo.SyncUpdateTenantMember(ctx, syncRepo.Pool(), sqlcv1.SyncUpdateTenantMemberParams{
-		ID:              input.MemberID,
-		Role:            input.Role,
-		CanViewPayloads: &input.CanViewPayloads,
-		Updatedat:       input.UpdatedAt,
+	err := h.writeMember(ctx, func(db sqlcv1.DBTX) error {
+		id, err := h.localMemberID(ctx, db, input.MemberID, uuid.Nil)
+		if err != nil {
+			return err
+		}
+		_, err = h.server.V1.Sync().SyncUpdateTenantMember(ctx, db, sqlcv1.SyncUpdateTenantMemberParams{
+			ID:              id,
+			Role:            input.Role,
+			CanViewPayloads: &input.CanViewPayloads,
+			Updatedat:       input.UpdatedAt,
+		})
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("error updating tenant member %s: %w", input.MemberID, err)

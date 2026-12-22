@@ -23,6 +23,11 @@ export function formatShardDeploymentKey(
     return undefined;
   }
 
+  const selfHostedPrefix = 'self-hosted:';
+  if (region.startsWith(selfHostedPrefix)) {
+    return `Self-hosted / ${region.slice(selfHostedPrefix.length)}`;
+  }
+
   const parts = region.split(':');
   if (parts.length >= 3) {
     const cloudRegion = parts[1];

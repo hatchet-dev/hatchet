@@ -1,4 +1,4 @@
-import { createCopy, parseCopy, ref } from './copy';
+import { copyLink, createCopy, parseCopy, ref } from './copy';
 import { COPY_KEYS } from './copy-keys';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -7,6 +7,23 @@ import { describe, it } from 'node:test';
 const source = readFileSync(new URL('../copy.mdx', import.meta.url), 'utf8');
 
 describe('copy.mdx', () => {
+  it('only links to destinations from the bundled copy', () => {
+    const link = '[guide](https://docs.hatchet.run/v1)';
+    const template = `See ${link}. Status [[status]].`;
+    assert.deepEqual(copyLink(template, link), {
+      label: 'guide',
+      href: 'https://docs.hatchet.run/v1',
+    });
+    assert.equal(
+      copyLink(template, '[guide](https://other.example)'),
+      undefined,
+    );
+    assert.equal(
+      copyLink('[guide](data:,text)', '[guide](data:,text)'),
+      undefined,
+    );
+  });
+
   it('has exactly the keys in copy-keys.ts', () => {
     const keys = [...parseCopy(source).keys()];
 

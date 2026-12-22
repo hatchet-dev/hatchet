@@ -2798,6 +2798,32 @@ type ServiceToWorker struct {
 	B uuid.UUID `json:"B"`
 }
 
+type ShardCloudMember struct {
+	CloudID     uuid.UUID        `json:"cloud_id"`
+	LocalID     *uuid.UUID       `json:"local_id"`
+	GrantedAt   pgtype.Timestamp `json:"granted_at"`
+	Active      bool             `json:"active"`
+	CloudUserID uuid.UUID        `json:"cloud_user_id"`
+	TenantID    uuid.UUID        `json:"tenant_id"`
+}
+
+type ShardCloudUser struct {
+	CloudID uuid.UUID `json:"cloud_id"`
+	LocalID uuid.UUID `json:"local_id"`
+}
+
+type ShardIdentityWriteLock struct {
+	ID                   bool        `json:"id"`
+	State                string      `json:"state"`
+	EnrollmentProof      pgtype.Text `json:"enrollment_proof"`
+	InstallationSeedEnc  pgtype.Text `json:"installation_seed_enc"`
+	CloudShardID         *uuid.UUID  `json:"cloud_shard_id"`
+	ExchangePublicKeyset pgtype.Text `json:"exchange_public_keyset"`
+	ExchangeIssuer       pgtype.Text `json:"exchange_issuer"`
+	ExchangeAudience     pgtype.Text `json:"exchange_audience"`
+	CloudFrontendUrl     pgtype.Text `json:"cloud_frontend_url"`
+}
+
 type ShardStreamCredential struct {
 	ID        bool   `json:"id"`
 	TokenEnc  string `json:"token_enc"`

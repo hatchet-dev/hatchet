@@ -1,5 +1,6 @@
 import { SettingsPageHeader } from '../components/settings-page-header';
 import { MemberTable } from './components/member-table';
+import { PendingClaimsSection } from './components/pending-claims';
 import { PendingInvitesSection } from './components/pending-invites';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { Button } from '@/components/v1/ui/button';
@@ -117,6 +118,7 @@ export default function Members() {
           />
         )}
 
+        <PendingClaimsSection tenantId={tenantId} />
         <PendingInvitesSection
           invites={invites}
           tenantId={tenantId}

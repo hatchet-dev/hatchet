@@ -1,6 +1,9 @@
 APIMeta:
   type: object
   properties:
+    cloudFrontendUrl:
+      type: string
+      description: Cloud dashboard origin for a bound self-hosted installation. Absent before enrollment commits.
     auth:
       $ref: "#/APIMetaAuth"
     pylonAppId:

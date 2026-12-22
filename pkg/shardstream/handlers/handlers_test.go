@@ -13,6 +13,16 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 )
 
+func TestEnrolledHandlersOnlyManageIdentity(t *testing.T) {
+	require.ElementsMatch(t, []string{
+		"sync-shard-membership",
+		"accept-shard-tenant-invite",
+		"confirm-accept-shard-tenant-invite",
+		"update-shard-tenant-member",
+		"delete-shard-tenant-member",
+	}, slices.Collect(maps.Keys(Enrolled(nil))))
+}
+
 func TestShardStreamHandlers(t *testing.T) {
 	functions := New(nil, nil, "")
 	require.NotContains(t, functions, "ensure-shard-stream-credential")
