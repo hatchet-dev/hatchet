@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
 	"github.com/hatchet-dev/hatchet/internal/operator/claimer"
 	"github.com/hatchet-dev/hatchet/internal/operator/hostinproc"
 	adminv1 "github.com/hatchet-dev/hatchet/internal/services/admin/v1"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
+	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
@@ -70,6 +72,11 @@ func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 		claimer.WithClaims(sc.V1.Operators()),
 		claimer.WithDispatcherId(d.DispatcherId()),
 		claimer.WithFactory(sqlcv1.V1OperatorKindDAG, claimer.DAGFactory(&l, sc.V1, d, sc.Runtime.DagOperatorDefaultSlots)),
+		claimer.WithFactory(sqlcv1.V1OperatorKindBULKRUNACTIONS, func(op *sqlcv1.V1Operator) (operator.Operator, operator.OpenOpts, error) {
+			bulkRunActionsOperator, err := bulkrunactions.New(op, &l, adminv1Svc)
+
+			return bulkRunActionsOperator, bulkrunactions.OpenOpts(), err
+		}),
 		claimer.WithLogger(&l),
 	)
 

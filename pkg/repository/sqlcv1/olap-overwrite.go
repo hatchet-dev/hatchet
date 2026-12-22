@@ -484,6 +484,10 @@ WHERE
         $13::TEXT[] IS NULL
         OR idempotency_key = ANY($13::TEXT[])
     )
+    AND (
+        $14::timestamptz IS NULL
+        OR (inserted_at, id) < ($14::timestamptz, $15::bigint)
+    )
 ORDER BY inserted_at DESC, id DESC
 LIMIT $9::integer
 OFFSET $8::integer
@@ -535,6 +539,10 @@ WHERE
     AND (
         $13::TEXT[] IS NULL
         OR idempotency_key = ANY($13::TEXT[])
+    )
+    AND (
+        $14::timestamptz IS NULL
+        OR (inserted_at, id) < ($14::timestamptz, $15::bigint)
     )
 ORDER BY inserted_at DESC, id DESC
 LIMIT $9::integer
@@ -588,6 +596,10 @@ WHERE
         $13::TEXT[] IS NULL
         OR idempotency_key = ANY($13::TEXT[])
     )
+    AND (
+        $14::timestamptz IS NULL
+        OR (inserted_at, id) < ($14::timestamptz, $15::bigint)
+    )
 ORDER BY inserted_at DESC, id DESC
 LIMIT $9::integer
 OFFSET $8::integer
@@ -608,6 +620,8 @@ type FetchWorkflowRunIdsParams struct {
 	AdditionalMetadataContainsAny [][]byte           `json:"additionalMetadataContainsAny"`
 	AdditionalMetadataContainsAll []byte             `json:"additionalMetadataContainsAll"`
 	IdempotencyKeys               *[]string          `json:"idempotencyKeys"`
+	ListedAfterRunInsertedAt      pgtype.Timestamptz `json:"listedAfterRunInsertedAt"`
+	ListedAfterRunId              int64              `json:"listedAfterRunId"`
 }
 
 type FetchWorkflowRunIdsRow struct {
@@ -644,6 +658,8 @@ func (q *Queries) FetchWorkflowRunIds(ctx context.Context, db DBTX, arg FetchWor
 		arg.TriggeringEventExternalId,
 		metadataContains,
 		arg.IdempotencyKeys,
+		arg.ListedAfterRunInsertedAt,
+		arg.ListedAfterRunId,
 	)
 
 	if err != nil {

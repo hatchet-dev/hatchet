@@ -914,6 +914,7 @@ WITH page AS (
     WHERE
         w."tenantId" = @tenantId::uuid AND
         w."deletedAt" IS NULL AND
+        w."name" <> ALL(@bulkRunActionWorkflowNames::text[]) AND
         (
             sqlc.narg('search')::text IS NULL OR
             w.name iLIKE concat('%', sqlc.narg('search')::TEXT, '%')
@@ -983,6 +984,7 @@ FROM "Workflow" w
 WHERE
     w."tenantId" = $1
     AND w."deletedAt" IS NULL
+    AND w."name" <> ALL(@bulkRunActionWorkflowNames::text[])
     AND (
         sqlc.narg('eventKey')::TEXT IS NULL OR
         w."id" IN (

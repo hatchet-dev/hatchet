@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
@@ -129,6 +130,35 @@ func TestHandleCreateMonitoringEvent_OrchestratorStatusOnly(t *testing.T) {
 			assert.Equal(t, tt.wantEvents, olap.events)
 			assert.Equal(t, tt.wantRetried, olap.retriedEvents)
 			assert.Equal(t, tt.wantUpdates, olap.orchestratorUpdates)
+		})
+	}
+}
+
+func TestHandleCreateMonitoringEvent_BulkRunActionsWriteNoBilledEvents(t *testing.T) {
+	for _, workflowName := range v1.BulkRunActionWorkflowNames {
+		t.Run(workflowName, func(t *testing.T) {
+			l := zerolog.Nop()
+			olap := &fakeMonitoringOLAP{}
+			task := &sqlcv1.ListTaskMetasRow{
+				ID:            1,
+				InsertedAt:    sqlchelpers.TimestamptzFromTime(time.Now()),
+				WorkflowRunID: uuid.New(),
+				ActionID:      bulkrunactions.WorkflowVersion(workflowName).Tasks[0].Action,
+			}
+			tc := &OLAPControllerImpl{
+				l:    &l,
+				repo: &fakeMonitoringRepo{tasks: &fakeMonitoringTasks{metas: []*sqlcv1.ListTaskMetasRow{task}}, olap: olap},
+			}
+
+			payload, err := json.Marshal(tasktypes.CreateMonitoringEventPayload{
+				TaskId:         task.ID,
+				EventType:      enums.V1EventTypeOlapFINISHED,
+				EventTimestamp: time.Now(),
+			})
+			require.NoError(t, err)
+
+			require.NoError(t, tc.handleCreateMonitoringEvent(context.Background(), uuid.New(), [][]byte{payload}))
+			assert.Zero(t, olap.events)
 		})
 	}
 }

@@ -111,8 +111,8 @@ SELECT
     EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = w."operatorId" AND op.kind = 'DAG'
-    ) AS "isDagOperatorWorker",
+        WHERE op.id = w."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+    ) AS "isHiddenOperatorWorker",
     wsc."slot_type" AS "slotType",
     SUM(wsc."max_units")::int AS "maxUnits"
 FROM
@@ -133,11 +133,11 @@ GROUP BY
 `
 
 type ListActiveWorkersRow struct {
-	ID                  uuid.UUID `json:"id"`
-	Name                string    `json:"name"`
-	IsDagOperatorWorker bool      `json:"isDagOperatorWorker"`
-	SlotType            string    `json:"slotType"`
-	MaxUnits            int32     `json:"maxUnits"`
+	ID                     uuid.UUID `json:"id"`
+	Name                   string    `json:"name"`
+	IsHiddenOperatorWorker bool      `json:"isHiddenOperatorWorker"`
+	SlotType               string    `json:"slotType"`
+	MaxUnits               int32     `json:"maxUnits"`
 }
 
 func (q *Queries) ListActiveWorkers(ctx context.Context, db DBTX, tenantid uuid.UUID) ([]*ListActiveWorkersRow, error) {
@@ -152,7 +152,7 @@ func (q *Queries) ListActiveWorkers(ctx context.Context, db DBTX, tenantid uuid.
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
-			&i.IsDagOperatorWorker,
+			&i.IsHiddenOperatorWorker,
 			&i.SlotType,
 			&i.MaxUnits,
 		); err != nil {

@@ -1952,11 +1952,13 @@ func (r *workflowRepository) ListWorkflows(tenantId uuid.UUID, opts *ListWorkflo
 	res := &ListWorkflowsResult{}
 
 	queryParams := sqlcv1.ListWorkflowsParams{
-		Tenantid: tenantId,
+		Tenantid:                   tenantId,
+		Bulkrunactionworkflownames: BulkRunActionWorkflowNames,
 	}
 
 	countParams := sqlcv1.CountWorkflowsParams{
-		TenantId: tenantId,
+		TenantId:                   tenantId,
+		Bulkrunactionworkflownames: BulkRunActionWorkflowNames,
 	}
 
 	if opts.Offset != nil {

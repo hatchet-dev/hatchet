@@ -596,7 +596,7 @@ WITH sizes AS (
     FROM
         v1_queue_item
     WHERE
-        tenant_id = $1::uuid
+        tenant_id = $2::uuid
     GROUP BY
         queue, workflow_id
 )
@@ -607,9 +607,16 @@ SELECT
 FROM
     sizes s
 JOIN "Workflow" w ON w."id" = s.workflow_id
+WHERE
+    w."name" <> ALL($1::text[])
 GROUP BY
     s.queue, w."name"
 `
+
+type GetQueueSizesParams struct {
+	Bulkrunactionworkflownames []string  `json:"bulkrunactionworkflownames"`
+	Tenantid                   uuid.UUID `json:"tenantid"`
+}
 
 type GetQueueSizesRow struct {
 	Queue        string `json:"queue"`
@@ -617,8 +624,8 @@ type GetQueueSizesRow struct {
 	Count        int64  `json:"count"`
 }
 
-func (q *Queries) GetQueueSizes(ctx context.Context, db DBTX, tenantid uuid.UUID) ([]*GetQueueSizesRow, error) {
-	rows, err := db.Query(ctx, getQueueSizes, tenantid)
+func (q *Queries) GetQueueSizes(ctx context.Context, db DBTX, arg GetQueueSizesParams) ([]*GetQueueSizesRow, error) {
+	rows, err := db.Query(ctx, getQueueSizes, arg.Bulkrunactionworkflownames, arg.Tenantid)
 	if err != nil {
 		return nil, err
 	}
