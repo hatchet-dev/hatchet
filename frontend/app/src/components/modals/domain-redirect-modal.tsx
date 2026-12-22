@@ -11,6 +11,7 @@ import { Loading } from '@/components/v1/ui/loading';
 import { config } from '@/config';
 import useControlPlane from '@/hooks/use-control-plane';
 import { cloudApi } from '@/lib/api/api';
+import { REDIRECT_TARGET_KEY } from '@/lib/redirect';
 import {
   buildRedirectFrontendHref,
   enrollmentDashboardUrl,
@@ -84,7 +85,15 @@ export function DomainRedirectModal() {
   }
   return (
     <RedirectDialog
-      target={new URL(buildRedirectFrontendHref(target, window.location))}
+      target={
+        new URL(
+          buildRedirectFrontendHref(
+            target,
+            window.location,
+            sessionStorage.getItem(REDIRECT_TARGET_KEY),
+          ),
+        )
+      }
     />
   );
 }

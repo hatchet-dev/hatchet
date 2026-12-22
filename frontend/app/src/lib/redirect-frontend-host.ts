@@ -22,7 +22,14 @@ export function parseRedirectFrontendOrigin(raw: string): URL | null {
 export function buildRedirectFrontendHref(
   targetOrigin: URL,
   loc: Pick<Location, 'pathname' | 'search' | 'hash'>,
+  savedTarget: string | null,
 ): string {
+  // Signed-out visitors are sent to the login page before they can act on the
+  // modal, and session storage does not follow them to the new origin.
+  if (loc.pathname.startsWith('/auth/') && savedTarget?.startsWith('/')) {
+    return new URL(`${targetOrigin.origin}${savedTarget}`).href;
+  }
+
   const target = new URL(targetOrigin.origin);
   target.pathname = loc.pathname;
   target.search = loc.search;
