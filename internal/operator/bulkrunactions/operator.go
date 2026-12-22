@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
@@ -24,15 +25,21 @@ const (
 
 	slots = 2
 
-	cancelPageSize = 1000
+	cancelPageSize = 5000
+
+	sleepBeforeFinishedCheck = time.Second
+
+	maxFinishedChecksPerPage = 60
 
 	replayPageSize = 100
 
-	taskTimeout = "30m"
+	taskTimeout = "24h"
 
 	taskScheduleTimeout = "24h"
 
 	maxRetries = 5
+
+	pagesBetweenProgressLogs = 100
 )
 
 type Input struct {
@@ -44,13 +51,16 @@ type Output struct {
 }
 
 type filterPage struct {
-	LastListedRun *repository.IdInsertedAt `json:"last_listed_run,omitempty"`
-	RunCount      int                      `json:"run_count"`
+	LastListedRun              *repository.IdInsertedAt `json:"last_listed_run,omitempty"`
+	LastCancelledRunExternalId *uuid.UUID               `json:"last_cancelled_run_external_id,omitempty"`
+	RunCount                   int                      `json:"run_count"`
 }
 
 type RunActions interface {
 	ListRunsMatchingFilter(ctx context.Context, tenantId uuid.UUID, filter *v1.TasksFilter, listedAfterRun *repository.IdInsertedAt, limit int) ([]uuid.UUID, *repository.IdInsertedAt, error)
-	CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
+	// CancelRunsByExternalIds only publishes the cancellations. It returns the run whose cancellation was published last.
+	CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) (*uuid.UUID, error)
+	HasRunFinished(ctx context.Context, tenantId uuid.UUID, externalId uuid.UUID) (bool, error)
 	ReplayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
 }
 
@@ -180,7 +190,7 @@ func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
 		l.Error().Err(err).Msg("could not report bulk run action started")
 	}
 
-	runCount, err := o.execute(ctx, action)
+	runCount, err := o.execute(ctx, action, &l)
 
 	switch {
 	case err == nil:
@@ -209,7 +219,7 @@ func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
 	}
 }
 
-func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction) (int, error) {
+func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction, l *zerolog.Logger) (int, error) {
 	parsedAction, err := o.parseBulkAction(action)
 
 	if err != nil {
@@ -249,13 +259,48 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 
 		runCount += page.RunCount
 		listedAfterRun = page.LastListedRun
+
+		if (pageNumber+1)%pagesBetweenProgressLogs == 0 {
+			l.Info().Int("run_count", runCount).Msg("bulk run action in progress")
+		}
+
+		if page.LastCancelledRunExternalId != nil {
+			if err := o.waitForRunToFinish(ctx, durable, pageNumber, *page.LastCancelledRunExternalId, l); err != nil {
+				return runCount, err
+			}
+		}
 	}
+}
+
+func (o *Operator) waitForRunToFinish(ctx context.Context, durable operator.DurableChannel, pageNumber int, externalId uuid.UUID, l *zerolog.Logger) error {
+	for check := range maxFinishedChecksPerPage {
+		if err := operator.SleepFor(ctx, durable, sleepBeforeFinishedCheck); err != nil {
+			return err
+		}
+
+		// The result is memoized because it decides how many sleeps a resumed invocation has to repeat.
+		hasFinished, err := operator.Memo(ctx, durable, fmt.Sprintf("filter_page_%d_finished_check_%d", pageNumber, check), func() (bool, error) {
+			return o.runActions.HasRunFinished(ctx, o.TenantId(), externalId)
+		})
+
+		if err != nil {
+			return err
+		}
+
+		if hasFinished {
+			return nil
+		}
+	}
+
+	l.Warn().Str("run_external_id", externalId.String()).Msg("last cancelled run of the page has not finished, continuing with the next page")
+
+	return nil
 }
 
 type bulkAction struct {
 	filter    *v1.TasksFilter
 	pageSize  int
-	actOnRuns func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
+	actOnRuns func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) (lastCancelledRunExternalId *uuid.UUID, err error)
 }
 
 func (o *Operator) parseBulkAction(action *contracts.AssignedAction) (bulkAction, error) {
@@ -282,9 +327,11 @@ func (o *Operator) parseBulkAction(action *contracts.AssignedAction) (bulkAction
 		}, nil
 	case repository.BulkReplayActionId:
 		return bulkAction{
-			filter:    filter,
-			pageSize:  replayPageSize,
-			actOnRuns: o.runActions.ReplayRunsByExternalIds,
+			filter:   filter,
+			pageSize: replayPageSize,
+			actOnRuns: func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) (*uuid.UUID, error) {
+				return nil, o.runActions.ReplayRunsByExternalIds(ctx, tenantId, externalIds)
+			},
 		}, nil
 	default:
 		return bulkAction{}, fmt.Errorf("unknown action %s", action.ActionId)
@@ -298,11 +345,19 @@ func (o *Operator) listAndActOnPage(ctx context.Context, action bulkAction, list
 		return filterPage{}, err
 	}
 
-	if len(externalIds) > 0 {
-		if err := action.actOnRuns(ctx, o.TenantId(), externalIds); err != nil {
-			return filterPage{}, err
-		}
+	if len(externalIds) == 0 {
+		return filterPage{LastListedRun: lastListedRun}, nil
 	}
 
-	return filterPage{LastListedRun: lastListedRun, RunCount: len(externalIds)}, nil
+	lastCancelledRunExternalId, err := action.actOnRuns(ctx, o.TenantId(), externalIds)
+
+	if err != nil {
+		return filterPage{}, err
+	}
+
+	return filterPage{
+		LastListedRun:              lastListedRun,
+		LastCancelledRunExternalId: lastCancelledRunExternalId,
+		RunCount:                   len(externalIds),
+	}, nil
 }

@@ -64,7 +64,7 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 		}
 	}
 
-	if err := a.CancelRunsByExternalIds(ctx, tenant.ID, externalIds); err != nil {
+	if _, err := a.CancelRunsByExternalIds(ctx, tenant.ID, externalIds); err != nil {
 		return nil, err
 	}
 
@@ -181,6 +181,12 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 	if _, err := a.ingest(ctx, tenantId, opt); err != nil {
 		return fmt.Errorf("could not trigger %s: %w", workflowName, err)
 	}
+
+	a.l.Info().Ctx(ctx).
+		Str("tenant_id", tenantId.String()).
+		Str("workflow_name", workflowName).
+		Str("task_run_external_id", opt.ExternalId.String()).
+		Msg("triggered bulk run action")
 
 	return nil
 }
@@ -316,11 +322,15 @@ func (a *AdminServiceImpl) ListRunsMatchingFilter(
 	return externalIds, &v1.IdInsertedAt{ID: lastListedRun.ID, InsertedAtUnixMicros: lastListedRun.InsertedAt.Time.UnixMicro()}, nil
 }
 
-func (a *AdminServiceImpl) CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error {
+func (a *AdminServiceImpl) CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) (*uuid.UUID, error) {
 	tasks, err := a.repo.Tasks().FlattenExternalIds(ctx, tenantId, externalIds)
 
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	if len(tasks) == 0 {
+		return nil, nil
 	}
 
 	tasksToCancel := []v1.TaskIdInsertedAtRetryCount{}
@@ -346,10 +356,20 @@ func (a *AdminServiceImpl) CancelRunsByExternalIds(ctx context.Context, tenantId
 	)
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return a.mq.SendMessage(ctx, msgqueue.TASK_PROCESSING_QUEUE, msg)
+	if err := a.mq.SendMessage(ctx, msgqueue.TASK_PROCESSING_QUEUE, msg); err != nil {
+		return nil, err
+	}
+
+	return &tasks[len(tasks)-1].WorkflowRunExternalID, nil
+}
+
+func (a *AdminServiceImpl) HasRunFinished(ctx context.Context, tenantId uuid.UUID, externalId uuid.UUID) (bool, error) {
+	finished, err := a.repo.Tasks().ListFinalizedWorkflowRuns(ctx, tenantId, []uuid.UUID{externalId})
+
+	return len(finished) > 0, err
 }
 
 func (a *AdminServiceImpl) replayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) ([]string, error) {

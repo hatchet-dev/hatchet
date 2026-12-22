@@ -119,6 +119,8 @@ The first way to bulk cancel or replay runs is by providing a list of run ids. T
 
 The second way to bulk cancel or replay runs is by providing a list of filters. This is the most powerful way to cancel or replay runs in bulk, as it allows you to cancel or replay all runs matching a set of arbitrary filters without needing to provide IDs for the runs in advance.
 
+Filters match against a run's status in the run history, which can lag slightly behind its actual status. This means that if you cancel all of your queued runs, a few that have just started running might be cancelled too.
+
 <UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
   <Tabs.Tab title="Python">
 
