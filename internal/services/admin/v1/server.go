@@ -50,20 +50,12 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot provide both external ids and filter"))
 	}
 
-	if req.Filter != nil && a.bulkRunActionsOperatorEnabled {
+	if req.Filter != nil {
 		if err := a.triggerBulkRunAction(ctx, tenant.ID, v1.BulkCancelWorkflowName, req.Filter); err != nil {
 			return nil, err
 		}
 
 		return &contracts.CancelTasksResponse{}, nil
-	}
-
-	if req.Filter != nil {
-		externalIds, _, err = a.ListRunsMatchingFilter(ctx, tenant.ID, req.Filter, nil, maxRunsCancelledByFilterInRequest)
-
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	if _, err := a.CancelRunsByExternalIds(ctx, tenant.ID, externalIds); err != nil {
@@ -90,20 +82,12 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot provide both external ids and filter"))
 	}
 
-	if req.Filter != nil && a.bulkRunActionsOperatorEnabled {
+	if req.Filter != nil {
 		if err := a.triggerBulkRunAction(ctx, tenant.ID, v1.BulkReplayWorkflowName, req.Filter); err != nil {
 			return nil, err
 		}
 
 		return &contracts.ReplayTasksResponse{}, nil
-	}
-
-	if req.Filter != nil {
-		externalIds, _, err = a.ListRunsMatchingFilter(ctx, tenant.ID, req.Filter, nil, maxRunsReplayedByFilterInRequest)
-
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	replayedTaskExternalIds, err := a.replayRunsByExternalIds(ctx, tenant.ID, externalIds)
@@ -122,11 +106,6 @@ func (a *AdminServiceImpl) ReplayRunsByExternalIds(ctx context.Context, tenantId
 
 	return err
 }
-
-const (
-	maxRunsCancelledByFilterInRequest = 20000
-	maxRunsReplayedByFilterInRequest  = 1000
-)
 
 func (a *AdminServiceImpl) triggerBulkRunAction(
 	ctx context.Context,
