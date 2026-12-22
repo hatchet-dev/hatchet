@@ -1085,7 +1085,10 @@ WITH input AS (
     SELECT
         t.tenant_id, t.queue, t.id, t.inserted_at, t.external_id, t.action_id, t.step_id,
         t.workflow_id, t.workflow_run_id,
-        CURRENT_TIMESTAMP + convert_duration_to_interval(t.schedule_timeout),
+        -- an orchestrator's schedule timeout only bounds the wait before its run starts
+        CURRENT_TIMESTAMP + convert_duration_to_interval(
+            CASE WHEN t.is_dag_orchestrator THEN t.step_timeout ELSE t.schedule_timeout END
+        ),
         t.step_timeout, 4, t.sticky, t.desired_worker_id, t.retry_count, t.desired_worker_label
     FROM
         selected_tasks t

@@ -297,6 +297,49 @@ func TestMarkQueueItemsProcessedAssignsRestoredQueueItem(t *testing.T) {
 	assert.Equal(t, 0, queued)
 }
 
+// An evicted orchestrator resumes after its tasks ran, so its schedule timeout must not cancel
+// the run while it waits to be reassigned. Other tasks keep their schedule timeout.
+func TestRestoreEvictedTasksScheduleTimeout(t *testing.T) {
+	pool, cleanup := setupPostgresWithMigration(t)
+	t.Cleanup(cleanup)
+
+	ctx := context.Background()
+	require.NoError(t, createTaskRepository(pool).UpdateTablePartitions(ctx))
+
+	repo := createSharedRepositoryForTest(pool)
+	tenantID := uuid.New()
+
+	// both tasks have a 5m schedule timeout and a 1h step timeout
+	orchestrator := insertQueuedTaskForTest(t, ctx, pool, tenantID, 900001, "1h")
+	task := insertQueuedTaskForTest(t, ctx, pool, tenantID, 900002, "1h")
+
+	_, err := pool.Exec(ctx, `UPDATE v1_task SET is_dag_orchestrator = TRUE WHERE id = $1`, orchestrator.TaskID)
+	require.NoError(t, err)
+
+	for item, want := range map[*sqlcv1.V1QueueItem]time.Duration{orchestrator: time.Hour, task: 5 * time.Minute} {
+		_, err = pool.Exec(ctx, `DELETE FROM v1_queue_item WHERE id = $1`, item.ID)
+		require.NoError(t, err)
+
+		_, err = pool.Exec(ctx, `
+			INSERT INTO v1_task_runtime (task_id, task_inserted_at, retry_count, worker_id, tenant_id, timeout_at, evicted_at)
+			VALUES ($1, $2, $3, NULL, $4, now() + interval '1 hour', now())
+		`, item.TaskID, item.TaskInsertedAt, item.RetryCount, tenantID)
+		require.NoError(t, err)
+
+		_, err = repo.queries.RestoreEvictedTasks(ctx, pool, sqlcv1.RestoreEvictedTasksParams{
+			Taskids:         []int64{item.TaskID},
+			Taskinsertedats: []pgtype.Timestamptz{item.TaskInsertedAt},
+			Retrycounts:     []int32{item.RetryCount},
+			Tenantid:        tenantID,
+		})
+		require.NoError(t, err)
+
+		var seconds float64
+		require.NoError(t, pool.QueryRow(ctx, `SELECT EXTRACT(EPOCH FROM schedule_timeout_at - now())::float8 FROM v1_queue_item WHERE task_id = $1`, item.TaskID).Scan(&seconds))
+		assert.InDelta(t, want.Seconds(), seconds, 60)
+	}
+}
+
 // A step timeout the duration grammar raises on (only importable rows carry one, since
 // registration validation rejects it) fails its own item and leaves the rest of the batch
 // flushed, so one poisoned queue item cannot hold back every assignment it shares a flush
