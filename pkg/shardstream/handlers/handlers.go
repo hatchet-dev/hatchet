@@ -20,8 +20,10 @@ type shard struct {
 	enrolled bool
 }
 
-func (h *shard) membershipHandlers() map[string]shardstream.Handler {
+func (h *shard) tenantHandlers() map[string]shardstream.Handler {
 	return map[string]shardstream.Handler{
+		"confirm-create-shard-tenant":        shardstream.JSONHandler(h.confirmCreateTenant),
+		"create-shard-tenant":                shardstream.JSONHandler(h.createShardTenant),
 		"sync-shard-membership":              shardstream.JSONHandler(h.syncShardMembership),
 		"accept-shard-tenant-invite":         shardstream.JSONHandler(h.acceptShardTenantInvite),
 		"confirm-accept-shard-tenant-invite": shardstream.JSONHandler(h.confirmAcceptInvite),
@@ -30,11 +32,11 @@ func (h *shard) membershipHandlers() map[string]shardstream.Handler {
 	}
 }
 
-// Enrolled limits an owner-paired installation to identity management. New
-// fleet functions must not implicitly become available to a paired installation.
+// Enrolled limits an owner-paired installation to tenant creation and membership
+// management. New fleet functions must be explicitly enabled here.
 func Enrolled(sc *server.ServerConfig) map[string]shardstream.Handler {
 	h := &shard{server: sc, enrolled: true}
-	return h.membershipHandlers()
+	return h.tenantHandlers()
 }
 
 // New binds the operator's wire names to a shard's local dependencies.
@@ -42,8 +44,6 @@ func Enrolled(sc *server.ServerConfig) map[string]shardstream.Handler {
 func New(sc *server.ServerConfig, meters repository.MetersRepository, uptimeURL string) map[string]shardstream.Handler {
 	h := &shard{server: sc, meters: meters}
 	functions := map[string]shardstream.Handler{
-		"confirm-create-shard-tenant":        shardstream.JSONHandler(h.confirmCreateTenant),
-		"create-shard-tenant":                shardstream.JSONHandler(h.createShardTenant),
 		"delete-shard-tenant":                shardstream.JSONHandler(h.deleteShardTenant),
 		"update-shard-tenant":                shardstream.JSONHandler(h.updateShardTenant),
 		"list-shard-tenant-api-tokens":       shardstream.JSONHandler(h.listShardTenantApiTokens),
@@ -65,6 +65,6 @@ func New(sc *server.ServerConfig, meters repository.MetersRepository, uptimeURL 
 			return CheckUptime(ctx, uptimeURL)
 		}),
 	}
-	maps.Copy(functions, h.membershipHandlers())
+	maps.Copy(functions, h.tenantHandlers())
 	return functions
 }

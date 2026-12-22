@@ -13,8 +13,10 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 )
 
-func TestEnrolledHandlersOnlyManageIdentity(t *testing.T) {
+func TestEnrolledHandlersOnlyCreateTenantsAndManageMembership(t *testing.T) {
 	require.ElementsMatch(t, []string{
+		"create-shard-tenant",
+		"confirm-create-shard-tenant",
 		"sync-shard-membership",
 		"accept-shard-tenant-invite",
 		"confirm-accept-shard-tenant-invite",

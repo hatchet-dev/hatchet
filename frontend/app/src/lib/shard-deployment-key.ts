@@ -2,14 +2,45 @@ import type { OrganizationAvailableShard } from '@/lib/api/generated/control-pla
 
 /**
  * Builds the compact API selector used when creating tenants.
- * Unnamed shard rows render as `provider:region`; named shard rows render as `provider:region:shardName`.
+ * Managed shards use `provider:region[:shardName]`. Bound installations use
+ * their stable ID so display names can contain spaces and punctuation.
  */
 export function shardDeploymentKey(shard: OrganizationAvailableShard): string {
+  if (shard.shardId) {
+    return `self-hosted:${shard.shardId}`;
+  }
   if (shard.provider) {
     const base = `${shard.provider}:${shard.region}`;
     return shard.shardName ? `${base}:${shard.shardName}` : base;
   }
   return shard.shardName ? `${shard.region}:${shard.shardName}` : shard.region;
+}
+
+export function shardDeploymentLabel(
+  shard: OrganizationAvailableShard,
+): string {
+  if (shard.shardId) {
+    return `Self-hosted / ${shard.shardName ?? shard.shardId}`;
+  }
+  return formatShardDeploymentKey(shardDeploymentKey(shard)) ?? shard.region;
+}
+
+export function tenantDeploymentRegion(
+  shards: OrganizationAvailableShard[],
+  selected?: string,
+): string | undefined {
+  if (
+    selected &&
+    shards.some((shard) => shardDeploymentKey(shard) === selected)
+  ) {
+    return selected;
+  }
+  // A removed installation must never silently fall back to a managed region.
+  if (selected?.startsWith('self-hosted:')) {
+    return undefined;
+  }
+  const managed = shards.find((shard) => !shard.shardId);
+  return managed && shardDeploymentKey(managed);
 }
 
 /**
