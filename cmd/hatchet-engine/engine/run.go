@@ -27,6 +27,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/otelcol"
 	"github.com/hatchet-dev/hatchet/internal/services/partition"
 	schedulerv1 "github.com/hatchet-dev/hatchet/internal/services/scheduler/v1"
+	schedulerv2 "github.com/hatchet-dev/hatchet/internal/services/scheduler/v2"
 	streamssvc "github.com/hatchet-dev/hatchet/internal/services/streams"
 	"github.com/hatchet-dev/hatchet/internal/services/ticker"
 	"github.com/hatchet-dev/hatchet/pkg/config/loader"
@@ -34,6 +35,8 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/cache"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+	schedulingv2 "github.com/hatchet-dev/hatchet/pkg/scheduling/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 
 	"github.com/google/uuid"
@@ -430,7 +433,13 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("grpc") {
 		cacheInstance := cache.New(10 * time.Second)
 
-		dv2 := &dispatcherv2.Dispatcher{}
+		dv2 := dispatcherv2.New(sc.V2, sc.Logger)
+
+		dispatcherV2Cleanup, err := dv2.Start()
+
+		if err != nil {
+			return fmt.Errorf("could not start dispatcher (v2): %w", err)
+		}
 
 		// create the dispatcher
 		d, err := dispatcher.New(
@@ -669,6 +678,12 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		cleanup.Add(
 			cleanupGrpcApi,
 			"grpc",
+		)
+
+		// after grpc: workers still use the v2 dispatcher while they drain
+		cleanup.Add(
+			dispatcherV2Cleanup,
+			"dispatcherv2",
 		)
 	}
 
@@ -966,12 +981,49 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		)
 
 		localScheduler = sv1
+
+		// the v2 scheduler runs next to the v1 scheduler: it owns the v2 partitions and closes
+		// and seals their chunks; it does nothing until a tenant opts in to v2
+		sv2, err := schedulerv2.New(
+			schedulerv2.WithRepository(sc.V2),
+			schedulerv2.WithLogger(sc.Logger),
+			schedulerv2.WithPoolOpts(schedulingv2.PoolOpts{
+				OwnershipInterval:  sc.Runtime.V2OwnershipInterval,
+				ChunkCheckInterval: sc.Runtime.V2ChunkCheckInterval,
+				Chunks: repov2.ChunkPolicy{
+					MaxRows:   sc.Runtime.V2ChunkMaxRows,
+					MaxAge:    sc.Runtime.V2ChunkMaxAge,
+					SealGrace: sc.Runtime.V2ChunkSealGrace,
+				},
+			}),
+		)
+
+		if err != nil {
+			return fmt.Errorf("could not create scheduler (v2): %w", err)
+		}
+
+		schedulerV2Cleanup, err := sv2.Start()
+
+		if err != nil {
+			return fmt.Errorf("could not start scheduler (v2): %w", err)
+		}
+
+		cleanup.Add(
+			schedulerV2Cleanup,
+			"schedulerv2",
+		)
 	}
 
 	if sc.HasService("all") || sc.HasService("grpc-api") {
 		cacheInstance := cache.New(10 * time.Second)
 
-		dv2 := &dispatcherv2.Dispatcher{}
+		dv2 := dispatcherv2.New(sc.V2, sc.Logger)
+
+		dispatcherV2Cleanup, err := dv2.Start()
+
+		if err != nil {
+			return fmt.Errorf("could not start dispatcher (v2): %w", err)
+		}
 
 		// create the dispatcher
 		d, err := dispatcher.New(
@@ -1228,6 +1280,12 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		cleanup.Add(
 			grpcApiCleanup,
 			"grpc",
+		)
+
+		// after grpc: workers still use the v2 dispatcher while they drain
+		cleanup.Add(
+			dispatcherV2Cleanup,
+			"dispatcherv2",
 		)
 	}
 

@@ -349,6 +349,25 @@ type ConfigFileRuntime struct {
 	// the scheduler rebuilds one entry per free slot about every second, even for idle tenants.
 	DagOperatorDefaultSlots int `mapstructure:"dagOperatorDefaultSlots" json:"dagOperatorDefaultSlots,omitempty" default:"5000"`
 
+	// V2ChunkMaxRows closes an open event-log chunk once this many event IDs have been allocated
+	// since it opened. Zero or negative disables the row cap.
+	V2ChunkMaxRows int64 `mapstructure:"v2ChunkMaxRows" json:"v2ChunkMaxRows,omitempty" default:"4194304"`
+
+	// V2ChunkMaxAge closes a non-empty event-log chunk once it is this old. Zero disables the age cap.
+	V2ChunkMaxAge time.Duration `mapstructure:"v2ChunkMaxAge" json:"v2ChunkMaxAge,omitempty" default:"0s"`
+
+	// V2ChunkSealGrace is how long a closing chunk stays writable before it is sealed, measured from
+	// the start of the transaction that closed it. Must exceed the partition cache refresh interval
+	// plus the longest event write.
+	V2ChunkSealGrace time.Duration `mapstructure:"v2ChunkSealGrace" json:"v2ChunkSealGrace,omitempty" default:"30s"`
+
+	// V2ChunkCheckInterval is how often a scheduler checks and seals chunks for its owned partitions.
+	V2ChunkCheckInterval time.Duration `mapstructure:"v2ChunkCheckInterval" json:"v2ChunkCheckInterval,omitempty" default:"5s"`
+
+	// V2OwnershipInterval is how often a v2 scheduler renews its lease and reconciles partition
+	// ownership. The lease TTL is three intervals.
+	V2OwnershipInterval time.Duration `mapstructure:"v2OwnershipInterval" json:"v2OwnershipInterval,omitempty" default:"2s"`
+
 	// GRPCOperatorsEnabled registers the v1.OperatorService gRPC API for operators running outside the engine
 	// process. Off by default; when disabled the service is not registered and callers receive Unimplemented.
 	GRPCOperatorsEnabled bool `mapstructure:"grpcOperatorsEnabled" json:"grpcOperatorsEnabled,omitempty" default:"false"`
@@ -1117,6 +1136,11 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.allowedOriginsString", "SERVER_ALLOWED_ORIGINS")
 	_ = v.BindEnv("runtime.operatorInfraBlockedCIDRsString", "SERVER_OPERATOR_INFRA_BLOCKED_CIDRS")
 	_ = v.BindEnv("runtime.dagOperatorDefaultSlots", "SERVER_DAG_OPERATOR_DEFAULT_SLOTS")
+	_ = v.BindEnv("runtime.v2ChunkMaxRows", "SERVER_V2_CHUNK_MAX_ROWS")
+	_ = v.BindEnv("runtime.v2ChunkMaxAge", "SERVER_V2_CHUNK_MAX_AGE")
+	_ = v.BindEnv("runtime.v2ChunkSealGrace", "SERVER_V2_CHUNK_SEAL_GRACE")
+	_ = v.BindEnv("runtime.v2ChunkCheckInterval", "SERVER_V2_CHUNK_CHECK_INTERVAL")
+	_ = v.BindEnv("runtime.v2OwnershipInterval", "SERVER_V2_OWNERSHIP_INTERVAL")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
 	_ = v.BindEnv("runtime.grpcOperatorMaxActionsPerOperator", "SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR")
