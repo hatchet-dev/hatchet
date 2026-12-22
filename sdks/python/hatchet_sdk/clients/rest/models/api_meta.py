@@ -29,6 +29,11 @@ class APIMeta(BaseModel):
     APIMeta
     """  # noqa: E501
 
+    cloud_frontend_url: Optional[StrictStr] = Field(
+        default=None,
+        description="Cloud dashboard origin for a bound self-hosted installation. Absent before enrollment commits.",
+        alias="cloudFrontendUrl",
+    )
     auth: Optional[APIMetaAuth] = None
     pylon_app_id: Optional[StrictStr] = Field(
         default=None,
@@ -80,6 +85,7 @@ class APIMeta(BaseModel):
         default=None, description="whether this instance is running in embedded mode"
     )
     __properties: ClassVar[List[str]] = [
+        "cloudFrontendUrl",
         "auth",
         "pylonAppId",
         "posthog",
@@ -150,6 +156,7 @@ class APIMeta(BaseModel):
 
         _obj = cls.model_validate(
             {
+                "cloudFrontendUrl": obj.get("cloudFrontendUrl"),
                 "auth": (
                     APIMetaAuth.from_dict(obj["auth"])
                     if obj.get("auth") is not None

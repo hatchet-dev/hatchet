@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 )
 
@@ -30,9 +31,9 @@ func throttledStatus(t *testing.T, retryAfter time.Duration) error {
 	return st.Err()
 }
 
-func TestRetryableLimitErrorHandler(t *testing.T) {
+func TestAPIErrorHandler(t *testing.T) {
 	e := echo.New()
-	e.HTTPErrorHandler = retryableLimitErrorHandler(e.DefaultHTTPErrorHandler)
+	e.HTTPErrorHandler = apiErrorHandler(e.DefaultHTTPErrorHandler)
 
 	tenantId := uuid.New()
 
@@ -55,6 +56,7 @@ func TestRetryableLimitErrorHandler(t *testing.T) {
 		"proxied resource exhausted":     {err: status.Error(codes.ResourceExhausted, "limit"), want: http.StatusInternalServerError},
 		"proxied unavailable":            {err: status.Error(codes.Unavailable, "down"), want: http.StatusInternalServerError},
 		"other error":                    {err: fmt.Errorf("boom"), want: http.StatusInternalServerError},
+		"managed identity write":         {err: fmt.Errorf("update: %w", repository.ErrShardIdentityWritesLocked), want: http.StatusForbidden},
 		"explicit http error":            {err: echo.NewHTTPError(http.StatusBadRequest, "bad"), want: http.StatusBadRequest},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -83,7 +85,7 @@ func TestRetryableLimitErrorHandler(t *testing.T) {
 
 func TestRetryableLimitErrorHandlerCommittedResponse(t *testing.T) {
 	e := echo.New()
-	e.HTTPErrorHandler = retryableLimitErrorHandler(e.DefaultHTTPErrorHandler)
+	e.HTTPErrorHandler = apiErrorHandler(e.DefaultHTTPErrorHandler)
 
 	rec := httptest.NewRecorder()
 	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
@@ -99,7 +101,7 @@ func TestRetryableLimitErrorHandlerCommittedResponse(t *testing.T) {
 // The access logger must see the status the handler wrote and still receive the original error.
 func TestThrottledRequestIsLoggedAs429(t *testing.T) {
 	e := echo.New()
-	e.HTTPErrorHandler = retryableLimitErrorHandler(e.DefaultHTTPErrorHandler)
+	e.HTTPErrorHandler = apiErrorHandler(e.DefaultHTTPErrorHandler)
 
 	cause := fmt.Errorf("trigger: %w", &fairpool.LimitError{Key: "shared", Limit: 2})
 

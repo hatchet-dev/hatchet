@@ -1175,6 +1175,8 @@ export interface OrganizationEntitlements {
   prometheusMetrics: boolean;
   /** @example false */
   auditLogs: boolean;
+  /** @example false */
+  selfHostedEnrollment: boolean;
   users: OrganizationResourceLimit;
   tenants: OrganizationResourceLimit;
 }

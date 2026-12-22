@@ -21,6 +21,9 @@ export default defineConfig({
     '@tanstack/eslint-plugin-router',
   ],
   rules: {
+    // Tenant API responses can come from customer-operated installations.
+    // Keep their values in React text nodes, including chart labels and logs.
+    'react/no-danger': 'error',
     // Apostrophes and quotes render fine in JSX text, and tsc already rejects
     // a stray `>` or `}`.
     'react/no-unescaped-entities': 'off',

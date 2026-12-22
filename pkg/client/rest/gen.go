@@ -318,6 +318,9 @@ type APIMeta struct {
 	// AuthDisabledToken the embedded worker API token, only set on authdisabled builds
 	AuthDisabledToken *string `json:"authDisabledToken,omitempty"`
 
+	// CloudFrontendUrl Cloud dashboard origin for a bound self-hosted installation. Absent before enrollment commits.
+	CloudFrontendUrl *string `json:"cloudFrontendUrl,omitempty"`
+
 	// Embedded whether this instance is running in embedded mode
 	Embedded *bool `json:"embedded,omitempty"`
 
@@ -4608,6 +4611,9 @@ type ClientInterface interface {
 	// ApiTokenCapabilityList request
 	ApiTokenCapabilityList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// TenantCloudEnrollmentGet request
+	TenantCloudEnrollmentGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// TenantEntitlementsGet request
 	TenantEntitlementsGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6132,6 +6138,18 @@ func (c *Client) ApiTokenCreate(ctx context.Context, tenant openapi_types.UUID, 
 
 func (c *Client) ApiTokenCapabilityList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewApiTokenCapabilityListRequest(c.Server, tenant)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) TenantCloudEnrollmentGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTenantCloudEnrollmentGetRequest(c.Server, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -12635,6 +12653,40 @@ func NewApiTokenCapabilityListRequest(server string, tenant openapi_types.UUID) 
 	return req, nil
 }
 
+// NewTenantCloudEnrollmentGetRequest generates requests for TenantCloudEnrollmentGet
+func NewTenantCloudEnrollmentGetRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/tenants/%s/cloud-enrollment", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewTenantEntitlementsGetRequest generates requests for TenantEntitlementsGet
 func NewTenantEntitlementsGetRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
 	var err error
@@ -17521,6 +17573,9 @@ type ClientWithResponsesInterface interface {
 	// ApiTokenCapabilityListWithResponse request
 	ApiTokenCapabilityListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*ApiTokenCapabilityListResponse, error)
 
+	// TenantCloudEnrollmentGetWithResponse request
+	TenantCloudEnrollmentGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantCloudEnrollmentGetResponse, error)
+
 	// TenantEntitlementsGetWithResponse request
 	TenantEntitlementsGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantEntitlementsGetResponse, error)
 
@@ -19921,6 +19976,38 @@ func (r ApiTokenCapabilityListResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ApiTokenCapabilityListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type TenantCloudEnrollmentGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *struct {
+		// ApiUrl Private HTTPS API origin from SERVER_URL, when configured.
+		ApiUrl      *string `json:"apiUrl,omitempty"`
+		Fingerprint string  `json:"fingerprint"`
+
+		// GrpcHostPort Client-facing gRPC address from SERVER_GRPC_BROADCAST_ADDRESS.
+		GrpcHostPort *string `json:"grpcHostPort,omitempty"`
+		PublicKey    string  `json:"publicKey"`
+		Status       string  `json:"status"`
+	}
+	JSON429 *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r TenantCloudEnrollmentGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TenantCloudEnrollmentGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -22957,6 +23044,15 @@ func (c *ClientWithResponses) ApiTokenCapabilityListWithResponse(ctx context.Con
 		return nil, err
 	}
 	return ParseApiTokenCapabilityListResponse(rsp)
+}
+
+// TenantCloudEnrollmentGetWithResponse request returning *TenantCloudEnrollmentGetResponse
+func (c *ClientWithResponses) TenantCloudEnrollmentGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantCloudEnrollmentGetResponse, error) {
+	rsp, err := c.TenantCloudEnrollmentGet(ctx, tenant, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTenantCloudEnrollmentGetResponse(rsp)
 }
 
 // TenantEntitlementsGetWithResponse request returning *TenantEntitlementsGetResponse
@@ -27975,6 +28071,48 @@ func ParseApiTokenCapabilityListResponse(rsp *http.Response) (*ApiTokenCapabilit
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTenantCloudEnrollmentGetResponse parses an HTTP response from a TenantCloudEnrollmentGetWithResponse call
+func ParseTenantCloudEnrollmentGetResponse(rsp *http.Response) (*TenantCloudEnrollmentGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TenantCloudEnrollmentGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			// ApiUrl Private HTTPS API origin from SERVER_URL, when configured.
+			ApiUrl      *string `json:"apiUrl,omitempty"`
+			Fingerprint string  `json:"fingerprint"`
+
+			// GrpcHostPort Client-facing gRPC address from SERVER_GRPC_BROADCAST_ADDRESS.
+			GrpcHostPort *string `json:"grpcHostPort,omitempty"`
+			PublicKey    string  `json:"publicKey"`
+			Status       string  `json:"status"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest TooManyRequests

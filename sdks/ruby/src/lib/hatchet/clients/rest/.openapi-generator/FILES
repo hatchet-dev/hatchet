@@ -147,6 +147,7 @@ lib/hatchet-sdk-rest/models/tenant.rb
 lib/hatchet-sdk-rest/models/tenant_alert_email_group.rb
 lib/hatchet-sdk-rest/models/tenant_alert_email_group_list.rb
 lib/hatchet-sdk-rest/models/tenant_alerting_settings.rb
+lib/hatchet-sdk-rest/models/tenant_cloud_enrollment_get200_response.rb
 lib/hatchet-sdk-rest/models/tenant_entitlements.rb
 lib/hatchet-sdk-rest/models/tenant_environment.rb
 lib/hatchet-sdk-rest/models/tenant_invite.rb

@@ -1,6 +1,7 @@
 import {
   buildRedirectFrontendHref,
   domainRedirectSkipStorageKey,
+  enrollmentDashboardUrl,
   parseRedirectFrontendOrigin,
 } from './redirect-frontend-host';
 import assert from 'node:assert/strict';
@@ -39,4 +40,44 @@ test('domainRedirectSkipStorageKey is stable per origin', () => {
     domainRedirectSkipStorageKey('https://cloud.hatchet.run'),
     'hatchet:domain-redirect-skip:https://cloud.hatchet.run',
   );
+});
+
+const dashboard = 'https://dashboard.example';
+const tenant = '/tenants/33333333-3333-4333-8333-333333333333';
+
+test('bound dashboards preserve tenant bookmarks without forwarding local URL state', () => {
+  const loc = new URL(
+    `https://local.test/oss${tenant}/runs/123?token=secret#private`,
+  );
+  assert.equal(
+    enrollmentDashboardUrl(dashboard, loc, '/oss')?.href,
+    `${dashboard}${tenant}/runs/123`,
+  );
+});
+
+test('signed-out, setup and non-tenant paths land at the imported dashboard root', () => {
+  for (const path of [
+    '/auth/magic-link?token=secret',
+    '/auth/login',
+    '/cloud-enrollment',
+    `${tenant}/settings/cloud-enrollment`,
+    '//other.example',
+  ]) {
+    const loc = new URL('https://local.test' + path);
+    assert.equal(enrollmentDashboardUrl(dashboard, loc)?.href, `${dashboard}/`);
+  }
+});
+
+test('enrollment rejects self redirects and non-origin destinations', () => {
+  const loc = new URL('https://local.test/auth/login');
+  for (const raw of [
+    loc.origin,
+    'http://cloud.test',
+    'https://*.example',
+    'https://user@dashboard.example',
+    dashboard + '/path',
+    'not a URL',
+  ]) {
+    assert.equal(enrollmentDashboardUrl(raw, loc), null);
+  }
 });

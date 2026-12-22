@@ -1,5 +1,6 @@
 import { NewOrganizationSaverForm } from '@/components/forms/new-organization-saver-form';
 import { SetupCard, SetupScreen } from '@/components/layout/setup-card';
+import { MembershipClaims } from '@/components/modals/membership-claims';
 import { Button } from '@/components/v1/ui/button';
 import { queries } from '@/lib/api';
 import { useUserApi } from '@/lib/api/user-wrapper';
@@ -55,6 +56,7 @@ export default function CreateOrganization() {
         title="Set up your workspace"
         description="Create your organization and first workspace to get started with Hatchet."
       >
+        <MembershipClaims prompt />
         <NewOrganizationSaverForm
           askAttribution
           defaultOrganizationName={user ? deriveDefaultOrgName(user) : ''}

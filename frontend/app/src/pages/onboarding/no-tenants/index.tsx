@@ -1,4 +1,5 @@
 import { SetupCard, SetupScreen } from '@/components/layout/setup-card';
+import { MembershipClaims } from '@/components/modals/membership-claims';
 import { OrganizationSelector } from '@/components/v1/molecules/nav-bar/organization-selector';
 import { Button } from '@/components/v1/ui/button';
 import { useUserApi } from '@/lib/api/user-wrapper';
@@ -62,6 +63,7 @@ export default function NoTenants() {
           ) : undefined
         }
       >
+        <MembershipClaims prompt />
         <p className="text-sm text-muted-foreground">
           You're not a member of any tenants yet. Ask an organization owner to
           add you to a tenant, or head to organization settings to manage your

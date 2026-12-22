@@ -4,6 +4,7 @@ import { AuthDisabledBanner } from '@/components/layout/auth-disabled-banner';
 import { setupCardDialogClassName } from '@/components/layout/setup-card';
 import { CreateTenantInviteModal } from '@/components/modals/create-tenant-invite-modal';
 import { InviteModal } from '@/components/modals/invite-modal';
+import { MembershipClaims } from '@/components/modals/membership-claims';
 import { OrganizationInviteMemberModal } from '@/components/modals/organization-invite-member-modal';
 import { WelcomeModal } from '@/components/modals/welcome-modal';
 import { freePlanLimitNoticeKey } from '@/components/modals/welcome-modal-state';
@@ -149,6 +150,9 @@ function AuthenticatedInner() {
     matchRoute({ to: appRoutes.organizationsRoute.to, fuzzy: true }),
   );
   const isTenantsPage = Boolean(matchRoute({ to: appRoutes.tenantsRoute.to }));
+  const isCloudEnrollmentPage = Boolean(
+    matchRoute({ to: appRoutes.cloudEnrollmentRoute.to }),
+  );
   const isOnboardingVerifyEmailPage = Boolean(
     matchRoute({ to: appRoutes.onboardingVerifyRoute.to }),
   );
@@ -258,6 +262,11 @@ function AuthenticatedInner() {
       !isOnboardingVerifyEmailPage
     ) {
       navigate({ to: appRoutes.onboardingVerifyRoute.to, replace: true });
+      return;
+    }
+
+    // An organization owner can import the organization's first tenant.
+    if (isCloudEnrollmentPage && organizations?.some((org) => org.isOwner)) {
       return;
     }
 
@@ -397,6 +406,7 @@ function AuthenticatedInner() {
     location.href,
     isOrganizationsPage,
     isTenantsPage,
+    isCloudEnrollmentPage,
     isOnboardingVerifyEmailPage,
     isOnboardingInvitesPage,
     isOnboardingPage,
@@ -559,6 +569,10 @@ function AuthenticatedInner() {
                 setAuthBannerDismissed(true);
               }}
             />
+          ) : isControlPlaneEnabled && !isOnboardingPage ? (
+            <div>
+              <MembershipClaims />
+            </div>
           ) : undefined
         }
         header={

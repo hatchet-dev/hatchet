@@ -1,0 +1,152 @@
+// Package shardmanaged handles the initial owner handoff for an enrolled installation.
+package shardmanaged
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rs/zerolog"
+
+	"github.com/hatchet-dev/hatchet/pkg/enums"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/shardpair"
+)
+
+var ErrSnapshotTooLarge = errors.New("Cloud enrollment snapshot is too large")
+
+// Snapshot returns the unwrapped enrollment snapshot. All three queries must
+// see the same rows even when a membership is created during enrollment.
+func Snapshot(ctx context.Context, repo repository.SyncRepository) (json.RawMessage, error) {
+	data, err := readSnapshot(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(data)
+}
+
+func readSnapshot(ctx context.Context, repo repository.SyncRepository) (*shardpair.Snapshot, error) {
+	tx, err := repo.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin shard snapshot: %w", err)
+	}
+	l := zerolog.Nop()
+	defer sqlchelpers.DeferRollback(ctx, &l, tx.Rollback)
+
+	users, err := repo.ListShardIdentityUsers(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("list users: %w", err)
+	}
+	tenants, err := repo.ListShardIdentityTenants(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("list tenants: %w", err)
+	}
+	members, err := repo.ListShardIdentityMembers(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("list members: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit shard snapshot: %w", err)
+	}
+	if max(len(users), len(tenants), len(members)) > shardpair.MaxSnapshotRows {
+		return nil, fmt.Errorf("%w: limit is %d per collection, found %d users, %d tenants and %d memberships",
+			ErrSnapshotTooLarge, shardpair.MaxSnapshotRows, len(users), len(tenants), len(members))
+	}
+
+	// An empty collection is an array, not a missing part of the snapshot.
+	data := &shardpair.Snapshot{
+		Users:   make([]shardpair.User, len(users)),
+		Tenants: make([]shardpair.Tenant, len(tenants)),
+		Members: make([]shardpair.Member, len(members)),
+	}
+	for i, row := range users {
+		data.Users[i] = shardpair.User{
+			ID: row.ID, Email: row.Email,
+			CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
+		}
+	}
+	for i, row := range tenants {
+		data.Tenants[i] = shardpair.Tenant{
+			ID: row.ID, Name: row.Name, Slug: row.Slug,
+			CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time, DeletedAt: deletedAt(row.DeletedAt),
+		}
+	}
+	for i, row := range members {
+		data.Members[i] = shardpair.Member{
+			ID: row.ID, TenantID: row.TenantId, UserID: row.UserId,
+			Role: row.Role, CanViewPayloads: row.CanViewPayloads,
+			CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
+		}
+	}
+	return data, nil
+}
+
+func deletedAt(ts pgtype.Timestamp) *time.Time {
+	if !ts.Valid {
+		return nil
+	}
+	return &ts.Time
+}
+
+var ErrIncompleteOwnerAccess = errors.New("the control plane did not return complete owner access for this installation")
+
+// OwnerAccess carries only Cloud-authoritative organization owners and their
+// memberships. These are applied in the same transaction as the local bind.
+type OwnerAccess struct {
+	Users   []shardpair.User   `json:"users"`
+	Members []shardpair.Member `json:"members"`
+}
+
+// Apply installs the Cloud owner bypass without importing any verification flags.
+func (a OwnerAccess) Apply(ctx context.Context, repo repository.SyncRepository, tx pgx.Tx) error {
+	if a.Users == nil || a.Members == nil {
+		return ErrIncompleteOwnerAccess
+	}
+	tenants, err := repo.ListShardIdentityTenants(ctx, tx)
+	if err != nil {
+		return err
+	}
+	owners := make(map[uuid.UUID]bool, len(a.Users))
+	for _, u := range a.Users {
+		if u.DeletedAt != nil || owners[u.ID] {
+			return ErrIncompleteOwnerAccess
+		}
+		owners[u.ID] = true
+		if err := repo.LinkShardCloudUser(ctx, tx, sqlcv1.SyncUpsertUserParams{
+			ID: u.ID, Email: u.Email, Name: sqlchelpers.TextFromMaybeStr(u.Name),
+		}); err != nil {
+			return fmt.Errorf("link owner %s: %w", u.ID, err)
+		}
+	}
+	granted := make(map[uuid.UUID]bool)
+	for _, t := range tenants {
+		if !t.DeletedAt.Valid {
+			granted[t.ID] = false
+		}
+	}
+	for _, m := range a.Members {
+		if _, active := granted[m.TenantID]; !active || !owners[m.UserID] || m.Role != enums.TenantMemberRoleOWNER || !m.CanViewPayloads {
+			return ErrIncompleteOwnerAccess
+		}
+		granted[m.TenantID] = true
+		if err := repo.GrantShardCloudMember(ctx, tx, sqlcv1.GrantShardCloudMemberParams{
+			CloudID: m.ID, TenantID: m.TenantID, CloudUserID: m.UserID,
+			Role: m.Role, CanViewPayloads: m.CanViewPayloads, GrantedAt: sqlchelpers.TimestampFromTime(m.CreatedAt), Active: true,
+		}); err != nil {
+			return fmt.Errorf("grant owner membership %s: %w", m.ID, err)
+		}
+	}
+	for _, ok := range granted {
+		if !ok {
+			return ErrIncompleteOwnerAccess
+		}
+	}
+	return nil
+}
