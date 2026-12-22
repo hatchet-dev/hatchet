@@ -12,6 +12,17 @@ from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
+class AdditionalMetadataOperator(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    ADDITIONAL_METADATA_OPERATOR_OR: _ClassVar[AdditionalMetadataOperator]
+    ADDITIONAL_METADATA_OPERATOR_AND: _ClassVar[AdditionalMetadataOperator]
+
+class RunningFilter(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    RUNNING_FILTER_ALL: _ClassVar[RunningFilter]
+    RUNNING_FILTER_ON_WORKER: _ClassVar[RunningFilter]
+    RUNNING_FILTER_EVICTED: _ClassVar[RunningFilter]
+
 class StickyStrategy(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     SOFT: _ClassVar[StickyStrategy]
@@ -50,6 +61,11 @@ class ConcurrencyLimitStrategy(int, metaclass=_enum_type_wrapper.EnumTypeWrapper
     CANCEL_NEWEST: _ClassVar[ConcurrencyLimitStrategy]
     CANCEL_QUEUED_EXCEPT_NEWEST: _ClassVar[ConcurrencyLimitStrategy]
     CANCEL_QUEUED_EXCEPT_OLDEST: _ClassVar[ConcurrencyLimitStrategy]
+ADDITIONAL_METADATA_OPERATOR_OR: AdditionalMetadataOperator
+ADDITIONAL_METADATA_OPERATOR_AND: AdditionalMetadataOperator
+RUNNING_FILTER_ALL: RunningFilter
+RUNNING_FILTER_ON_WORKER: RunningFilter
+RUNNING_FILTER_EVICTED: RunningFilter
 SOFT: StickyStrategy
 HARD: StickyStrategy
 SECOND: RateLimitDuration
@@ -92,18 +108,24 @@ class ReplayTasksRequest(_message.Message):
     def __init__(self, external_ids: _Optional[_Iterable[str]] = ..., filter: _Optional[_Union[TasksFilter, _Mapping]] = ...) -> None: ...
 
 class TasksFilter(_message.Message):
-    __slots__ = ("statuses", "since", "until", "workflow_ids", "additional_metadata")
+    __slots__ = ("statuses", "since", "until", "workflow_ids", "additional_metadata", "additional_metadata_operator", "running_filter", "idempotency_keys")
     STATUSES_FIELD_NUMBER: _ClassVar[int]
     SINCE_FIELD_NUMBER: _ClassVar[int]
     UNTIL_FIELD_NUMBER: _ClassVar[int]
     WORKFLOW_IDS_FIELD_NUMBER: _ClassVar[int]
     ADDITIONAL_METADATA_FIELD_NUMBER: _ClassVar[int]
+    ADDITIONAL_METADATA_OPERATOR_FIELD_NUMBER: _ClassVar[int]
+    RUNNING_FILTER_FIELD_NUMBER: _ClassVar[int]
+    IDEMPOTENCY_KEYS_FIELD_NUMBER: _ClassVar[int]
     statuses: _containers.RepeatedScalarFieldContainer[str]
     since: _timestamp_pb2.Timestamp
     until: _timestamp_pb2.Timestamp
     workflow_ids: _containers.RepeatedScalarFieldContainer[str]
     additional_metadata: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, statuses: _Optional[_Iterable[str]] = ..., since: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., until: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., workflow_ids: _Optional[_Iterable[str]] = ..., additional_metadata: _Optional[_Iterable[str]] = ...) -> None: ...
+    additional_metadata_operator: AdditionalMetadataOperator
+    running_filter: RunningFilter
+    idempotency_keys: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, statuses: _Optional[_Iterable[str]] = ..., since: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., until: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., workflow_ids: _Optional[_Iterable[str]] = ..., additional_metadata: _Optional[_Iterable[str]] = ..., additional_metadata_operator: _Optional[_Union[AdditionalMetadataOperator, str]] = ..., running_filter: _Optional[_Union[RunningFilter, str]] = ..., idempotency_keys: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class CancelTasksResponse(_message.Message):
     __slots__ = ("cancelled_tasks",)

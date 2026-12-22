@@ -2244,7 +2244,10 @@ func (r *TaskRepositoryImpl) GetQueueCounts(ctx context.Context, tenantId uuid.U
 func (r *TaskRepositoryImpl) GetQueueSizes(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.GetQueueSizesRow, error) {
 	db := r.pool.ForTenant(tenantId)
 
-	return r.queries.GetQueueSizes(ctx, db, tenantId)
+	return r.queries.GetQueueSizes(ctx, db, sqlcv1.GetQueueSizesParams{
+		Tenantid:                   tenantId,
+		Bulkrunactionworkflownames: BulkRunActionWorkflowNames,
+	})
 }
 
 // PrometheusMetadataKeyPrefix is the additional metadata key prefix which opts a key into

@@ -39,6 +39,26 @@ WITH live_dispatchers AS (
             (v1_operator.kind <> 'GRPC' AND v1_operator.kind::TEXT = ANY($2::TEXT[]))
             OR (v1_operator.kind = 'GRPC' AND v1_operator.name = ANY($3::TEXT[]))
         )
+        AND (
+            v1_operator.kind <> 'BULK_RUN_ACTIONS'
+            OR EXISTS (
+                SELECT 1
+                FROM v1_queue_item qi
+                WHERE
+                    qi.tenant_id = v1_operator.tenant_id
+                    AND qi.queue = ANY($4::text[])
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM "Worker" w
+                JOIN v1_task_runtime runtime ON runtime.tenant_id = w."tenantId" AND runtime.worker_id = w."id"
+                WHERE
+                    w."tenantId" = v1_operator.tenant_id
+                    AND w."operatorId" = v1_operator.id
+                    AND w."isActive" = TRUE
+                    AND runtime.evicted_at IS NULL
+            )
+        )
 ), hosts AS (
     -- DISTINCT ON: a dispatcher can briefly have two active workers of a row, one still tearing
     -- down while it registers the next, and it hosts the row once
@@ -131,9 +151,10 @@ ORDER BY v1_operator.id
 `
 
 type ClaimOperatorsParams struct {
-	Dispatcherid uuid.UUID `json:"dispatcherid"`
-	Kinds        []string  `json:"kinds"`
-	Grpcnames    []string  `json:"grpcnames"`
+	Dispatcherid     uuid.UUID `json:"dispatcherid"`
+	Kinds            []string  `json:"kinds"`
+	Grpcnames        []string  `json:"grpcnames"`
+	Bulkrunactionids []string  `json:"bulkrunactionids"`
 }
 
 type ClaimOperatorsRow struct {
@@ -158,7 +179,12 @@ type ClaimOperatorsRow struct {
 // short of replicas and already hosted by every dispatcher under its share: nobody else can take
 // it, so a dispatcher at its share takes one per poll.
 func (q *Queries) ClaimOperators(ctx context.Context, db DBTX, arg ClaimOperatorsParams) ([]*ClaimOperatorsRow, error) {
-	rows, err := db.Query(ctx, claimOperators, arg.Dispatcherid, arg.Kinds, arg.Grpcnames)
+	rows, err := db.Query(ctx, claimOperators,
+		arg.Dispatcherid,
+		arg.Kinds,
+		arg.Grpcnames,
+		arg.Bulkrunactionids,
+	)
 	if err != nil {
 		return nil, err
 	}

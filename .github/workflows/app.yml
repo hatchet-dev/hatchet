@@ -5,6 +5,9 @@ on:
       - "frontend/app/**"
       - "frontend/docs/**"
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest

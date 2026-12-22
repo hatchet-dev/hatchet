@@ -22,6 +22,7 @@ WITH latest_versions AS (
     WHERE
         w."tenantId" = ANY($1::uuid[])
         AND w."deletedAt" IS NULL
+        AND w."name" <> ALL($2::text[])
         AND v."deletedAt" IS NULL
     ORDER BY w."id", v."order" DESC
 ),
@@ -157,6 +158,11 @@ WHERE
     OR aw.tenant_id IS NOT NULL
 `
 
+type CountTenantFeatureUsageParams struct {
+	Tenantids                  []uuid.UUID `json:"tenantids"`
+	Bulkrunactionworkflownames []string    `json:"bulkrunactionworkflownames"`
+}
+
 type CountTenantFeatureUsageRow struct {
 	TenantID                         uuid.UUID `json:"tenant_id"`
 	DagCount                         int64     `json:"dag_count"`
@@ -174,8 +180,8 @@ type CountTenantFeatureUsageRow struct {
 	WorkerSdkLanguages               []string  `json:"worker_sdk_languages"`
 }
 
-func (q *Queries) CountTenantFeatureUsage(ctx context.Context, db DBTX, tenantids []uuid.UUID) ([]*CountTenantFeatureUsageRow, error) {
-	rows, err := db.Query(ctx, countTenantFeatureUsage, tenantids)
+func (q *Queries) CountTenantFeatureUsage(ctx context.Context, db DBTX, arg CountTenantFeatureUsageParams) ([]*CountTenantFeatureUsageRow, error) {
+	rows, err := db.Query(ctx, countTenantFeatureUsage, arg.Tenantids, arg.Bulkrunactionworkflownames)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `cron.create` and `Workflow#create_cron` no longer raise `ArgumentError: priority cannot be nil` when no `priority` is given.
 
+## [0.14.1] - 2026-12-15
+
+### Changed
+
+- Regenerated REST and protobuf bindings for `additional_metadata_operator`, `running_filter`, and `idempotency_keys` on `TasksFilter` and `V1TaskFilter`, which select the runs to cancel or replay. `hatchet.runs` doesn't accept them yet.
+
 ## [0.14.0] - 2026-12-10
 
 ### Added

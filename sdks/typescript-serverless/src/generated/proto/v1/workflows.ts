@@ -12,6 +12,78 @@ import { DesiredWorkerLabels } from "./shared/trigger";
 
 export const protobufPackage = "v1";
 
+export enum AdditionalMetadataOperator {
+  ADDITIONAL_METADATA_OPERATOR_OR = 0,
+  ADDITIONAL_METADATA_OPERATOR_AND = 1,
+  UNRECOGNIZED = -1,
+}
+
+export function additionalMetadataOperatorFromJSON(object: any): AdditionalMetadataOperator {
+  switch (object) {
+    case 0:
+    case "ADDITIONAL_METADATA_OPERATOR_OR":
+      return AdditionalMetadataOperator.ADDITIONAL_METADATA_OPERATOR_OR;
+    case 1:
+    case "ADDITIONAL_METADATA_OPERATOR_AND":
+      return AdditionalMetadataOperator.ADDITIONAL_METADATA_OPERATOR_AND;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return AdditionalMetadataOperator.UNRECOGNIZED;
+  }
+}
+
+export function additionalMetadataOperatorToJSON(object: AdditionalMetadataOperator): string {
+  switch (object) {
+    case AdditionalMetadataOperator.ADDITIONAL_METADATA_OPERATOR_OR:
+      return "ADDITIONAL_METADATA_OPERATOR_OR";
+    case AdditionalMetadataOperator.ADDITIONAL_METADATA_OPERATOR_AND:
+      return "ADDITIONAL_METADATA_OPERATOR_AND";
+    case AdditionalMetadataOperator.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+export enum RunningFilter {
+  RUNNING_FILTER_ALL = 0,
+  RUNNING_FILTER_ON_WORKER = 1,
+  RUNNING_FILTER_EVICTED = 2,
+  UNRECOGNIZED = -1,
+}
+
+export function runningFilterFromJSON(object: any): RunningFilter {
+  switch (object) {
+    case 0:
+    case "RUNNING_FILTER_ALL":
+      return RunningFilter.RUNNING_FILTER_ALL;
+    case 1:
+    case "RUNNING_FILTER_ON_WORKER":
+      return RunningFilter.RUNNING_FILTER_ON_WORKER;
+    case 2:
+    case "RUNNING_FILTER_EVICTED":
+      return RunningFilter.RUNNING_FILTER_EVICTED;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return RunningFilter.UNRECOGNIZED;
+  }
+}
+
+export function runningFilterToJSON(object: RunningFilter): string {
+  switch (object) {
+    case RunningFilter.RUNNING_FILTER_ALL:
+      return "RUNNING_FILTER_ALL";
+    case RunningFilter.RUNNING_FILTER_ON_WORKER:
+      return "RUNNING_FILTER_ON_WORKER";
+    case RunningFilter.RUNNING_FILTER_EVICTED:
+      return "RUNNING_FILTER_EVICTED";
+    case RunningFilter.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
 export enum StickyStrategy {
   SOFT = 0,
   HARD = 1,
@@ -281,6 +353,11 @@ export interface TasksFilter {
   until?: Date | undefined;
   workflowIds: string[];
   additionalMetadata: string[];
+  /** how to combine multiple additional_metadata pairs */
+  additionalMetadataOperator: AdditionalMetadataOperator;
+  /** which runs the RUNNING status matches */
+  runningFilter: RunningFilter;
+  idempotencyKeys: string[];
 }
 
 export interface CancelTasksResponse {
@@ -766,7 +843,16 @@ export const ReplayTasksRequest: MessageFns<ReplayTasksRequest> = {
 };
 
 function createBaseTasksFilter(): TasksFilter {
-  return { statuses: [], since: undefined, until: undefined, workflowIds: [], additionalMetadata: [] };
+  return {
+    statuses: [],
+    since: undefined,
+    until: undefined,
+    workflowIds: [],
+    additionalMetadata: [],
+    additionalMetadataOperator: 0,
+    runningFilter: 0,
+    idempotencyKeys: [],
+  };
 }
 
 export const TasksFilter: MessageFns<TasksFilter> = {
@@ -785,6 +871,15 @@ export const TasksFilter: MessageFns<TasksFilter> = {
     }
     for (const v of message.additionalMetadata) {
       writer.uint32(42).string(v!);
+    }
+    if (message.additionalMetadataOperator !== 0) {
+      writer.uint32(48).int32(message.additionalMetadataOperator);
+    }
+    if (message.runningFilter !== 0) {
+      writer.uint32(56).int32(message.runningFilter);
+    }
+    for (const v of message.idempotencyKeys) {
+      writer.uint32(66).string(v!);
     }
     return writer;
   },
@@ -836,6 +931,30 @@ export const TasksFilter: MessageFns<TasksFilter> = {
           message.additionalMetadata.push(reader.string());
           continue;
         }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.additionalMetadataOperator = reader.int32() as any;
+          continue;
+        }
+        case 7: {
+          if (tag !== 56) {
+            break;
+          }
+
+          message.runningFilter = reader.int32() as any;
+          continue;
+        }
+        case 8: {
+          if (tag !== 66) {
+            break;
+          }
+
+          message.idempotencyKeys.push(reader.string());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -860,6 +979,21 @@ export const TasksFilter: MessageFns<TasksFilter> = {
         : globalThis.Array.isArray(object?.additional_metadata)
         ? object.additional_metadata.map((e: any) => globalThis.String(e))
         : [],
+      additionalMetadataOperator: isSet(object.additionalMetadataOperator)
+        ? additionalMetadataOperatorFromJSON(object.additionalMetadataOperator)
+        : isSet(object.additional_metadata_operator)
+        ? additionalMetadataOperatorFromJSON(object.additional_metadata_operator)
+        : 0,
+      runningFilter: isSet(object.runningFilter)
+        ? runningFilterFromJSON(object.runningFilter)
+        : isSet(object.running_filter)
+        ? runningFilterFromJSON(object.running_filter)
+        : 0,
+      idempotencyKeys: globalThis.Array.isArray(object?.idempotencyKeys)
+        ? object.idempotencyKeys.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.idempotency_keys)
+        ? object.idempotency_keys.map((e: any) => globalThis.String(e))
+        : [],
     };
   },
 
@@ -880,6 +1014,15 @@ export const TasksFilter: MessageFns<TasksFilter> = {
     if (message.additionalMetadata?.length) {
       obj.additionalMetadata = message.additionalMetadata;
     }
+    if (message.additionalMetadataOperator !== 0) {
+      obj.additionalMetadataOperator = additionalMetadataOperatorToJSON(message.additionalMetadataOperator);
+    }
+    if (message.runningFilter !== 0) {
+      obj.runningFilter = runningFilterToJSON(message.runningFilter);
+    }
+    if (message.idempotencyKeys?.length) {
+      obj.idempotencyKeys = message.idempotencyKeys;
+    }
     return obj;
   },
 
@@ -893,6 +1036,9 @@ export const TasksFilter: MessageFns<TasksFilter> = {
     message.until = object.until ?? undefined;
     message.workflowIds = object.workflowIds?.map((e) => e) || [];
     message.additionalMetadata = object.additionalMetadata?.map((e) => e) || [];
+    message.additionalMetadataOperator = object.additionalMetadataOperator ?? 0;
+    message.runningFilter = object.runningFilter ?? 0;
+    message.idempotencyKeys = object.idempotencyKeys?.map((e) => e) || [];
     return message;
   },
 };

@@ -36,6 +36,20 @@ message TasksFilter {
     optional google.protobuf.Timestamp until = 3;
     repeated string workflow_ids = 4;
     repeated string additional_metadata = 5;
+    AdditionalMetadataOperator additional_metadata_operator = 6; // how to combine multiple additional_metadata pairs
+    RunningFilter running_filter = 7; // which runs the RUNNING status matches
+    repeated string idempotency_keys = 8;
+}
+
+enum AdditionalMetadataOperator {
+    ADDITIONAL_METADATA_OPERATOR_OR = 0;
+    ADDITIONAL_METADATA_OPERATOR_AND = 1;
+}
+
+enum RunningFilter {
+    RUNNING_FILTER_ALL = 0;
+    RUNNING_FILTER_ON_WORKER = 1;
+    RUNNING_FILTER_EVICTED = 2;
 }
 
 message CancelTasksResponse {

@@ -6,6 +6,9 @@ defaults:
   run:
     working-directory: ./sdks/typescript
 
+permissions:
+  contents: read
+
 jobs:
   pi-durable-e2e:
     # Sessions against a real engine: a fake sandbox provider serves the sandbox task from folders on the runner, and

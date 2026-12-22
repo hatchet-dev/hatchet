@@ -5,7 +5,7 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.2.0] - 2026-12-21
+## [2.2.0] - 2026-12-22
 
 ### Added
 
@@ -13,6 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `data_key_max_age` on `PayloadEncryptor`, how long a process can use a data key without going back to the `KeyProvider`, two hours by default. Once access to the wrapping key is revoked, encrypting and decrypting raise within that time.
 - `KeyProvider.get_key_name`, which can choose a different key for each run from its input, e.g. one per customer. The name it returns is passed to `generate_data_key`, and a run's task outputs are encrypted with the same key as its input.
 - `PayloadDecryptionError`, a `NonRetryableError` raised when a task receives an encrypted payload it may not decrypt, or when a client without a `payload_encryptor` waits for the result of a run with encrypted payloads. Only tasks and waiting for a run's result (`run`, `aio_run`, `ref.result()`, `get_result` on a workflow or task) decrypt payloads; `runs.get`, `runs.get_task_run`, `runs.get_details`, `runs.list`, `runs.get_result`, `crons`, `scheduled`, and `events` return encrypted payloads as stored.
+
+## [2.1.3] - 2026-12-22
+
+### Changed
+
+- Regenerated REST and protobuf bindings for `additional_metadata_operator`, `running_filter`, and `idempotency_keys` on `TasksFilter` and `V1TaskFilter`, which select the runs to cancel or replay. `hatchet.runs` doesn't accept them yet.
+
+## [2.1.2] - 2026-12-21
+
+### Fixed
+
+- Internal logs from the shared workflow run listener, such as `interrupted read_with_interrupt task of listener`, are no longer sent to the log store under the task run that happened to start the listener. Previously the listener inherited that task's context, including its OpenTelemetry trace, and kept it after the task had finished.
+- `WorkflowRunRef.result` and `TaskRunRef.result` now raise `TimeoutError` if the run's status is fetched after `timeout` has elapsed. Previously they returned the late result.
 
 ## [2.1.1] - 2026-12-14
 

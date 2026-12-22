@@ -43,6 +43,8 @@ var (
 	// ErrSessionEnded is returned by DurableChannel.Recv when the engine tore the invocation
 	// down without Close being called, which the operator reports as a retryable failure.
 	ErrSessionEnded = errors.New("operator: engine durable session ended")
+
+	ErrInvocationEvicted = errors.New("operator: durable invocation evicted")
 )
 
 // Identity names the operator a session registers as. Exactly one of OperatorId (an existing

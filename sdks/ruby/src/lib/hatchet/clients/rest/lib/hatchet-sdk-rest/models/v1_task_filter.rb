@@ -25,6 +25,37 @@ module HatchetSdkRest
 
     attr_accessor :additional_metadata
 
+    # How to combine multiple additionalMetadata pairs. OR matches runs containing any pair, AND matches runs containing all pairs. Defaults to OR.
+    attr_accessor :additional_metadata_operator
+
+    # Filter within the RUNNING status bucket. ALL matches both on-worker and evicted tasks, ON_WORKER matches only tasks running on a worker, EVICTED matches only evicted tasks. Defaults to ALL.
+    attr_accessor :running_filter
+
+    # The idempotency key(s) to filter for
+    attr_accessor :idempotency_keys
+
+    class EnumAttributeValidator
+      attr_reader :datatype
+      attr_reader :allowable_values
+
+      def initialize(datatype, allowable_values)
+        @allowable_values = allowable_values.map do |value|
+          case datatype.to_s
+          when /Integer/i
+            value.to_i
+          when /Float/i
+            value.to_f
+          else
+            value
+          end
+        end
+      end
+
+      def valid?(value)
+        !value || allowable_values.include?(value)
+      end
+    end
+
     # Attribute mapping from ruby-style variable name to JSON key.
     def self.attribute_map
       {
@@ -32,7 +63,10 @@ module HatchetSdkRest
         :'_until' => :'until',
         :'statuses' => :'statuses',
         :'workflow_ids' => :'workflowIds',
-        :'additional_metadata' => :'additionalMetadata'
+        :'additional_metadata' => :'additionalMetadata',
+        :'additional_metadata_operator' => :'additionalMetadataOperator',
+        :'running_filter' => :'runningFilter',
+        :'idempotency_keys' => :'idempotencyKeys'
       }
     end
 
@@ -53,7 +87,10 @@ module HatchetSdkRest
         :'_until' => :'Time',
         :'statuses' => :'Array<V1TaskStatus>',
         :'workflow_ids' => :'Array<String>',
-        :'additional_metadata' => :'Array<String>'
+        :'additional_metadata' => :'Array<String>',
+        :'additional_metadata_operator' => :'V1AdditionalMetadataOperator',
+        :'running_filter' => :'V1RunningFilter',
+        :'idempotency_keys' => :'Array<String>'
       }
     end
 
@@ -106,6 +143,20 @@ module HatchetSdkRest
           self.additional_metadata = value
         end
       end
+
+      if attributes.key?(:'additional_metadata_operator')
+        self.additional_metadata_operator = attributes[:'additional_metadata_operator']
+      end
+
+      if attributes.key?(:'running_filter')
+        self.running_filter = attributes[:'running_filter']
+      end
+
+      if attributes.key?(:'idempotency_keys')
+        if (value = attributes[:'idempotency_keys']).is_a?(Array)
+          self.idempotency_keys = value
+        end
+      end
     end
 
     # Show invalid properties with the reasons. Usually used together with valid?
@@ -147,7 +198,10 @@ module HatchetSdkRest
           _until == o._until &&
           statuses == o.statuses &&
           workflow_ids == o.workflow_ids &&
-          additional_metadata == o.additional_metadata
+          additional_metadata == o.additional_metadata &&
+          additional_metadata_operator == o.additional_metadata_operator &&
+          running_filter == o.running_filter &&
+          idempotency_keys == o.idempotency_keys
     end
 
     # @see the `==` method
@@ -159,7 +213,7 @@ module HatchetSdkRest
     # Calculates hash code according to all attributes.
     # @return [Integer] Hash code
     def hash
-      [since, _until, statuses, workflow_ids, additional_metadata].hash
+      [since, _until, statuses, workflow_ids, additional_metadata, additional_metadata_operator, running_filter, idempotency_keys].hash
     end
 
     # Builds the object from hash

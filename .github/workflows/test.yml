@@ -10,6 +10,9 @@ on:
       - "frontend/**"
       - "examples/**"
 
+permissions:
+  contents: read
+
 jobs:
   generate:
     runs-on: ubicloud-standard-8

@@ -9,8 +9,14 @@ on:
       - "sdks/typescript/**"
       - "sdks/ruby/**"
 
+permissions:
+  contents: read
+
 jobs:
   build-push-e2e-go:
+    permissions:
+      contents: read
+      packages: write
     name: hatchet-e2e-go
     runs-on: ubuntu-latest
     steps:
@@ -39,6 +45,9 @@ jobs:
           docker push ghcr.io/hatchet-dev/hatchet/hatchet-e2e-go:main
 
   build-push-e2e-python:
+    permissions:
+      contents: read
+      packages: write
     name: hatchet-e2e-python
     runs-on: ubuntu-latest
     steps:
@@ -58,6 +67,9 @@ jobs:
           docker push ghcr.io/hatchet-dev/hatchet/hatchet-e2e-python:main
 
   build-push-e2e-typescript:
+    permissions:
+      contents: read
+      packages: write
     name: hatchet-e2e-typescript
     runs-on: ubuntu-latest
     steps:
@@ -77,6 +89,9 @@ jobs:
           docker push ghcr.io/hatchet-dev/hatchet/hatchet-e2e-typescript:main
 
   build-push-e2e-ruby:
+    permissions:
+      contents: read
+      packages: write
     name: hatchet-e2e-ruby
     runs-on: ubuntu-latest
     steps:
