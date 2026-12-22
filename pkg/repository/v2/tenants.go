@@ -42,6 +42,11 @@ type TenantRepository interface {
 	// one interval when refreshes succeed. Manually deleting a v2_tenant row
 	// leaves the tenant routed to v2 until this process restarts.
 	IsV2(tenantID uuid.UUID) bool
+
+	// Any reports whether any tenant is on v2, from the same cached set. The v2 process loops
+	// (heartbeat, ownership, chunk upkeep, partition cache) do nothing while it is false: a deployment
+	// without v2 tenants, or without the v2 schema, reads nothing but this set and writes no v2 row.
+	Any() bool
 }
 
 type tenantRepository struct {
@@ -188,6 +193,10 @@ func (r *tenantRepository) OptIn(ctx context.Context, tenantID uuid.UUID) error 
 func (r *tenantRepository) IsV2(tenantID uuid.UUID) bool {
 	_, found := (*r.ids.Load())[tenantID]
 	return found
+}
+
+func (r *tenantRepository) Any() bool {
+	return len(*r.ids.Load()) > 0
 }
 
 func (r *tenantRepository) run(ctx context.Context) {
