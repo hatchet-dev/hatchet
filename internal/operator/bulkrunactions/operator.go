@@ -27,7 +27,7 @@ import (
 const (
 	OperatorName = "hatchet-bulk-run-actions"
 
-	slots = 10
+	slots = 100
 
 	cancelPageSize = 5000
 
