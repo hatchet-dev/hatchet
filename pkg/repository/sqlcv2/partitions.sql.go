@@ -12,6 +12,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const assignNamespace = `-- name: AssignNamespace :one
+SELECT v2_assign_namespace($1::uuid, $2::text)::smallint AS partition_id
+`
+
+type AssignNamespaceParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+}
+
+func (q *Queries) AssignNamespace(ctx context.Context, db DBTX, arg AssignNamespaceParams) (int16, error) {
+	row := db.QueryRow(ctx, assignNamespace, arg.TenantID, arg.Namespace)
+	var partition_id int16
+	err := row.Scan(&partition_id)
+	return partition_id, err
+}
+
 const claimPartitions = `-- name: ClaimPartitions :many
 SELECT
     c.partition_id::smallint AS partition_id,
@@ -109,6 +125,123 @@ type HeartbeatProcessParams struct {
 func (q *Queries) HeartbeatProcess(ctx context.Context, db DBTX, arg HeartbeatProcessParams) error {
 	_, err := db.Exec(ctx, heartbeatProcess, arg.ProcessID, arg.Kind, arg.Ttl)
 	return err
+}
+
+const listNamespacesOnPartitions = `-- name: ListNamespacesOnPartitions :many
+SELECT
+    tenant_id,
+    namespace,
+    partition_id
+FROM
+    v2_tenant_namespace
+WHERE
+    partition_id = ANY($1::smallint[])
+    AND state = 'ACTIVE'
+`
+
+type ListNamespacesOnPartitionsRow struct {
+	TenantID    uuid.UUID `json:"tenant_id"`
+	Namespace   string    `json:"namespace"`
+	PartitionID int16     `json:"partition_id"`
+}
+
+func (q *Queries) ListNamespacesOnPartitions(ctx context.Context, db DBTX, partitionIds []int16) ([]*ListNamespacesOnPartitionsRow, error) {
+	rows, err := db.Query(ctx, listNamespacesOnPartitions, partitionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListNamespacesOnPartitionsRow
+	for rows.Next() {
+		var i ListNamespacesOnPartitionsRow
+		if err := rows.Scan(&i.TenantID, &i.Namespace, &i.PartitionID); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPartitions = `-- name: ListPartitions :many
+SELECT
+    id,
+    active_chunk_id,
+    owner_process_id
+FROM
+    v2_partition
+ORDER BY
+    id
+`
+
+type ListPartitionsRow struct {
+	ID             int16      `json:"id"`
+	ActiveChunkID  int64      `json:"active_chunk_id"`
+	OwnerProcessID *uuid.UUID `json:"owner_process_id"`
+}
+
+func (q *Queries) ListPartitions(ctx context.Context, db DBTX) ([]*ListPartitionsRow, error) {
+	rows, err := db.Query(ctx, listPartitions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListPartitionsRow
+	for rows.Next() {
+		var i ListPartitionsRow
+		if err := rows.Scan(&i.ID, &i.ActiveChunkID, &i.OwnerProcessID); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenantPartitions = `-- name: ListTenantPartitions :many
+SELECT
+    tenant_id,
+    namespace,
+    partition_id,
+    state
+FROM
+    v2_tenant_namespace
+`
+
+type ListTenantPartitionsRow struct {
+	TenantID    uuid.UUID        `json:"tenant_id"`
+	Namespace   string           `json:"namespace"`
+	PartitionID int16            `json:"partition_id"`
+	State       V2NamespaceState `json:"state"`
+}
+
+func (q *Queries) ListTenantPartitions(ctx context.Context, db DBTX) ([]*ListTenantPartitionsRow, error) {
+	rows, err := db.Query(ctx, listTenantPartitions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTenantPartitionsRow
+	for rows.Next() {
+		var i ListTenantPartitionsRow
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.Namespace,
+			&i.PartitionID,
+			&i.State,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const releasePartitions = `-- name: ReleasePartitions :one

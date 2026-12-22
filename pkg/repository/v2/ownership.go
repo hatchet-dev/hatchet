@@ -12,6 +12,12 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
+type Namespace struct {
+	TenantID    uuid.UUID
+	Namespace   string
+	PartitionID int16
+}
+
 // Grant identifies one uninterrupted ownership term of a partition. Every claim increments
 // Generation, so regaining a lost partition produces a new Grant and invalidates older ones.
 type Grant struct {
@@ -19,7 +25,8 @@ type Grant struct {
 	Generation  int64
 }
 
-// SchedulerRepository is the scheduling layer's database access to partition claims.
+// SchedulerRepository is the scheduling layer's database access to everything about partitions:
+// partition claims and the namespaces placed on a partition.
 type SchedulerRepository interface {
 	// ClaimPartitions renews this scheduler's lease for ttl, claims unowned or expired partitions up
 	// to its fair share, and returns all owned grants ordered by partition ID in one statement.
@@ -29,6 +36,9 @@ type SchedulerRepository interface {
 	ReleaseSomePartitions(ctx context.Context, processID uuid.UUID, partitionIDs []int16) error
 	// FairShare returns ceil(partitions / live schedulers).
 	FairShare(ctx context.Context, partitions int) (int, error)
+
+	// ListNamespaces returns ACTIVE namespaces placed on partitionIDs.
+	ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error)
 
 	// Fence asserts that processID still owns grant.PartitionID at grant.Generation and locks the
 	// partition row FOR SHARE for the rest of the transaction on db. Returns ErrNotOwner otherwise.
@@ -82,6 +92,22 @@ func (r *schedulerRepository) FairShare(ctx context.Context, partitions int) (in
 
 	// Ceiling division, matching v2_claim_partitions.
 	return (partitions + int(live) - 1) / int(live), nil
+}
+
+func (r *schedulerRepository) ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error) {
+	rows, err := r.queries.ListNamespacesOnPartitions(ctx, r.pool, partitionIDs)
+
+	if err != nil {
+		return nil, err
+	}
+
+	res := make([]Namespace, len(rows))
+
+	for i, row := range rows {
+		res[i] = Namespace{TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID}
+	}
+
+	return res, nil
 }
 
 // ErrNotOwner is returned by Fence when the process does not own the partition at the given generation.

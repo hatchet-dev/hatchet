@@ -4,6 +4,7 @@ package v2
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -54,6 +55,33 @@ func queryOne[T any](t testing.TB, db sqlcv2.DBTX, sql string, args ...any) T {
 	require.NoError(t, db.QueryRow(context.Background(), sql, args...).Scan(&v))
 
 	return v
+}
+
+func placeTenant(t testing.TB, db sqlcv2.DBTX, tenantID uuid.UUID) {
+	t.Helper()
+
+	_, err := sqlcv2.New().AssignNamespace(context.Background(), db, sqlcv2.AssignNamespaceParams{TenantID: tenantID, Namespace: DefaultNamespace})
+	require.NoError(t, err)
+}
+
+func placed(t testing.TB, db sqlcv2.DBTX, tenantID uuid.UUID) bool {
+	t.Helper()
+	return queryOne[bool](t, db, `SELECT EXISTS (SELECT 1 FROM v2_tenant_namespace WHERE tenant_id = $1 AND namespace = $2)`, tenantID, DefaultNamespace)
+}
+
+// hashAtIntMin hashes to math.MinInt32 with DefaultNamespace, which overflows int4 abs().
+var hashAtIntMin = uuid.MustParse("6aa60f51-9ce4-43d4-8d6c-1b620280f934")
+
+func TestAssignNamespace_HashAtIntMinIsPlaced(t *testing.T) {
+	t.Parallel()
+
+	pool := startPostgres(t)
+
+	require.Equal(t, int32(math.MinInt32), queryOne[int32](t, pool, `SELECT hashtext($1::text || '/' || $2)`, hashAtIntMin, DefaultNamespace),
+		"precondition: the tenant's namespace hashes to INT_MIN")
+
+	placeTenant(t, pool, hashAtIntMin)
+	assert.True(t, placed(t, pool, hashAtIntMin), "invariant: every namespace can be placed, whatever its hash")
 }
 
 func claimRaw(ctx context.Context, conn sqlcv2.DBTX, process uuid.UUID) ([]int16, error) {

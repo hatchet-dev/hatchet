@@ -40,6 +40,39 @@ WHERE
     kind = 'SCHEDULER'
     AND expires_at > now();
 
+-- name: ListPartitions :many
+SELECT
+    id,
+    active_chunk_id,
+    owner_process_id
+FROM
+    v2_partition
+ORDER BY
+    id;
+
+-- name: ListTenantPartitions :many
+SELECT
+    tenant_id,
+    namespace,
+    partition_id,
+    state
+FROM
+    v2_tenant_namespace;
+
+-- name: ListNamespacesOnPartitions :many
+SELECT
+    tenant_id,
+    namespace,
+    partition_id
+FROM
+    v2_tenant_namespace
+WHERE
+    partition_id = ANY(@partition_ids::smallint[])
+    AND state = 'ACTIVE';
+
+-- name: AssignNamespace :one
+SELECT v2_assign_namespace(@tenant_id::uuid, @namespace::text)::smallint AS partition_id;
+
 -- name: AssertPartitionOwner :batchexec
 -- Raises V2P01 if the process no longer owns the partition at the given generation,
 -- and locks the partition row FOR SHARE for the rest of the transaction.
