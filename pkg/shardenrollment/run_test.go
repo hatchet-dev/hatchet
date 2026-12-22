@@ -182,7 +182,7 @@ func TestBootstrapHandoff(t *testing.T) {
 	require.NotContains(t, err.Error(), "reissue")
 	locked(false)
 
-	for _, bad := range []string{"http://dashboard.example", "https://user@dashboard.example", "https://*.example", "https://dashboard.example/path", "https://dashboard.example?next=other"} {
+	for _, bad := range []string{"", "http://dashboard.example", "https://user@dashboard.example", "https://*.example", "https://dashboard.example/path", "https://dashboard.example?next=other"} {
 		invalid := c
 		invalid.FrontendURL = bad
 		invalid.Challenge = randomValue()
@@ -191,6 +191,27 @@ func TestBootstrapHandoff(t *testing.T) {
 		}, false, errUncertain)
 		locked(false)
 	}
+	// Only users with active, non-internal memberships belong in the signed
+	// snapshot. The shared wire type also carries names in the other direction.
+	_, err = pool.Exec(ctx, `
+		INSERT INTO "Tenant" (id, name, slug, "deletedAt") VALUES
+			(gen_random_uuid(), 'Internal', 'internal', NULL),
+			(gen_random_uuid(), 'Deleted', 'deleted', now())
+		ON CONFLICT DO NOTHING;
+		INSERT INTO "User" (id, email, name, "deletedAt") VALUES
+			(gen_random_uuid(), 'active@example.test', 'Private Name', NULL),
+			(gen_random_uuid(), 'orphan@example.test', NULL, NULL),
+			(gen_random_uuid(), 'internal@example.test', NULL, NULL),
+			(gen_random_uuid(), 'deleted-tenant@example.test', NULL, NULL),
+			(gen_random_uuid(), 'deleted-user@example.test', NULL, now());
+		INSERT INTO "TenantMember" (id, "tenantId", "userId", role)
+		SELECT gen_random_uuid(), t.id, u.id, 'MEMBER'
+		FROM "User" u JOIN "Tenant" t ON
+			(t.slug = 'example' AND u.email IN ('active@example.test', 'deleted-user@example.test'))
+			OR (t.slug = 'internal' AND u.email IN ('active@example.test', 'internal@example.test'))
+			OR (t.slug = 'deleted' AND u.email = 'deleted-tenant@example.test')`)
+	require.NoError(t, err)
+
 	var digest string
 	var attemptID uuid.UUID
 	imports := 0
@@ -217,6 +238,15 @@ func TestBootstrapHandoff(t *testing.T) {
 		sig, err := base64.RawURLEncoding.DecodeString(request.Signature)
 		require.NoError(t, err)
 		require.True(t, ed25519.Verify(pub, shardpair.Message(c.OrganizationID, c.ShardID, attemptID, c.Challenge, request.StreamDigest, request.Snapshot), sig))
+		var snapshot shardpair.Snapshot
+		require.NoError(t, json.Unmarshal(request.Snapshot, &snapshot))
+		require.Len(t, snapshot.Users, 1)
+		require.Equal(t, "active@example.test", snapshot.Users[0].Email)
+		require.Nil(t, snapshot.Users[0].Name)
+		require.Len(t, snapshot.Members, 1)
+		require.Equal(t, snapshot.Users[0].ID, snapshot.Members[0].UserID)
+		require.Equal(t, tenant, snapshot.Members[0].TenantID)
+		require.Len(t, snapshot.Tenants, 2, "preserve tenant tombstones")
 		imports++
 		switch imports {
 		case 1:
@@ -268,7 +298,7 @@ func TestBootstrapHandoff(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, cfg)
 		var saved bool
-		require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM "User" WHERE id=$1) OR EXISTS(SELECT FROM shard_stream_credential)`, owner).Scan(&saved))
+		require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM shard_cloud_user WHERE cloud_id=$1) OR EXISTS(SELECT FROM shard_stream_credential)`, owner).Scan(&saved))
 		require.False(t, saved)
 	}
 	// A local credential write failure must roll back the verifier and binding.
@@ -284,7 +314,9 @@ func TestBootstrapHandoff(t *testing.T) {
 		t.Helper()
 		require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS (
 			SELECT 1 FROM "TenantMember" m JOIN "User" u ON u.id=m."userId"
-			WHERE m.id=$1 AND m."tenantId"=$2 AND u.id=$3 AND m.role='OWNER' AND NOT u."emailVerified"
+			JOIN shard_cloud_member cm ON cm.local_id=m.id
+			JOIN shard_cloud_user cu ON cu.local_id=u.id
+			WHERE cm.cloud_id=$1 AND m."tenantId"=$2 AND cu.cloud_id=$3 AND m.role='OWNER' AND NOT u."emailVerified"
 		)`, member, tenant, owner).Scan(&granted))
 		require.Equal(t, want, granted)
 	}

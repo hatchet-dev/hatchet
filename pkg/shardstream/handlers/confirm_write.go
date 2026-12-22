@@ -17,7 +17,22 @@ func (h *shard) confirmCreateTenant(ctx context.Context, input createShardTenant
 
 func (h *shard) confirmAcceptInvite(ctx context.Context, input acceptShardTenantInviteInput) (*acceptShardTenantInviteOutput, error) {
 	want := input.TenantMember.TenantMember
-	member, err := sqlcv1.New().GetTenantMemberByID(ctx, h.server.V1.Sync().Pool(), want.ID)
+	db := h.server.V1.Sync().Pool()
+	var member *sqlcv1.TenantMember
+	var err error
+	if h.enrolled {
+		if want.Userid != input.TenantMember.User.ID || want.CanViewPayloads == nil || !input.TenantMember.User.Emailverified {
+			return nil, fmt.Errorf("invalid Cloud invite for member %s", want.ID)
+		}
+		member, err = sqlcv1.New().GetShardCloudInviteMember(ctx, db, sqlcv1.GetShardCloudInviteMemberParams{
+			CloudID: want.ID, CloudUserID: want.Userid, TenantID: want.Tenantid,
+		})
+		if err == nil {
+			input.TenantMember.User.ID = member.UserId
+		}
+	} else {
+		member, err = sqlcv1.New().GetTenantMemberByID(ctx, db, want.ID)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("confirm member %s: %w", want.ID, err)
 	}

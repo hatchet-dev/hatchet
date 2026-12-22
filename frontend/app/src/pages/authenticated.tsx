@@ -4,6 +4,7 @@ import { AuthDisabledBanner } from '@/components/layout/auth-disabled-banner';
 import { setupCardDialogClassName } from '@/components/layout/setup-card';
 import { CreateTenantInviteModal } from '@/components/modals/create-tenant-invite-modal';
 import { InviteModal } from '@/components/modals/invite-modal';
+import { MembershipClaims } from '@/components/modals/membership-claims';
 import { OrganizationInviteMemberModal } from '@/components/modals/organization-invite-member-modal';
 import { WelcomeModal } from '@/components/modals/welcome-modal';
 import { freePlanLimitNoticeKey } from '@/components/modals/welcome-modal-state';
@@ -568,6 +569,10 @@ function AuthenticatedInner() {
                 setAuthBannerDismissed(true);
               }}
             />
+          ) : isControlPlaneEnabled && !isOnboardingPage ? (
+            <div>
+              <MembershipClaims />
+            </div>
           ) : undefined
         }
         header={

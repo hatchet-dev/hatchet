@@ -55,9 +55,9 @@ func enrollmentFailure(err error) string {
 	case errors.Is(err, shardmanaged.ErrIncompleteOwnerAccess):
 		return "Owner access is incomplete. Check the organization owners and their tenant grants."
 	case errors.Is(err, repository.ErrShardIdentityEmailTaken):
-		return "A different local user already has an organization owner’s email address. Resolve the conflict before continuing."
+		return "An organization owner’s email matches a deleted account or multiple local accounts. Resolve the conflict before continuing."
 	case errors.Is(err, repository.ErrShardIdentityMemberRetarget):
-		return "An owner membership ID belongs to a different local user or tenant."
+		return "An owner membership ID belongs to a different Cloud user or tenant."
 	case errors.Is(err, errUncertain):
 		return "The control plane did not confirm enrollment. Check outbound HTTPS and keep the existing setup token."
 	default:

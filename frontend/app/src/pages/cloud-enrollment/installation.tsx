@@ -142,7 +142,7 @@ export default function Installation({
               </p>
               <p className="text-muted-foreground">
                 {importing &&
-                  'Leave the deployment unchanged while users and tenants are imported. '}
+                  'Leave the deployment unchanged while tenants and access are imported. '}
                 Follow setup in Hatchet Cloud to check the connection.
               </p>
             </div>

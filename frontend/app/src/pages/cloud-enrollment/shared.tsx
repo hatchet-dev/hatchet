@@ -33,18 +33,25 @@ export function AccessSummary({ organization }: { organization?: string }) {
 
 export function OwnerAccess({ organization }: { organization?: string }) {
   return (
-    <p>
-      {organization ? (
-        <>
-          Owners of{' '}
-          <strong className="font-medium break-all">{organization}</strong>
-        </>
-      ) : (
-        'Cloud organization owners'
-      )}{' '}
-      gain owner access to each imported tenant. They can view run payloads only
-      if they have network access to your private API.
-    </p>
+    <>
+      <p>
+        {organization ? (
+          <>
+            Owners of{' '}
+            <strong className="font-medium break-all">{organization}</strong>
+          </>
+        ) : (
+          'Cloud organization owners'
+        )}{' '}
+        immediately gain owner access to each imported tenant. They can view run
+        payloads only if they have network access to your private API.
+      </p>
+      <p>
+        Other members must sign in to Cloud with the same verified email and
+        claim access to each tenant. Cloud does not create accounts or send
+        invitations for them.
+      </p>
+    </>
   );
 }
 
@@ -68,10 +75,10 @@ export function DataSharingDetails() {
             Shared during import and identity sync
           </dt>
           <dd>
-            User names and emails, tenant names and slugs, memberships, roles
-            and payload permissions, including IDs, timestamps and deletion
-            records. Cloud owners’ names, emails and access sync back to your
-            installation.
+            Tenant names, slugs and deletion records, plus active members’ email
+            addresses, roles and payload permissions. These records include IDs
+            and timestamps. Cloud sends names, emails and access back to your
+            installation for organization owners and members who claim access.
           </dd>
         </div>
         <div>

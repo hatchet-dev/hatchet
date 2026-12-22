@@ -1,3 +1,4 @@
+import { MembershipClaims } from './membership-claims';
 import { Alert, AlertDescription } from '@/components/v1/ui/alert';
 import { Badge } from '@/components/v1/ui/badge';
 import { Button } from '@/components/v1/ui/button';
@@ -262,6 +263,7 @@ export function InviteModal({ isOpen, onClose }: InviteModalProps) {
                     ))}
                   </TableBody>
                 </Table>
+                {tenantMemberships?.length === 0 && <MembershipClaims />}
               </>
             ) : (
               <ConfirmationStep

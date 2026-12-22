@@ -15,8 +15,9 @@ import (
 var errMeteringUnavailable = errors.New("metering is not configured on this shard")
 
 type shard struct {
-	server *server.ServerConfig
-	meters repository.MetersRepository
+	server   *server.ServerConfig
+	meters   repository.MetersRepository
+	enrolled bool
 }
 
 func (h *shard) membershipHandlers() map[string]shardstream.Handler {
@@ -32,7 +33,7 @@ func (h *shard) membershipHandlers() map[string]shardstream.Handler {
 // Enrolled limits an owner-paired installation to identity management. New
 // fleet functions must not implicitly become available to a paired installation.
 func Enrolled(sc *server.ServerConfig) map[string]shardstream.Handler {
-	h := &shard{server: sc}
+	h := &shard{server: sc, enrolled: true}
 	return h.membershipHandlers()
 }
 

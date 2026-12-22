@@ -307,7 +307,7 @@ async function expectSteps(canvasElement: HTMLElement, expected: string[]) {
   ).toEqual([
     'Approve installation',
     'Restart API with token',
-    'Import users and tenants',
+    'Import tenants and access',
     'Connect to Cloud',
     'Verify browser access',
   ]);
@@ -380,7 +380,7 @@ export const Waiting: Story = {
 };
 
 export const Importing: Story = {
-  name: '4. Import users and tenants',
+  name: '4. Import tenants and access',
   ...scenario('importing'),
   play: async ({ canvasElement }) => {
     await expectSteps(canvasElement, [

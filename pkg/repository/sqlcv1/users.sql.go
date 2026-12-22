@@ -383,6 +383,7 @@ JOIN
     "Tenant" ON "TenantMember"."tenantId" = "Tenant"."id"
 WHERE
     "TenantMember"."userId" = $1::uuid
+    AND shard_member_active("TenantMember".id)
     AND "Tenant"."deletedAt" IS NULL
 `
 

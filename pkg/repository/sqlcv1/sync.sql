@@ -256,16 +256,14 @@ WHERE id = true
 FOR SHARE;
 
 -- name: ListShardIdentityUsers :many
-SELECT
-    "id",
-    "email",
-    "name",
-    "createdAt",
-    "updatedAt",
-    "deletedAt"
-FROM
-    "User"
-ORDER BY "id";
+SELECT u.id, u.email, u."createdAt", u."updatedAt"
+FROM "User" u
+WHERE u."deletedAt" IS NULL AND EXISTS (
+    SELECT FROM "TenantMember" m
+    JOIN "Tenant" t ON t.id = m."tenantId"
+    WHERE m."userId" = u.id AND t.slug <> 'internal' AND t."deletedAt" IS NULL
+)
+ORDER BY u.id;
 
 -- name: ListShardIdentityTenants :many
 SELECT
@@ -294,68 +292,82 @@ FROM
     "TenantMember" m
 JOIN
     "Tenant" t ON t."id" = m."tenantId"
+JOIN
+    "User" u ON u.id = m."userId"
 WHERE
-    t.slug <> 'internal'
+    t.slug <> 'internal' AND t."deletedAt" IS NULL AND u."deletedAt" IS NULL
 ORDER BY m."id";
 
--- name: GetShardIdentityUserIDByEmail :one
-SELECT id
-FROM "User"
-WHERE email = @email::text;
+-- Serialize first links and retries, including concurrent claims in different tenants.
+-- name: LockShardCloudLinks :one
+SELECT id FROM shard_identity_write_lock WHERE id AND state = 'bound' FOR UPDATE;
 
--- emailVerified starts false. An apply keeps a verification when the email
--- stays, and clears it when the email changes.
--- name: UpsertShardIdentityUser :exec
-INSERT INTO "User" (
-    "id",
-    "createdAt",
-    "updatedAt",
-    "deletedAt",
-    "email",
-    "emailVerified",
-    "name"
-) VALUES (
-    @id::uuid,
-    @createdAt::timestamp,
-    @updatedAt::timestamp,
-    sqlc.narg('deletedAt')::timestamp,
-    @email::text,
-    false,
-    sqlc.narg('name')::text
-) ON CONFLICT ("id") DO UPDATE SET
-    "createdAt" = EXCLUDED."createdAt",
-    "updatedAt" = EXCLUDED."updatedAt",
-    "deletedAt" = EXCLUDED."deletedAt",
-    "email" = EXCLUDED."email",
-    "emailVerified" = "User"."emailVerified" AND "User"."email" = EXCLUDED."email",
-    "name" = EXCLUDED."name";
+-- name: GetCloudUserForTenant :one
+SELECT sqlc.embed(u), cm.cloud_id AS grant_id, cm.active
+FROM shard_cloud_user cu
+JOIN "User" u ON u.id = cu.local_id
+JOIN shard_cloud_member cm ON cm.cloud_user_id = cu.cloud_id
+JOIN "TenantMember" m ON m.id = cm.local_id AND m."userId" = u.id AND m."tenantId" = cm.tenant_id
+JOIN "Tenant" t ON t.id = cm.tenant_id
+WHERE cu.cloud_id = @cloud_id::uuid AND cm.tenant_id = @tenant_id::uuid
+    AND t.slug <> 'internal' AND t."deletedAt" IS NULL AND u."deletedAt" IS NULL;
 
--- tenantId and userId stay as inserted. A member id that moves to another
--- tenant or user is a conflict and never an update.
--- name: UpsertShardIdentityMember :execrows
-INSERT INTO "TenantMember" (
-    "id",
-    "createdAt",
-    "updatedAt",
-    "tenantId",
-    "userId",
-    "role",
-    "canViewPayloads"
-) VALUES (
-    @id::uuid,
-    @createdAt::timestamp,
-    @updatedAt::timestamp,
-    @tenantId::uuid,
-    @userId::uuid,
-    @role::"TenantMemberRole",
-    @canViewPayloads::boolean
-) ON CONFLICT ("id") DO UPDATE SET
-    "createdAt" = EXCLUDED."createdAt",
-    "updatedAt" = EXCLUDED."updatedAt",
-    "role" = EXCLUDED."role",
-    "canViewPayloads" = EXCLUDED."canViewPayloads"
-WHERE "TenantMember"."tenantId" = EXCLUDED."tenantId"
-  AND "TenantMember"."userId" = EXCLUDED."userId";
+-- name: ActivateShardCloudMember :exec
+UPDATE shard_cloud_member SET active = true
+WHERE cloud_id = @cloud_id::uuid AND local_id IS NOT NULL AND NOT active;
+
+-- name: GetShardCloudUser :one
+SELECT u.* FROM shard_cloud_user cu JOIN "User" u ON u.id = cu.local_id
+WHERE cu.cloud_id = @cloud_id::uuid;
+
+-- name: FindShardUsersByEmail :many
+SELECT id, "deletedAt" FROM "User"
+WHERE lower(btrim(email)) = @email::text
+LIMIT 2;
+
+-- name: LinkShardCloudUser :exec
+INSERT INTO shard_cloud_user (cloud_id, local_id)
+VALUES (@cloud_id::uuid, @local_id::uuid);
+
+-- name: GetShardCloudMember :one
+SELECT * FROM shard_cloud_member WHERE cloud_id = @cloud_id::uuid;
+
+-- name: GetShardCloudInviteMember :one
+SELECT m.* FROM shard_cloud_member cm
+JOIN shard_cloud_user cu ON cu.cloud_id = cm.cloud_user_id
+JOIN "TenantMember" m ON m.id = cm.local_id AND m."userId" = cu.local_id AND m."tenantId" = cm.tenant_id
+WHERE cm.cloud_id = @cloud_id::uuid AND cm.cloud_user_id = @cloud_user_id::uuid
+  AND cm.tenant_id = @tenant_id::uuid;
+
+-- name: RetireOlderShardCloudMember :exec
+UPDATE shard_cloud_member SET local_id = NULL
+WHERE cloud_user_id = @cloud_user_id::uuid AND tenant_id = @tenant_id::uuid
+  AND local_id IS NOT NULL AND granted_at < @granted_at::timestamp;
+
+-- name: GrantShardCloudMember :execrows
+WITH granted AS (
+    INSERT INTO "TenantMember" (id, "tenantId", "userId", role, "canViewPayloads")
+    SELECT gen_random_uuid(), t.id, cu.local_id, @role::"TenantMemberRole", @can_view_payloads::boolean
+    FROM "Tenant" t, shard_cloud_user cu
+    WHERE t.id = @tenant_id::uuid AND t.slug <> 'internal' AND t."deletedAt" IS NULL
+      AND cu.cloud_id = @cloud_user_id::uuid
+      AND NOT EXISTS (
+          SELECT FROM shard_cloud_member previous
+          WHERE previous.tenant_id = t.id AND previous.cloud_user_id = cu.cloud_id
+            AND previous.cloud_id <> @cloud_id::uuid AND previous.granted_at >= @granted_at::timestamp
+      )
+    ON CONFLICT ("tenantId", "userId") DO UPDATE SET
+        role = EXCLUDED.role,
+        "canViewPayloads" = EXCLUDED."canViewPayloads",
+        "updatedAt" = now()
+    RETURNING id
+)
+INSERT INTO shard_cloud_member (cloud_id, local_id, cloud_user_id, tenant_id, granted_at, active)
+SELECT @cloud_id::uuid, granted.id, @cloud_user_id::uuid, @tenant_id::uuid, @granted_at::timestamp, @active::boolean FROM granted
+ON CONFLICT (cloud_id) DO UPDATE SET local_id = EXCLUDED.local_id, active = EXCLUDED.active
+WHERE shard_cloud_member.local_id IS NULL AND @restore::boolean
+  AND shard_cloud_member.tenant_id = EXCLUDED.tenant_id
+  AND shard_cloud_member.cloud_user_id = EXCLUDED.cloud_user_id;
 
 -- name: SyncUpsertTenantAlertingSettings :one
 INSERT INTO "TenantAlertingSettings" ("id", "tenantId")

@@ -326,7 +326,13 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 			return forbidden
 		}
 
-		user, getUserErr := a.config.V1.User().GetUserByID(c.Request().Context(), *userId)
+		var user *sqlcv1.User
+		var getUserErr error
+		if a.config.Auth.CloudEnrollment != nil {
+			user, getUserErr = a.config.V1.Sync().AuthenticateShardCloudUser(c.Request().Context(), *tenantId, *userId)
+		} else {
+			user, getUserErr = a.config.V1.User().GetUserByID(c.Request().Context(), *userId)
+		}
 
 		if getUserErr != nil {
 			a.l.Error().Err(getUserErr).Msg("error getting user by id from exchange token")
@@ -342,7 +348,7 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 		c.Set("user", user)
 		c.Set(middleware.IsExchangeTokenContextKey, true)
 
-		ctx = context.WithValue(ctx, analytics.UserIDKey, *userId)
+		ctx = context.WithValue(ctx, analytics.UserIDKey, user.ID)
 		ctx = context.WithValue(ctx, analytics.TenantIDKey, *tenantId)
 		ctx = context.WithValue(ctx, analytics.SourceKey, analytics.SourceAPI)
 		// The managed verifier requires a signed email_verified claim from
@@ -356,7 +362,7 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 		span := trace.SpanFromContext(ctx)
 		telemetry.WithAttributes(span,
 			telemetry.AttributeKV{Key: "tenant.id", Value: *tenantId},
-			telemetry.AttributeKV{Key: "user.id", Value: *userId},
+			telemetry.AttributeKV{Key: "user.id", Value: user.ID},
 		)
 
 		c.SetRequest(c.Request().WithContext(ctx))

@@ -130,6 +130,7 @@ JOIN
     "Tenant" ON "TenantMember"."tenantId" = "Tenant"."id"
 WHERE
     "TenantMember"."userId" = @userId::uuid
+    AND shard_member_active("TenantMember".id)
     AND "Tenant"."deletedAt" IS NULL;
 
 -- name: CreateUserSession :one

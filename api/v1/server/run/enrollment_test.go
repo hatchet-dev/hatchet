@@ -31,12 +31,13 @@ import (
 
 type enrollmentRepo struct {
 	repository.Repository
-	tenants enrollmentTenants
+	tenants      enrollmentTenants
+	installation installationRepo
 }
 
 func (r *enrollmentRepo) Tenant() repository.TenantRepository { return &r.tenants }
 func (r *enrollmentRepo) User() repository.UserRepository     { return enrollmentUsers{} }
-func (r *enrollmentRepo) Sync() repository.SyncRepository     { return installationRepo{} }
+func (r *enrollmentRepo) Sync() repository.SyncRepository     { return r.installation }
 
 type enrollmentTenants struct {
 	repository.TenantRepository
@@ -53,11 +54,21 @@ func (r *enrollmentTenants) GetTenantMemberByUserID(_ context.Context, tenant, u
 
 type enrollmentUsers struct{ repository.UserRepository }
 
+type installationRepo struct {
+	repository.SyncRepository
+	tenant, subject, local uuid.UUID
+}
+
+func (u installationRepo) AuthenticateShardCloudUser(_ context.Context, tenant, subject uuid.UUID) (*sqlcv1.User, error) {
+	if tenant != u.tenant || subject != u.subject {
+		return nil, pgx.ErrNoRows
+	}
+	return &sqlcv1.User{ID: u.local}, nil
+}
+
 func (enrollmentUsers) GetUserByID(_ context.Context, id uuid.UUID) (*sqlcv1.User, error) {
 	return &sqlcv1.User{ID: id, EmailVerified: true}, nil
 }
-
-type installationRepo struct{ repository.SyncRepository }
 
 func (installationRepo) Pool() fairpool.Handle { return installationDB{} }
 
@@ -194,6 +205,8 @@ func TestEnrollmentHTTP(t *testing.T) {
 	require.Equal(t, http.StatusOK, preflight.Code)
 	require.Equal(t, cloud, preflight.Header().Get("Access-Control-Allow-Origin"))
 	require.Contains(t, preflight.Header().Get("Access-Control-Allow-Headers"), "x-exchange-token")
+	require.Equal(t, http.StatusForbidden, request("GET", tenantPath, cloud, false, true).Code, "an existing local UUID does not authorize an unclaimed membership")
+	repo.installation = installationRepo{tenant: tenant, subject: user, local: uuid.New()}
 	get := request("GET", tenantPath, cloud, false, true)
 	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
 	require.Equal(t, cloud, get.Header().Get("Access-Control-Allow-Origin"))

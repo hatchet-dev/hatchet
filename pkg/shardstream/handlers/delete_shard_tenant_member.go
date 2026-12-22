@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
 type deleteShardTenantMemberInput struct {
@@ -14,8 +16,10 @@ type deleteShardTenantMemberInput struct {
 type deleteShardTenantMemberOutput struct{}
 
 func (h *shard) deleteShardTenantMember(ctx context.Context, input deleteShardTenantMemberInput) (*deleteShardTenantMemberOutput, error) {
-	syncRepo := h.server.V1.Sync()
-	if err := syncRepo.SyncDeleteTenantMember(ctx, syncRepo.Pool(), input.MemberID); err != nil {
+	err := h.writeMember(ctx, func(db sqlcv1.DBTX) error {
+		return h.deleteMember(ctx, db, input.MemberID, uuid.Nil)
+	})
+	if err != nil {
 		return nil, fmt.Errorf("error deleting tenant member %s: %w", input.MemberID, err)
 	}
 	return &deleteShardTenantMemberOutput{}, nil

@@ -35,13 +35,8 @@ func ManagedConfig(ctx context.Context, repo repository.SyncRepository) (*Exchan
 	if err != nil || row.State != "bound" {
 		return nil, err
 	}
-	frontend := row.CloudFrontendUrl.String
-	// An older API can still complete a bind after the migration ran.
-	if !row.CloudFrontendUrl.Valid && row.ExchangeIssuer.String == cloudOrigin {
-		frontend = cloudOrigin
-	}
 	return &ExchangeConfig{
-		FrontendURL:  frontend,
+		FrontendURL:  row.CloudFrontendUrl.String,
 		PublicKeyset: row.ExchangePublicKeyset.String,
 		Issuer:       row.ExchangeIssuer.String,
 		Audience:     row.ExchangeAudience.String,

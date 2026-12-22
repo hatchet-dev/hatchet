@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -32,8 +33,8 @@ const shardStreamCredentialDataID = "shard_stream_credential" //nolint:gosec // 
 //	repo.SyncUpsertUser(ctx, tx, ...)
 //	commit(ctx)
 //
-// All queries require explicit id, createdAt, and updatedAt values —
-// no gen_random_uuid() or NOW() defaults are called server-side.
+// Fleet sync preserves external IDs. Enrolled installations keep their own
+// local IDs and resolve Cloud identities through explicit grants.
 type SyncRepository interface {
 	// Pool returns a handle capped with shared engine work so callers can start their own transactions.
 	Pool() fairpool.Handle
@@ -68,8 +69,9 @@ type SyncRepository interface {
 	ListShardIdentityUsers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityUsersRow, error)
 	ListShardIdentityTenants(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityTenantsRow, error)
 	ListShardIdentityMembers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityMembersRow, error)
-	UpsertShardIdentityUser(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityUserParams) error
-	UpsertShardIdentityMember(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityMemberParams) error
+	AuthenticateShardCloudUser(ctx context.Context, tenantID, cloudID uuid.UUID) (*sqlcv1.User, error)
+	LinkShardCloudUser(ctx context.Context, tx pgx.Tx, user sqlcv1.SyncUpsertUserParams) error
+	GrantShardCloudMember(ctx context.Context, tx pgx.Tx, grant sqlcv1.GrantShardCloudMemberParams) error
 
 	// SetShardStreamCredential stores the credential the API uses to dial the control plane.
 	// The plaintext is encrypted before it is written.
@@ -166,8 +168,8 @@ var ErrShardIdentityLockMismatch = errors.New("shard identity lock is held by a 
 // ErrShardIdentityWritesLocked is returned when an identity write runs while the lock is closed.
 var ErrShardIdentityWritesLocked = errors.New("shard identity writes are locked")
 
-// ErrShardIdentityEmailTaken is returned when a different user holds the requested address.
-var ErrShardIdentityEmailTaken = errors.New("shard identity email belongs to a different user")
+// ErrShardIdentityEmailTaken means an address has no unique active local match.
+var ErrShardIdentityEmailTaken = errors.New("cannot link Cloud identity to a unique active local user")
 
 // ErrShardIdentityMemberRetarget is returned when a member id moves to another tenant or user.
 var ErrShardIdentityMemberRetarget = errors.New("shard identity member id belongs to a different tenant or user")
@@ -250,25 +252,102 @@ func (r *syncRepository) ListShardIdentityMembers(ctx context.Context, db sqlcv1
 	return r.queries.ListShardIdentityMembers(ctx, db)
 }
 
-func (r *syncRepository) UpsertShardIdentityUser(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityUserParams) error {
-	holder, err := r.queries.GetShardIdentityUserIDByEmail(ctx, db, arg.Email)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
+// AuthenticateShardCloudUser resolves the subject of a verified tenant token.
+// Until the first token proves Cloud committed an accepted invite, the user
+// must not receive automatic member alerts or appear on local member lists.
+func (r *syncRepository) AuthenticateShardCloudUser(ctx context.Context, tenantID, cloudID uuid.UUID) (*sqlcv1.User, error) {
+	db := r.Pool()
+	link, err := r.queries.GetCloudUserForTenant(ctx, db, sqlcv1.GetCloudUserForTenantParams{
+		CloudID: cloudID, TenantID: tenantID,
+	})
+	if err != nil {
+		return nil, err
 	}
-	if err == nil && holder != arg.ID {
-		// A full snapshot cannot acknowledge a partially applied profile.
-		return ErrShardIdentityEmailTaken
+	if !link.Active {
+		if err := r.queries.ActivateShardCloudMember(ctx, db, link.GrantID); err != nil {
+			return nil, err
+		}
 	}
-	return r.queries.UpsertShardIdentityUser(ctx, db, arg)
+	return &link.User, nil
 }
 
-func (r *syncRepository) UpsertShardIdentityMember(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityMemberParams) error {
-	n, err := r.queries.UpsertShardIdentityMember(ctx, db, arg)
+// LinkShardCloudUser matches an approved Cloud identity by email once. A
+// matching UUID alone says nothing about the identity in a different database.
+func (r *syncRepository) LinkShardCloudUser(ctx context.Context, tx pgx.Tx, user sqlcv1.SyncUpsertUserParams) error {
+	email := strings.ToLower(strings.TrimSpace(user.Email))
+	if user.ID == uuid.Nil || email == "" {
+		return errors.New("missing Cloud identity")
+	}
+	linked, err := r.queries.GetShardCloudUser(ctx, tx, user.ID)
+	if err == nil {
+		if linked.DeletedAt.Valid {
+			return errors.New("linked user is deleted")
+		}
+		return nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+
+	matches, err := r.queries.FindShardUsersByEmail(ctx, tx, email)
+	if err != nil {
+		return err
+	}
+	var localID uuid.UUID
+	switch len(matches) {
+	case 0:
+		localID = uuid.New()
+		if _, err := r.queries.CreateUser(ctx, tx, sqlcv1.CreateUserParams{
+			ID: localID, Email: email, Name: user.Name,
+		}); err != nil {
+			return err
+		}
+	case 1:
+		if matches[0].DeletedAt.Valid {
+			return ErrShardIdentityEmailTaken
+		}
+		localID = matches[0].ID
+	default:
+		return ErrShardIdentityEmailTaken
+	}
+	return r.queries.LinkShardCloudUser(ctx, tx, sqlcv1.LinkShardCloudUserParams{CloudID: user.ID, LocalID: localID})
+}
+
+// GrantShardCloudMember runs in the transaction that linked its user. A retry
+// must not overwrite any later role change. Only membership sync can compensate
+// a removal, and only for the original user and tenant.
+func (r *syncRepository) GrantShardCloudMember(ctx context.Context, tx pgx.Tx, grant sqlcv1.GrantShardCloudMemberParams) error {
+	if grant.CloudID == uuid.Nil || grant.TenantID == uuid.Nil || grant.CloudUserID == uuid.Nil || !grant.GrantedAt.Valid {
+		return errors.New("missing Cloud membership identity")
+	}
+	existing, err := r.queries.GetShardCloudMember(ctx, tx, grant.CloudID)
+	if err == nil {
+		if existing.CloudUserID != grant.CloudUserID || existing.TenantID != grant.TenantID {
+			return ErrShardIdentityMemberRetarget
+		}
+		if existing.LocalID != nil {
+			return nil
+		}
+		if !grant.Restore {
+			return errors.New("Cloud membership was removed")
+		}
+		grant.GrantedAt = existing.GrantedAt
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	// A lost acknowledgement can leave an orphaned grant. A newer grant
+	// for this user and tenant supersedes it without reusing its Cloud ID.
+	if err := r.queries.RetireOlderShardCloudMember(ctx, tx, sqlcv1.RetireOlderShardCloudMemberParams{
+		CloudUserID: grant.CloudUserID, TenantID: grant.TenantID, GrantedAt: grant.GrantedAt,
+	}); err != nil {
+		return err
+	}
+	n, err := r.queries.GrantShardCloudMember(ctx, tx, grant)
 	if err != nil {
 		return err
 	}
 	if n != 1 {
-		return ErrShardIdentityMemberRetarget
+		return errors.New("could not grant Cloud membership")
 	}
 	return nil
 }

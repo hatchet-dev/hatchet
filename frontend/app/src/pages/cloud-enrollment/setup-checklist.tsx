@@ -55,7 +55,7 @@ export type BrowserState = keyof typeof browserStates;
 const steps = [
   'Approve installation',
   'Restart API with token',
-  'Import users and tenants',
+  'Import tenants and access',
   'Connect to Cloud',
   'Verify browser access',
 ] as const;

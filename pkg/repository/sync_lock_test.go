@@ -8,12 +8,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -130,51 +128,46 @@ func TestShardIdentityLock(t *testing.T) {
 		require.Error(t, repo.LockShardIdentity(ctx, pool, ""))
 	})
 
-	t.Run("email collisions fail and verification follows the email", func(t *testing.T) {
-		now := sqlchelpers.TimestampFromTime(time.Now().UTC())
-		kept := uuid.New()
-		holder := uuid.New()
-		require.NoError(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(kept, "kept@example.com", now)))
-		require.NoError(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(holder, "holder@example.com", now)))
-		_, err := pool.Exec(ctx, `UPDATE "User" SET "emailVerified" = true WHERE id = $1`, kept)
+	t.Run("links never change a local user or follow another email", func(t *testing.T) {
+		local, cloud := uuid.New(), uuid.New()
+		_, err := pool.Exec(ctx, `INSERT INTO "User" (id, email, "emailVerified", name)
+			VALUES ($1, ' Local@example.test ', true, 'Local'), ($2, 'other@example.test', true, 'Other')`, local, cloud)
 		require.NoError(t, err)
-
-		require.NoError(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(kept, "kept@example.com", now)))
-		require.True(t, emailVerified(t, ctx, pool, kept))
-
-		require.NoError(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(kept, "moved@example.com", now)))
-		require.Equal(t, "moved@example.com", userEmail(t, ctx, pool, kept))
-		require.False(t, emailVerified(t, ctx, pool, kept))
-
-		_, err = pool.Exec(ctx, `UPDATE "User" SET "emailVerified" = true WHERE id = $1`, kept)
+		link := func(id uuid.UUID, email string) error {
+			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				return repo.LinkShardCloudUser(ctx, tx, sqlcv1.SyncUpsertUserParams{
+					ID: id, Email: email, Name: sqlchelpers.TextFromStr("Cloud"), Emailverified: true,
+				})
+			})
+		}
+		require.NoError(t, link(cloud, "local@example.test"))
+		require.NoError(t, link(cloud, "other@example.test"))
+		user, err := queries.GetShardCloudUser(ctx, pool, cloud)
 		require.NoError(t, err)
-		require.ErrorIs(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(kept, "holder@example.com", now)), ErrShardIdentityEmailTaken)
-		require.Equal(t, "moved@example.com", userEmail(t, ctx, pool, kept))
-		require.True(t, emailVerified(t, ctx, pool, kept))
-
-		require.ErrorIs(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(uuid.New(), "holder@example.com", now)), ErrShardIdentityEmailTaken)
-	})
-
-	t.Run("member id cannot move to another tenant or user", func(t *testing.T) {
-		now := sqlchelpers.TimestampFromTime(time.Now().UTC())
-		userA := uuid.New()
-		userB := uuid.New()
-		tenantA := uuid.New()
-		tenantB := uuid.New()
-		member := uuid.New()
-		require.NoError(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(userA, userA.String()+"@example.com", now)))
-		require.NoError(t, repo.UpsertShardIdentityUser(ctx, pool, userParams(userB, userB.String()+"@example.com", now)))
-		_, err := pool.Exec(ctx, `INSERT INTO "Tenant" (id, name, slug) VALUES ($1, 'a', 'a'), ($2, 'b', 'b')`, tenantA, tenantB)
+		require.Equal(t, local, user.ID)
+		require.Equal(t, " Local@example.test ", user.Email)
+		require.True(t, user.EmailVerified)
+		require.Equal(t, "Local", user.Name.String)
+		require.Error(t, link(uuid.New(), "local@example.test"))
+		other, err := queries.GetUserByID(ctx, pool, cloud)
 		require.NoError(t, err)
-		require.NoError(t, repo.UpsertShardIdentityMember(ctx, pool, memberParams(member, tenantA, userA, now)))
+		require.Equal(t, "other@example.test", other.Email)
 
-		err = repo.UpsertShardIdentityMember(ctx, pool, memberParams(member, tenantB, userB, now))
-		require.ErrorIs(t, err, ErrShardIdentityMemberRetarget)
+		fresh := uuid.New()
+		require.NoError(t, link(fresh, "fresh@example.test"))
+		user, err = queries.GetShardCloudUser(ctx, pool, fresh)
+		require.NoError(t, err)
+		require.NotEqual(t, fresh, user.ID)
+		require.False(t, user.EmailVerified)
+		_, err = pool.Exec(ctx, `UPDATE "User" SET "deletedAt" = now() WHERE id = $1`, user.ID)
+		require.NoError(t, err)
+		require.Error(t, link(fresh, "fresh@example.test"))
+		require.Error(t, link(uuid.New(), "fresh@example.test"))
 
-		var gotTenant, gotUser uuid.UUID
-		require.NoError(t, pool.QueryRow(ctx, `SELECT "tenantId", "userId" FROM "TenantMember" WHERE id = $1`, member).Scan(&gotTenant, &gotUser))
-		require.Equal(t, tenantA, gotTenant)
-		require.Equal(t, userA, gotUser)
+		_, err = pool.Exec(ctx, `INSERT INTO "User" (id, email) VALUES
+			(gen_random_uuid(), 'ambiguous@example.test'), (gen_random_uuid(), 'Ambiguous@example.test')`)
+		require.NoError(t, err)
+		require.ErrorIs(t, link(uuid.New(), "ambiguous@example.test"), ErrShardIdentityEmailTaken)
 	})
 
 	t.Run("missing lock row is an error", func(t *testing.T) {
@@ -183,39 +176,4 @@ func TestShardIdentityLock(t *testing.T) {
 		_, err = repo.ShardIdentityWritesLocked(ctx, pool)
 		require.Error(t, err)
 	})
-}
-
-func userParams(id uuid.UUID, email string, now pgtype.Timestamp) sqlcv1.UpsertShardIdentityUserParams {
-	return sqlcv1.UpsertShardIdentityUserParams{
-		ID:        id,
-		Createdat: now,
-		Updatedat: now,
-		Email:     email,
-	}
-}
-
-func memberParams(id, tenantID, userID uuid.UUID, now pgtype.Timestamp) sqlcv1.UpsertShardIdentityMemberParams {
-	return sqlcv1.UpsertShardIdentityMemberParams{
-		ID:              id,
-		Createdat:       now,
-		Updatedat:       now,
-		Tenantid:        tenantID,
-		Userid:          userID,
-		Role:            enums.TenantMemberRoleOWNER,
-		Canviewpayloads: true,
-	}
-}
-
-func emailVerified(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) bool {
-	t.Helper()
-	var verified bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT "emailVerified" FROM "User" WHERE id = $1`, id).Scan(&verified))
-	return verified
-}
-
-func userEmail(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) string {
-	t.Helper()
-	var email string
-	require.NoError(t, pool.QueryRow(ctx, `SELECT email FROM "User" WHERE id = $1`, id).Scan(&email))
-	return email
 }

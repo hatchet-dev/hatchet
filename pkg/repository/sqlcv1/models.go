@@ -2798,6 +2798,20 @@ type ServiceToWorker struct {
 	B uuid.UUID `json:"B"`
 }
 
+type ShardCloudMember struct {
+	CloudID     uuid.UUID        `json:"cloud_id"`
+	LocalID     *uuid.UUID       `json:"local_id"`
+	GrantedAt   pgtype.Timestamp `json:"granted_at"`
+	Active      bool             `json:"active"`
+	CloudUserID uuid.UUID        `json:"cloud_user_id"`
+	TenantID    uuid.UUID        `json:"tenant_id"`
+}
+
+type ShardCloudUser struct {
+	CloudID uuid.UUID `json:"cloud_id"`
+	LocalID uuid.UUID `json:"local_id"`
+}
+
 type ShardIdentityWriteLock struct {
 	ID                   bool        `json:"id"`
 	State                string      `json:"state"`

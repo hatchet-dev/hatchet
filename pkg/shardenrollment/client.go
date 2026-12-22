@@ -121,11 +121,6 @@ func (a attempt) preflight(ctx context.Context) (*challenge, error) {
 		c.Issuer != cloudOrigin || c.Audience != shardpair.Audience(cloudOrigin, c.ShardID) {
 		return nil, errUncertain
 	}
-	// A control plane predating frontendUrl served the dashboard at the
-	// pinned issuer. This also lets a pending attempt resume during rollout.
-	if c.FrontendURL == "" {
-		c.FrontendURL = c.Issuer
-	}
 	if _, err := c.Verifier(); err != nil {
 		return nil, errUncertain
 	}

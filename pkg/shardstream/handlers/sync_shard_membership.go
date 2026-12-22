@@ -2,12 +2,15 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hatchet-dev/hatchet/pkg/enums"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
@@ -37,17 +40,30 @@ func (h *shard) syncShardMembership(ctx context.Context, input syncShardMembersh
 	}
 	defer rollback()
 
+	if h.enrolled {
+		if input.TenantID == uuid.Nil {
+			return nil, errors.New("missing Cloud membership tenant")
+		}
+		if _, err := sqlcv1.New().LockShardCloudLinks(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
+
 	// Removes first to avoid conflicts if a member ID is being re-used.
 	for _, memberID := range input.ToRemove {
-		if err := syncRepo.SyncDeleteTenantMember(ctx, tx, memberID); err != nil {
+		if err := h.deleteMember(ctx, tx, memberID, input.TenantID); err != nil {
 			return nil, fmt.Errorf("error deleting tenant member %s: %w", memberID, err)
 		}
 	}
 
 	// In-place role updates — no ID change, no user upsert needed.
 	for _, update := range input.ToUpdate {
+		id, err := h.localMemberID(ctx, tx, update.ID, input.TenantID)
+		if err != nil {
+			return nil, err
+		}
 		if _, err := syncRepo.SyncUpdateTenantMember(ctx, tx, sqlcv1.SyncUpdateTenantMemberParams{
-			ID:              update.ID,
+			ID:              id,
 			Role:            enums.TenantMemberRole(update.Role),
 			CanViewPayloads: &update.CanViewPayloads,
 			Updatedat:       sqlchelpers.TimestampFromTime(time.Now().UTC()),
@@ -56,17 +72,12 @@ func (h *shard) syncShardMembership(ctx context.Context, input syncShardMembersh
 		}
 	}
 
-	// The control plane sends the ID each user has on this shard.
 	for _, member := range input.TenantMembers {
-		upserted, err := syncRepo.SyncUpsertUser(ctx, tx, member.User)
-		if err != nil {
-			return nil, fmt.Errorf("error upserting user %s: %w", member.User.ID, err)
+		if h.enrolled && member.TenantMember.Tenantid != input.TenantID {
+			return nil, repository.ErrShardIdentityMemberRetarget
 		}
-
-		memberParams := member.TenantMember
-		memberParams.Userid = upserted.ID
-		if _, err = syncRepo.SyncUpsertTenantMember(ctx, tx, memberParams); err != nil {
-			return nil, fmt.Errorf("error upserting tenant member %s: %w", memberParams.ID, err)
+		if err := h.addMember(ctx, tx, member, true); err != nil {
+			return nil, fmt.Errorf("error adding tenant member %s: %w", member.TenantMember.ID, err)
 		}
 	}
 
@@ -74,4 +85,73 @@ func (h *shard) syncShardMembership(ctx context.Context, input syncShardMembersh
 		return nil, fmt.Errorf("error committing transaction: %w", err)
 	}
 	return &syncShardMembershipOutput{}, nil
+}
+
+func (h *shard) addMember(ctx context.Context, tx pgx.Tx, input tenantMemberInput, fromSync bool) error {
+	repo := h.server.V1.Sync()
+	m := input.TenantMember
+	if !h.enrolled {
+		user, err := repo.SyncUpsertUser(ctx, tx, input.User)
+		if err != nil {
+			return err
+		}
+		m.Userid = user.ID
+		_, err = repo.SyncUpsertTenantMember(ctx, tx, m)
+		return err
+	}
+
+	if m.Userid != input.User.ID || m.CanViewPayloads == nil || (!fromSync && !input.User.Emailverified) {
+		return errors.New("invalid Cloud membership grant")
+	}
+	if err := repo.LinkShardCloudUser(ctx, tx, input.User); err != nil {
+		return err
+	}
+	return repo.GrantShardCloudMember(ctx, tx, sqlcv1.GrantShardCloudMemberParams{
+		CloudID: m.ID, CloudUserID: m.Userid, TenantID: m.Tenantid,
+		Role: m.Role, CanViewPayloads: *m.CanViewPayloads, GrantedAt: m.Createdat,
+		Restore: fromSync, Active: fromSync,
+	})
+}
+
+func (h *shard) localMemberID(ctx context.Context, db sqlcv1.DBTX, id, tenantID uuid.UUID) (uuid.UUID, error) {
+	if !h.enrolled {
+		return id, nil
+	}
+	link, err := sqlcv1.New().GetShardCloudMember(ctx, db, id)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if tenantID != uuid.Nil && link.TenantID != tenantID {
+		return uuid.Nil, repository.ErrShardIdentityMemberRetarget
+	}
+	if link.LocalID == nil {
+		return uuid.Nil, pgx.ErrNoRows
+	}
+	return *link.LocalID, nil
+}
+
+func (h *shard) deleteMember(ctx context.Context, db sqlcv1.DBTX, id, tenantID uuid.UUID) error {
+	localID, err := h.localMemberID(ctx, db, id, tenantID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return h.server.V1.Sync().SyncDeleteTenantMember(ctx, db, localID)
+}
+
+// Serialize an enrolled write with grant replacement. An older member ID
+// must never update or remove a newer grant sharing its local member row.
+func (h *shard) writeMember(ctx context.Context, write func(sqlcv1.DBTX) error) error {
+	db := h.server.V1.Sync().Pool()
+	if !h.enrolled {
+		return write(db)
+	}
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if _, err := sqlcv1.New().LockShardCloudLinks(ctx, tx); err != nil {
+			return err
+		}
+		return write(tx)
+	})
 }

@@ -68,8 +68,8 @@ func readSnapshot(ctx context.Context, repo repository.SyncRepository) (*shardpa
 	}
 	for i, row := range users {
 		data.Users[i] = shardpair.User{
-			ID: row.ID, Email: row.Email, Name: sqlchelpers.TextToPtr(row.Name),
-			CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time, DeletedAt: deletedAt(row.DeletedAt),
+			ID: row.ID, Email: row.Email,
+			CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
 		}
 	}
 	for i, row := range tenants {
@@ -95,13 +95,6 @@ func deletedAt(ts pgtype.Timestamp) *time.Time {
 	return &ts.Time
 }
 
-func optionalTimestamp(t *time.Time) pgtype.Timestamp {
-	if t == nil {
-		return pgtype.Timestamp{}
-	}
-	return sqlchelpers.TimestampFromTime(*t)
-}
-
 var ErrIncompleteOwnerAccess = errors.New("the control plane did not return complete owner access for this installation")
 
 // OwnerAccess carries only Cloud-authoritative organization owners and their
@@ -122,16 +115,14 @@ func (a OwnerAccess) Apply(ctx context.Context, repo repository.SyncRepository, 
 	}
 	owners := make(map[uuid.UUID]bool, len(a.Users))
 	for _, u := range a.Users {
+		if u.DeletedAt != nil || owners[u.ID] {
+			return ErrIncompleteOwnerAccess
+		}
 		owners[u.ID] = true
-		if err := repo.UpsertShardIdentityUser(ctx, tx, sqlcv1.UpsertShardIdentityUserParams{
-			ID:        u.ID,
-			Email:     u.Email,
-			Name:      sqlchelpers.TextFromMaybeStr(u.Name),
-			Createdat: sqlchelpers.TimestampFromTime(u.CreatedAt),
-			Updatedat: sqlchelpers.TimestampFromTime(u.UpdatedAt),
-			DeletedAt: optionalTimestamp(u.DeletedAt),
+		if err := repo.LinkShardCloudUser(ctx, tx, sqlcv1.SyncUpsertUserParams{
+			ID: u.ID, Email: u.Email, Name: sqlchelpers.TextFromMaybeStr(u.Name),
 		}); err != nil {
-			return fmt.Errorf("upsert user %s: %w", u.ID, err)
+			return fmt.Errorf("link owner %s: %w", u.ID, err)
 		}
 	}
 	granted := make(map[uuid.UUID]bool)
@@ -145,16 +136,11 @@ func (a OwnerAccess) Apply(ctx context.Context, repo repository.SyncRepository, 
 			return ErrIncompleteOwnerAccess
 		}
 		granted[m.TenantID] = true
-		if err := repo.UpsertShardIdentityMember(ctx, tx, sqlcv1.UpsertShardIdentityMemberParams{
-			ID:              m.ID,
-			Tenantid:        m.TenantID,
-			Userid:          m.UserID,
-			Role:            m.Role,
-			Canviewpayloads: m.CanViewPayloads,
-			Createdat:       sqlchelpers.TimestampFromTime(m.CreatedAt),
-			Updatedat:       sqlchelpers.TimestampFromTime(m.UpdatedAt),
+		if err := repo.GrantShardCloudMember(ctx, tx, sqlcv1.GrantShardCloudMemberParams{
+			CloudID: m.ID, TenantID: m.TenantID, CloudUserID: m.UserID,
+			Role: m.Role, CanViewPayloads: m.CanViewPayloads, GrantedAt: sqlchelpers.TimestampFromTime(m.CreatedAt), Active: true,
 		}); err != nil {
-			return fmt.Errorf("upsert member %s: %w", m.ID, err)
+			return fmt.Errorf("grant owner membership %s: %w", m.ID, err)
 		}
 	}
 	for _, ok := range granted {
