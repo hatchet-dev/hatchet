@@ -146,6 +146,15 @@ const organizationTenantsRoute = createRoute({
   ),
 });
 
+const organizationEnvironmentsRoute = createRoute({
+  getParentRoute: () => organizationSettingsLayoutRoute,
+  path: 'environments',
+  component: lazyRouteComponent(
+    () => import('./pages/organizations/$organization/sections'),
+    'OrganizationEnvironmentsPage',
+  ),
+});
+
 const organizationTeamRoute = createRoute({
   getParentRoute: () => organizationSettingsLayoutRoute,
   path: 'team',
@@ -1210,6 +1219,7 @@ const routeTree = rootRoute.addChildren([
         organizationsIndexRoute,
         organizationBillingRoute,
         organizationTenantsRoute,
+        organizationEnvironmentsRoute,
         organizationTeamRoute,
         organizationMembersRoute,
         organizationTokensRoute,
@@ -1269,6 +1279,7 @@ export const appRoutes = {
   organizationsIndexRoute,
   organizationBillingRoute,
   organizationTenantsRoute,
+  organizationEnvironmentsRoute,
   organizationTeamRoute,
   organizationMembersRoute,
   organizationTokensRoute,

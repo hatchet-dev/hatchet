@@ -1,4 +1,6 @@
 import { UpgradeGateDialog } from '@/components/v1/cloud/billing/upgrade-gate-dialog';
+import { EnvironmentBadge } from '@/components/v1/molecules/environments/environment-badge';
+import { TenantEnvironmentDialog } from '@/components/v1/molecules/environments/tenant-environment-dialog';
 import { TenantRegionBadge } from '@/components/v1/molecules/nav-bar/tenant-region-badge';
 import type { SwitcherOrganization } from '@/components/v1/molecules/nav-bar/tenant-switcher-panel';
 import { TenantSwitcherPanel } from '@/components/v1/molecules/nav-bar/tenant-switcher-panel';
@@ -36,6 +38,10 @@ export function OrganizationSelector({
   const router = useRouter();
   const { canCreateOrganization, invalidate } = useUserUniverse();
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [environmentTarget, setEnvironmentTarget] = useState<{
+    tenant: Tenant;
+    organizationId: string;
+  }>();
   const {
     setTenant: setCurrTenant,
     isUserUniverseLoaded: isTenantLoaded,
@@ -80,6 +86,14 @@ export function OrganizationSelector({
       name: org.name,
       isOwner: org.isOwner,
       tenants: tenantsByOrg.get(org.metadata.id) ?? [],
+      environments: org.environments,
+      tenantEnvironmentIds: Object.fromEntries(
+        org.tenants.flatMap((orgTenant) =>
+          orgTenant.environmentId
+            ? [[orgTenant.id, orgTenant.environmentId]]
+            : [],
+        ),
+      ),
     });
 
     const others = organizations
@@ -137,6 +151,22 @@ export function OrganizationSelector({
     (org) => org.metadata.id === currentOrganizationId,
   );
 
+  const environmentTargetOrganization = environmentTarget
+    ? switcherOrganizations.find(
+        (org) => org.id === environmentTarget.organizationId,
+      )
+    : undefined;
+
+  const currentSwitcherOrganization = switcherOrganizations.find(
+    (org) => org.id === currentOrganizationId,
+  );
+  const currentEnvironmentId =
+    tenant &&
+    currentSwitcherOrganization?.tenantEnvironmentIds?.[tenant.metadata.id];
+  const currentEnvironment = currentSwitcherOrganization?.environments?.find(
+    (env) => env.metadata.id === currentEnvironmentId,
+  );
+
   const triggerLabel = hasNoTenant
     ? organizations.length === 1
       ? organizations[0].name
@@ -181,6 +211,9 @@ export function OrganizationSelector({
           >
             <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
               <BuildingOffice2Icon className="size-4 shrink-0" />
+              {currentEnvironment && !hasNoTenant && (
+                <EnvironmentBadge environment={currentEnvironment} />
+              )}
               <span className="min-w-0 flex-1 truncate">{triggerLabel}</span>
               {!hasNoTenant && <TenantRegionBadge region={tenant?.region} />}
             </div>
@@ -222,11 +255,37 @@ export function OrganizationSelector({
                 params: { tenant: t.metadata.id },
               });
             }}
+            onTenantEnvironment={(t, organization) => {
+              setOpen(false);
+              setEnvironmentTarget({
+                tenant: t,
+                organizationId: organization.id,
+              });
+            }}
             onOrganizationNewTenant={handleOrganizationNewTenant}
             onOrganizationSettings={handleOrganizationSettings}
           />
         </PopoverContent>
       </Popover>
+      {environmentTarget && (
+        <TenantEnvironmentDialog
+          open
+          onOpenChange={(next) => !next && setEnvironmentTarget(undefined)}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            triggerRef.current?.focus();
+          }}
+          organizationId={environmentTarget.organizationId}
+          tenantId={environmentTarget.tenant.metadata.id}
+          tenantName={environmentTarget.tenant.name}
+          environments={environmentTargetOrganization?.environments ?? []}
+          currentEnvironmentId={
+            environmentTargetOrganization?.tenantEnvironmentIds?.[
+              environmentTarget.tenant.metadata.id
+            ]
+          }
+        />
+      )}
       {upgradeOrganization ? (
         <UpgradeGateDialog
           open={upgradeOpen}

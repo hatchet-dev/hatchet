@@ -1,3 +1,4 @@
+import { EnvironmentBadge } from '@/components/v1/molecules/environments/environment-badge';
 import { TenantRegionBadge } from '@/components/v1/molecules/nav-bar/tenant-region-badge';
 import {
   getHighlightRanges,
@@ -21,6 +22,7 @@ import {
 } from '@/components/v1/ui/dropdown-menu';
 import { Spinner } from '@/components/v1/ui/loading';
 import type { Tenant } from '@/lib/api';
+import type { OrganizationEnvironment } from '@/lib/api/generated/control-plane/data-contracts';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatShardDeploymentKey } from '@/lib/shard-deployment-key';
 import { cn } from '@/lib/utils';
@@ -33,6 +35,7 @@ import {
   DocumentDuplicateIcon,
   EllipsisHorizontalIcon,
   PlusIcon,
+  TagIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { detectPlatform, formatForDisplay } from '@tanstack/react-hotkeys';
@@ -52,7 +55,21 @@ export type SwitcherOrganization = {
   name: string;
   isOwner: boolean;
   tenants: Tenant[];
+  environments?: OrganizationEnvironment[];
+  tenantEnvironmentIds?: Record<string, string>;
 };
+
+function tenantEnvironment(
+  organization: SwitcherOrganization | undefined,
+  tenantId: string,
+) {
+  const environmentId = organization?.tenantEnvironmentIds?.[tenantId];
+  return environmentId
+    ? organization?.environments?.find(
+        (env) => env.metadata.id === environmentId,
+      )
+    : undefined;
+}
 
 export type SwitcherFooterAction = {
   id: string;
@@ -74,6 +91,10 @@ interface TenantSwitcherPanelProps {
   getTenantHref: (tenant: Tenant) => string;
   onSelectTenant: (tenant: Tenant) => void;
   onTenantSettings: (tenant: Tenant) => void;
+  onTenantEnvironment?: (
+    tenant: Tenant,
+    organization: SwitcherOrganization,
+  ) => void;
   onOrganizationNewTenant?: (organizationId: string) => void;
   onOrganizationSettings?: (organizationId: string) => void;
 }
@@ -102,6 +123,17 @@ const actionKey = (actionId: string) => `action:${actionId}`;
 
 const byName = (a: Tenant, b: Tenant) =>
   a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+
+function byEnvironmentThenName(organization: SwitcherOrganization) {
+  const rank = (tenant: Tenant) =>
+    tenantEnvironment(organization, tenant.metadata.id)?.position ??
+    Number.POSITIVE_INFINITY;
+  return (a: Tenant, b: Tenant) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    return ra === rb ? byName(a, b) : ra < rb ? -1 : 1;
+  };
+}
 
 function initials(name: string) {
   return name
@@ -155,6 +187,7 @@ export function TenantSwitcherPanel({
   getTenantHref,
   onSelectTenant,
   onTenantSettings,
+  onTenantEnvironment,
   onOrganizationNewTenant,
   onOrganizationSettings,
 }: TenantSwitcherPanelProps) {
@@ -220,7 +253,7 @@ export function TenantSwitcherPanel({
     return organizations.flatMap((org): Section[] => {
       let rows = org.tenants
         .filter((tenant) => tenantMatches(tenant, org.name))
-        .sort(byName);
+        .sort(byEnvironmentThenName(org));
 
       if (isSearching && rows.length === 0) {
         return [];
@@ -412,9 +445,15 @@ export function TenantSwitcherPanel({
           organization && !isRecent && 'pl-9',
         )}
       >
-        <span className="flex size-5 shrink-0 items-center justify-center">
-          <span className="size-2 rounded-full bg-green-500" />
-        </span>
+        {organization?.environments?.length ? (
+          <EnvironmentBadge
+            environment={tenantEnvironment(organization, tenant.metadata.id)}
+          />
+        ) : (
+          <span className="flex size-5 shrink-0 items-center justify-center">
+            <span className="size-2 rounded-full bg-green-500" />
+          </span>
+        )}
         <span
           className={cn(
             'line-clamp-2 min-w-0 flex-1 break-words leading-snug',
@@ -439,6 +478,11 @@ export function TenantSwitcherPanel({
           <TenantRowMenu
             tenant={tenant}
             onTenantSettings={onTenantSettings}
+            onEnvironment={
+              organization?.isOwner && onTenantEnvironment
+                ? () => onTenantEnvironment(tenant, organization)
+                : undefined
+            }
             onOpenInNewTab={openInNewTab}
             onClose={() => inputRef.current?.focus()}
           />
@@ -731,11 +775,13 @@ function OrganizationButton({
 function TenantRowMenu({
   tenant,
   onTenantSettings,
+  onEnvironment,
   onOpenInNewTab,
   onClose,
 }: {
   tenant: Tenant;
   onTenantSettings: (tenant: Tenant) => void;
+  onEnvironment?: () => void;
   onOpenInNewTab: (tenant: Tenant) => void;
   onClose: () => void;
 }) {
@@ -778,6 +824,12 @@ function TenantRowMenu({
           <Cog6ToothIcon className="mr-2 size-4" />
           Tenant settings
         </DropdownMenuItem>
+        {onEnvironment && (
+          <DropdownMenuItem onSelect={onEnvironment}>
+            <TagIcon className="mr-2 size-4" />
+            Label and color
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           onSelect={() => {
             void copyTextToClipboard(tenant.metadata.id);

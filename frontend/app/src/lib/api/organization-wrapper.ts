@@ -3,12 +3,14 @@ import type {
   AcceptOrganizationInviteRequest,
   AddOrgMembersToTenantRequest,
   CreateManagementTokenRequest,
+  CreateOrganizationEnvironmentRequest,
   CreateNewTenantForOrganizationRequest,
   CreateOrganizationInviteRequest,
   CreateOrganizationRequest,
   RejectOrganizationInviteRequest,
   RemoveOrganizationMembersRequest,
   TenantMemberRoleType,
+  UpdateOrganizationEnvironmentRequest,
   UpdateOrganizationMemberRequest,
   UpdateOrganizationRequest,
   UpdateUserGroupRequest,
@@ -456,6 +458,93 @@ export function useOrganizationApi() {
               data,
             )
           ).data,
+      }),
+
+      environmentsListQuery: (organization: string) => ({
+        queryKey: ['organization:environments:list', organization] as const,
+        queryFn: async () =>
+          (await controlPlaneApi.organizationEnvironmentsList(organization))
+            .data,
+      }),
+
+      environmentCreateMutation: (organization: string) => ({
+        mutationKey: [
+          'organization:environments:create',
+          organization,
+        ] as const,
+        mutationFn: async (data: CreateOrganizationEnvironmentRequest) =>
+          (
+            await controlPlaneApi.organizationEnvironmentsCreate(
+              organization,
+              data,
+            )
+          ).data,
+      }),
+
+      environmentUpdateMutation: (organization: string) => ({
+        mutationKey: ['organization:environment:update', organization] as const,
+        mutationFn: async ({
+          environment,
+          data,
+        }: {
+          environment: string;
+          data: UpdateOrganizationEnvironmentRequest;
+        }) =>
+          (
+            await controlPlaneApi.organizationEnvironmentUpdate(
+              organization,
+              environment,
+              data,
+            )
+          ).data,
+      }),
+
+      environmentDeleteMutation: (organization: string) => ({
+        mutationKey: ['organization:environment:delete', organization] as const,
+        mutationFn: async (environment: string) =>
+          (
+            await controlPlaneApi.organizationEnvironmentDelete(
+              organization,
+              environment,
+            )
+          ).data,
+      }),
+
+      environmentsReorderMutation: (organization: string) => ({
+        mutationKey: [
+          'organization:environments:reorder',
+          organization,
+        ] as const,
+        mutationFn: async (environmentIds: string[]) =>
+          (
+            await controlPlaneApi.organizationEnvironmentsReorder(
+              organization,
+              { environmentIds },
+            )
+          ).data,
+      }),
+
+      tenantEnvironmentSetMutation: (organization: string, tenant: string) => ({
+        mutationKey: [
+          'organization-tenant:set:environment',
+          organization,
+          tenant,
+        ] as const,
+        mutationFn: async (environmentId: string | null) =>
+          environmentId
+            ? (
+                await controlPlaneApi.organizationTenantSetEnvironment(
+                  organization,
+                  tenant,
+                  { environmentId },
+                )
+              ).data
+            : (
+                await controlPlaneApi.organizationTenantDeleteEnvironment(
+                  organization,
+                  tenant,
+                )
+              ).data,
       }),
     }),
     [],

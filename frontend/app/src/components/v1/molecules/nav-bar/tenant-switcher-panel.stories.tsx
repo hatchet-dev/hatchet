@@ -2,6 +2,7 @@ import type { SwitcherOrganization } from './tenant-switcher-panel';
 import { TenantSwitcherPanel } from './tenant-switcher-panel';
 import type { Tenant } from '@/lib/api';
 import { TenantVersion } from '@/lib/api';
+import type { OrganizationEnvironment } from '@/lib/api/generated/control-plane/data-contracts';
 import { PlusIcon } from '@heroicons/react/24/outline';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { detectPlatform } from '@tanstack/react-hotkeys';
@@ -68,6 +69,64 @@ const largeOrg: SwitcherOrganization = {
 };
 
 const organizations = [currentOrg, smallOrg, largeOrg];
+
+const environment = (
+  id: string,
+  name: string,
+  shortName: string,
+  color: string,
+  position: number,
+): OrganizationEnvironment => ({
+  metadata: {
+    id,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  },
+  name,
+  shortName,
+  color,
+  position,
+});
+
+const withEnvironments = (
+  org: SwitcherOrganization,
+  environments: OrganizationEnvironment[],
+  bySlug: Record<string, string>,
+): SwitcherOrganization => ({
+  ...org,
+  environments,
+  tenantEnvironmentIds: Object.fromEntries(
+    org.tenants.flatMap((t) =>
+      bySlug[t.slug] ? [[t.metadata.id, bySlug[t.slug]]] : [],
+    ),
+  ),
+});
+
+const organizationsWithEnvironments = [
+  withEnvironments(
+    currentOrg,
+    [
+      environment('env-dev', 'Development', 'DEV', '#22c55e', 0),
+      environment('env-stg', 'Staging', 'STG', '#eab308', 1),
+      environment('env-qa', 'QA', 'QA', '#6366f1', 2),
+      environment('env-prod', 'Production', 'PROD', '#ef4444', 3),
+    ],
+    {
+      'control-plane': 'env-prod',
+      development: 'env-dev',
+      staging: 'env-stg',
+      production: 'env-prod',
+      'prod-eu': 'env-prod',
+      ltr: 'env-qa',
+    },
+  ),
+  withEnvironments(
+    smallOrg,
+    [environment('env-small-sbx', 'Sandbox', 'SBX', '#64748b', 0)],
+    { 'small-sandbox': 'env-small-sbx' },
+  ),
+  largeOrg,
+];
 const currentTenant = currentOrg.tenants[0];
 
 const meta = {
@@ -93,6 +152,7 @@ const meta = {
     getTenantHref: (t) => `/tenants/${t.metadata.id}/runs`,
     onSelectTenant: fn(),
     onTenantSettings: fn(),
+    onTenantEnvironment: fn(),
     onOrganizationNewTenant: fn(),
     onOrganizationSettings: fn(),
   },
@@ -357,5 +417,53 @@ export const ShowMore: Story = {
     await expect(
       canvas.getByTestId('tenant-switcher-item-sdk-ci-ts'),
     ).toBeInTheDocument();
+  },
+};
+
+export const WithEnvironments: Story = {
+  tags: ['!test'],
+  args: { organizations: organizationsWithEnvironments },
+};
+
+export const EnvironmentsForOwners: Story = {
+  tags: TEST_ONLY,
+  args: { organizations: organizationsWithEnvironments },
+  play: async ({ args, canvasElement, step }) => {
+    await step('Tenants follow environment order, then name', async () => {
+      const slugs = within(canvasElement)
+        .queryAllByTestId(/^tenant-switcher-item-/)
+        .slice(0, 6)
+        .map((row) => row.dataset.testid?.replace('tenant-switcher-item-', ''));
+      await expect(slugs).toEqual([
+        'development',
+        'staging',
+        'ltr',
+        'control-plane',
+        'production',
+        'prod-eu',
+      ]);
+    });
+
+    await step('Owners can label a tenant', async () => {
+      const menu = await openRowMenu(canvasElement, 'development');
+      await userEvent.click(
+        await menu.findByRole('menuitem', { name: 'Label and color' }),
+      );
+      await expect(args.onTenantEnvironment).toHaveBeenCalledWith(
+        expect.objectContaining({ slug: 'development' }),
+        expect.objectContaining({ id: 'org-current' }),
+      );
+      await waitFor(() =>
+        expect(within(canvasElement).getByRole('combobox')).toHaveFocus(),
+      );
+    });
+
+    await step('Members do not see the menu item', async () => {
+      const menu = await openRowMenu(canvasElement, 'sandbox');
+      await menu.findByRole('menuitem', { name: 'Tenant settings' });
+      await expect(
+        menu.queryByRole('menuitem', { name: 'Label and color' }),
+      ).not.toBeInTheDocument();
+    });
   },
 };
