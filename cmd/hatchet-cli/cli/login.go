@@ -33,6 +33,9 @@ const (
 	defaultLoginHost = "https://cloud.hatchet.run"
 	loginTimeout     = 5 * time.Minute
 
+	// legacyCloudHostname is still saved in profiles, but its dashboard can no longer approve logins.
+	legacyCloudHostname = "cloud.onhatchet.run"
+
 	// loginTokenIdField marks a profile whose token 'hatchet login' created, so logout revokes only those.
 	loginTokenIdField = "loginTokenId"
 
@@ -100,6 +103,8 @@ Login never makes a profile the default; run 'hatchet profile set-default' for t
 				cli.Logger.Fatalf("--tenant must be a tenant id: %v", err)
 			}
 		}
+
+		host = currentLoginHost(host)
 
 		token, err := loginWithBrowser(cmd.Context(), host, tenant)
 		if err != nil {
@@ -349,6 +354,15 @@ func loginWithBrowser(ctx context.Context, host, tenant string) (string, error) 
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
+}
+
+func currentLoginHost(host string) string {
+	u, err := url.Parse(strings.TrimSpace(host))
+	if err != nil || !strings.EqualFold(u.Hostname(), legacyCloudHostname) {
+		return host
+	}
+
+	return defaultLoginHost
 }
 
 func cliAuthorizeURL(host string, port int, state, tenant string) (string, error) {

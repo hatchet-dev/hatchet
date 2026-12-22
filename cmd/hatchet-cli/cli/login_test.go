@@ -37,6 +37,19 @@ func TestCliAuthorizeURL(t *testing.T) {
 	}
 }
 
+func TestCurrentLoginHost(t *testing.T) {
+	for host, want := range map[string]string{
+		"https://cloud.onhatchet.run":         "https://cloud.hatchet.run",
+		" https://Cloud.OnHatchet.run/ ":      "https://cloud.hatchet.run",
+		"https://cloud.hatchet.run":           "https://cloud.hatchet.run",
+		"https://tenant.onhatchet.run":        "https://tenant.onhatchet.run",
+		"https://hatchet.example.com/hatchet": "https://hatchet.example.com/hatchet",
+		"cloud.onhatchet.run":                 "cloud.onhatchet.run",
+	} {
+		require.Equal(t, want, currentLoginHost(host), host)
+	}
+}
+
 func TestLoginCallbackHandler(t *testing.T) {
 	const port = 4567
 	origin := "http://127.0.0.1:4567"
