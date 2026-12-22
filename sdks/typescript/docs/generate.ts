@@ -206,6 +206,10 @@ function renderIndexPage(documents: Document[]): string {
     '| ------ | ----------- | ----- |',
     ...rows,
     '',
+    '## Community integrations',
+    '',
+    '**NestJS** — The community-maintained [`@usex/nestjs-hatchet`](https://github.com/ali-master/nestjs-hatchet#quick-start) package lets you define tasks with decorators on NestJS providers and inject the Hatchet client into your services.',
+    '',
   ].join('\n');
 }
 
