@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
@@ -136,7 +138,21 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 		return err
 	}
 
-	if now := time.Now(); filter.Until == nil || filter.Until.AsTime().After(now) {
+	now := time.Now()
+	isUntilNow := filter.Until == nil || filter.Until.AsTime().After(now)
+
+	if isUntilNow {
+		// Two requests for the runs until now have to get the same idempotency key.
+		filter.Until = nil
+	}
+
+	filterForIdempotencyKey, err := proto.MarshalOptions{Deterministic: true}.Marshal(filter)
+
+	if err != nil {
+		return fmt.Errorf("could not marshal filter: %w", err)
+	}
+
+	if isUntilNow {
 		filter.Until = timestamppb.New(now)
 	}
 
@@ -146,7 +162,11 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 		return fmt.Errorf("could not marshal filter: %w", err)
 	}
 
-	data, err := json.Marshal(bulkrunactions.Input{Filter: marshalledFilter})
+	data, err := json.Marshal(bulkrunactions.Input{
+		Filter: marshalledFilter,
+		// Idempotency keys are unique per tenant, not per workflow.
+		FilterIdempotencyKey: fmt.Sprintf("%s:%x", workflowName, sha256.Sum256(filterForIdempotencyKey)),
+	})
 
 	if err != nil {
 		return fmt.Errorf("could not marshal bulk run action input: %w", err)
@@ -178,8 +198,20 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 		return fmt.Errorf("could not generate external ids: %w", err)
 	}
 
-	if _, err := a.ingest(ctx, tenantId, opt); err != nil {
+	idempotencyCollisions, err := a.ingest(ctx, tenantId, opt)
+
+	if err != nil {
 		return fmt.Errorf("could not trigger %s: %w", workflowName, err)
+	}
+
+	if len(idempotencyCollisions) > 0 {
+		a.l.Info().Ctx(ctx).
+			Str("tenant_id", tenantId.String()).
+			Str("workflow_name", workflowName).
+			Str("task_run_external_id", idempotencyCollisions[0].ExistingExternalId.String()).
+			Msg("bulk run action with the same filter is already queued or running")
+
+		return nil
 	}
 
 	a.l.Info().Ctx(ctx).

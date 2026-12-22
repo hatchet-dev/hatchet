@@ -27,7 +27,7 @@ import (
 const (
 	OperatorName = "hatchet-bulk-run-actions"
 
-	slots = 2
+	slots = 100
 
 	cancelPageSize = 5000
 
@@ -45,6 +45,13 @@ const (
 
 	maxRetries = 5
 
+	// The key is released when the run finishes. This is only how long it lives when the run never does.
+	idempotencyKeyTTL = 48 * time.Hour
+
+	// An engine older than the idempotency config can trigger this workflow version during a rolling deploy.
+	// Its input has no key, and an expression that fails to evaluate starts the run as failed.
+	idempotencyKeyExpression = "has(input.filter_idempotency_key) ? input.filter_idempotency_key : input.filter.until"
+
 	pagesBetweenProgressLogs = 100
 
 	initialListWindow = time.Hour
@@ -57,7 +64,8 @@ const (
 )
 
 type Input struct {
-	Filter json.RawMessage `json:"filter"`
+	Filter               json.RawMessage `json:"filter"`
+	FilterIdempotencyKey string          `json:"filter_idempotency_key"`
 }
 
 type Output struct {
@@ -145,8 +153,7 @@ func ValidateNoReservedNames(workflowName string, actionIds ...string) error {
 }
 
 func WorkflowVersion(name string) *v1.CreateWorkflowVersionRequest {
-	maxRuns := int32(1)
-	limitStrategy := v1.ConcurrencyLimitStrategy_GROUP_ROUND_ROBIN
+	idempotencyMethod := v1.IdempotencyMethod_STATUS
 	scheduleTimeout := taskScheduleTimeout
 	backoffFactor := float32(2)
 	backoffMaxSeconds := int32(300)
@@ -165,11 +172,11 @@ func WorkflowVersion(name string) *v1.CreateWorkflowVersionRequest {
 			BackoffFactor:     &backoffFactor,
 			BackoffMaxSeconds: &backoffMaxSeconds,
 		}},
-		ConcurrencyArr: []*v1.Concurrency{{
-			Expression:    "'constant'",
-			MaxRuns:       &maxRuns,
-			LimitStrategy: &limitStrategy,
-		}},
+		Idempotency: &v1.IdempotencyConfig{
+			Expression: idempotencyKeyExpression,
+			TtlMs:      idempotencyKeyTTL.Milliseconds(),
+			Method:     &idempotencyMethod,
+		},
 	}
 }
 
