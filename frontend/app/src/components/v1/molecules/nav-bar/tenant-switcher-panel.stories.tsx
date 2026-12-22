@@ -420,15 +420,38 @@ export const ShowMore: Story = {
   },
 };
 
+const recentsAcrossOrganizations = [
+  'tenant-production',
+  'tenant-small-sandbox',
+  'tenant-large-prod-us',
+];
+
 export const WithEnvironments: Story = {
   tags: ['!test'],
-  args: { organizations: organizationsWithEnvironments },
+  args: {
+    organizations: organizationsWithEnvironments,
+    recentTenantIds: recentsAcrossOrganizations,
+  },
 };
 
 export const EnvironmentsForOwners: Story = {
   tags: TEST_ONLY,
-  args: { organizations: organizationsWithEnvironments },
+  args: {
+    organizations: organizationsWithEnvironments,
+    recentTenantIds: recentsAcrossOrganizations,
+  },
   play: async ({ args, canvasElement, step }) => {
+    await step('Names line up across organizations', async () => {
+      const canvas = within(canvasElement);
+      const nameLeft = (slug: string, name: string) =>
+        within(canvas.getByTestId(`tenant-switcher-recent-${slug}`))
+          .getByText(name)
+          .getBoundingClientRect().left;
+      const withBadge = nameLeft('production', 'production');
+      await expect(nameLeft('small-sandbox', 'sandbox')).toBe(withBadge);
+      await expect(nameLeft('large-prod-us', 'large-prod-us')).toBe(withBadge);
+    });
+
     await step('Tenants follow environment order, then name', async () => {
       const slugs = within(canvasElement)
         .queryAllByTestId(/^tenant-switcher-item-/)

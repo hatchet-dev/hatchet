@@ -213,6 +213,10 @@ export function TenantSwitcherPanel({
   const isSearching = words.length > 0;
   const currentTenantId = currentTenant?.metadata.id;
 
+  const hasEnvironments = !!organizations?.some(
+    (org) => org.environments?.length,
+  );
+
   const organizationByTenantId = useMemo(() => {
     const map = new Map<string, SwitcherOrganization>();
     organizations?.forEach((org) =>
@@ -450,7 +454,12 @@ export function TenantSwitcherPanel({
             environment={tenantEnvironment(organization, tenant.metadata.id)}
           />
         ) : (
-          <span className="flex size-5 shrink-0 items-center justify-center">
+          <span
+            className={cn(
+              'flex size-5 shrink-0 items-center justify-center',
+              hasEnvironments && 'w-[34px]',
+            )}
+          >
             <span className="size-2 rounded-full bg-green-500" />
           </span>
         )}
