@@ -467,7 +467,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 			return nil, fmt.Errorf("failed to list match conditions with hints for event: %w", err)
 		}
 
-		events, err = m.eventsWithReferencedData(ctx, tx, tenantId, events, matchConditionsWithHints, payloadRows)
+		events, err = m.resolveReferencedEventData(ctx, tx, tenantId, events, matchConditionsWithHints, payloadRows)
 
 		if err != nil {
 			return nil, err
@@ -1032,7 +1032,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 	return res, nil
 }
 
-func (m *sharedRepository) eventsWithReferencedData(
+func (m *sharedRepository) resolveReferencedEventData(
 	ctx context.Context,
 	tx sqlcv1.DBTX,
 	tenantId uuid.UUID,
