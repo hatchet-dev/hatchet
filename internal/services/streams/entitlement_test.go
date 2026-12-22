@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
@@ -42,7 +43,7 @@ func TestStreamsRejectTenantsWithoutTheEntitlement(t *testing.T) {
 	}
 
 	asTenant := func(id uuid.UUID) context.Context {
-		return context.WithValue(context.Background(), "tenant", &sqlcv1.Tenant{ID: id}) // nolint:staticcheck
+		return context.WithValue(routing.WithV2(context.Background(), false), "tenant", &sqlcv1.Tenant{ID: id}) // nolint:staticcheck
 	}
 
 	// no topic: an entitled tenant gets past the check and fails validation instead
@@ -67,7 +68,7 @@ func TestRegisterSubscribeRejectsTenantsWithoutTheEntitlement(t *testing.T) {
 	_, err := s.RegisterSubscribe(context.Background(), &contracts.SubscribeStreamRequest{Namespace: "ns", Topic: "t"})
 	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 
-	ctx := context.WithValue(context.Background(), "tenant", &sqlcv1.Tenant{ID: otherTenant}) // nolint:staticcheck
+	ctx := context.WithValue(routing.WithV2(context.Background(), false), "tenant", &sqlcv1.Tenant{ID: otherTenant}) // nolint:staticcheck
 
 	cs, err := s.RegisterSubscribe(ctx, &contracts.SubscribeStreamRequest{Namespace: "ns", Topic: "t"})
 	require.NoError(t, err)

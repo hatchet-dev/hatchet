@@ -1,0 +1,58 @@
+// Package v2 is the repository layer of the v2 engine. It is additive: it writes v2 tables only,
+// and reads v0 tables when a tenant opts in.
+package v2
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
+
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+)
+
+type Repository interface {
+	Tenants() TenantRepository
+}
+
+type sharedRepository struct {
+	pool    *pgxpool.Pool
+	queries *sqlcv2.Queries
+	l       *zerolog.Logger
+}
+
+type repositoryImpl struct {
+	tenants TenantRepository
+}
+
+func NewRepository(ctx context.Context, pool *pgxpool.Pool, l *zerolog.Logger) (Repository, func(), error) {
+	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l}
+
+	tenants := newTenantRepository(shared)
+	if err := tenants.Refresh(ctx); err != nil {
+		return nil, nil, err
+	}
+
+	registration, err := tenants.registerMetrics()
+	if err != nil {
+		l.Warn().Err(err).Msg("v2: could not register tenant cache metrics")
+	}
+	lifecycle, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tenants.run(lifecycle)
+	}()
+	cleanup := func() {
+		cancel()
+		<-done
+		if registration != nil {
+			if err := registration.Unregister(); err != nil {
+				l.Warn().Err(err).Msg("v2: could not unregister tenant cache metrics")
+			}
+		}
+	}
+	return &repositoryImpl{tenants: tenants}, cleanup, nil
+}
+
+func (r *repositoryImpl) Tenants() TenantRepository { return r.tenants }

@@ -22,6 +22,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/recoveryutils"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
@@ -40,6 +41,10 @@ func (d *DispatcherServiceImpl) RegisterDurableEvent(ctx context.Context, req *c
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if routing.IsV2(ctx) {
+		return d.v2.RegisterDurableEvent(ctx, tenantId, req)
+	}
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant_id", Value: tenantId})
 	d.analytics.Count(ctx, analytics.Worker, analytics.Register)
@@ -181,6 +186,11 @@ func (d *DispatcherServiceImpl) ListenForDurableEvent(ctx context.Context, serve
 	// before the handler returns, so no send can reach the stream once the handler is done
 	sender := rpcstream.NewSender[contracts.DurableEvent](ctx, server)
 	defer sender.Close()
+
+	if routing.IsV2(ctx) {
+		tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+		return d.v2.ListenForDurableEvent(ctx, tenant.ID, server.Receive, sender.Send)
+	}
 
 	return d.listenForDurableEvent(ctx, server.Receive, sender)
 }
@@ -666,6 +676,11 @@ func (d *DispatcherServiceImpl) DurableTask(ctx context.Context, server *connect
 	// down and before the handler returns, so no send can reach the stream once the handler is done
 	sender := rpcstream.NewSender[contracts.DurableTaskResponse](ctx, server)
 	defer sender.Close()
+
+	if routing.IsV2(ctx) {
+		tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+		return d.v2.DurableTask(ctx, tenant.ID, server.Receive, sender.Send)
+	}
 
 	return d.durableTask(ctx, server.Receive, sender)
 }

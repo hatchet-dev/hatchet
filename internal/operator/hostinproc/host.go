@@ -64,6 +64,7 @@ type WorkflowStore interface {
 type opts struct {
 	svc        *operatorsvc.Service
 	tenants    TenantStore
+	isV2       func(uuid.UUID) bool
 	heartbeats HeartbeatStore
 	admin      AdminService
 	workflows  WorkflowStore
@@ -85,9 +86,9 @@ func WithService(svc *operatorsvc.Service) Opt {
 	return func(o *opts) { o.svc = svc }
 }
 
-// WithTenantStore sets where the tenant a session belongs to is read from. Required.
-func WithTenantStore(s TenantStore) Opt {
-	return func(o *opts) { o.tenants = s }
+// WithTenantStore supplies the tenant and engine lookup for calls that bypass gRPC auth.
+func WithTenantStore(s TenantStore, isV2 func(uuid.UUID) bool) Opt {
+	return func(o *opts) { o.tenants, o.isV2 = s, isV2 }
 }
 
 // WithHeartbeatStore sets the bulk heartbeat write. Required.
@@ -119,6 +120,7 @@ func WithHeartbeatInterval(d time.Duration) Opt {
 type Host struct {
 	svc        *operatorsvc.Service
 	tenants    TenantStore
+	isV2       func(uuid.UUID) bool
 	heartbeats HeartbeatStore
 	admin      AdminService
 	workflows  WorkflowStore
@@ -147,8 +149,8 @@ func New(fs ...Opt) (*Host, error) {
 		return nil, errors.New("operator service is required. use WithService")
 	}
 
-	if o.tenants == nil {
-		return nil, errors.New("tenant store is required. use WithTenantStore")
+	if o.tenants == nil || o.isV2 == nil {
+		return nil, errors.New("tenant store and engine lookup are required. use WithTenantStore")
 	}
 
 	if o.heartbeats == nil {
@@ -164,6 +166,7 @@ func New(fs ...Opt) (*Host, error) {
 	h := &Host{
 		svc:        o.svc,
 		tenants:    o.tenants,
+		isV2:       o.isV2,
 		heartbeats: o.heartbeats,
 		admin:      o.admin,
 		workflows:  o.workflows,

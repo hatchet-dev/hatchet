@@ -17,6 +17,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	runtoken "github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/internal/statusutils"
@@ -32,6 +33,11 @@ import (
 
 func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.CancelTasksRequest) (*contracts.CancelTasksResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return a.cancelTasksV2(ctx, tenant, req)
+	}
+
 	// FIXME-ANALYTICS: Count number of tasks cancelled
 	a.analytics.Count(ctx, analytics.TaskRun, analytics.Cancel)
 
@@ -170,6 +176,11 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 
 func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.ReplayTasksRequest) (*contracts.ReplayTasksResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return a.replayTasksV2(ctx, tenant, req)
+	}
+
 	// FIXME-ANALYTICS: Count number of tasks replayed
 	a.analytics.Count(ctx, analytics.TaskRun, analytics.Replay)
 
@@ -507,6 +518,11 @@ func (a *AdminServiceImpl) handleOperatorDAGStepReplays(
 func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contracts.TriggerWorkflowRunRequest) (*contracts.TriggerWorkflowRunResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if routing.IsV2(ctx) {
+		return a.triggerWorkflowRunV2(ctx, tenant, req)
+	}
+
 	a.analytics.Count(ctx, analytics.WorkflowRun, analytics.Create, analytics.Props(
 		"has_priority", req.Priority != nil,
 		"has_additional_meta", len(req.AdditionalMetadata) > 0,
@@ -590,6 +606,10 @@ func (a *AdminServiceImpl) BranchDurableTask(ctx context.Context, req *contracts
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
+	if routing.IsV2(ctx) {
+		return a.branchDurableTaskV2(ctx, tenant, req)
+	}
+
 	taskExternalId, err := uuid.Parse(req.TaskExternalId)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid task_external_id"))
@@ -639,6 +659,11 @@ func (a *AdminServiceImpl) BranchDurableTask(ctx context.Context, req *contracts
 func (a *AdminServiceImpl) GetRunDetails(ctx context.Context, req *contracts.GetRunDetailsRequest) (*contracts.GetRunDetailsResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if routing.IsV2(ctx) {
+		return a.getRunDetailsV2(ctx, tenant, req)
+	}
+
 	a.analytics.Count(ctx, analytics.WorkflowRun, analytics.Get)
 
 	externalId, err := uuid.Parse(req.ExternalId)
@@ -860,6 +885,12 @@ func (a *AdminServiceImpl) ingest(ctx context.Context, tenantId uuid.UUID, opts 
 }
 
 func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateWorkflowVersionResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return a.putWorkflowV2(ctx, tenant, req)
+	}
+
 	workflowVersion, err := a.putWorkflow(ctx, req, false)
 
 	if err != nil {
@@ -873,6 +904,12 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 }
 
 func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return nil, errUnimplemented
+	}
+
 	if fields := unsupportedDynamicDagFields(req); len(fields) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dynamic dags do not support %s", strings.Join(fields, ", ")))
 	}
@@ -882,8 +919,6 @@ func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.
 	if err != nil {
 		return nil, err
 	}
-
-	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 
 	return a.buildDynamicDag(ctx, tenant.ID, workflowVersion)
 }
@@ -920,6 +955,10 @@ func unsupportedDynamicDagFields(req *contracts.CreateWorkflowVersionRequest) []
 
 func (a *AdminServiceImpl) GetDynamicDag(ctx context.Context, req *contracts.GetDynamicDagRequest) (*contracts.DynamicDag, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return nil, errUnimplemented
+	}
 
 	workflowId, err := uuid.Parse(req.WorkflowId)
 
@@ -1052,6 +1091,7 @@ func (a *AdminServiceImpl) buildDynamicDag(ctx context.Context, tenantId uuid.UU
 func (a *AdminServiceImpl) putWorkflow(ctx context.Context, req *contracts.CreateWorkflowVersionRequest, isDynamicDag bool) (*sqlcv1.GetWorkflowVersionForEngineRow, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
 	a.analytics.Count(ctx, analytics.Workflow, analytics.Create, putWorkflowFeatureFlags(req))
 
 	createOpts, err := getCreateWorkflowOpts(req, isDynamicDag)

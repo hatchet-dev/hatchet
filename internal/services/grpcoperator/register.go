@@ -10,6 +10,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
@@ -21,6 +22,10 @@ func (s *OperatorServiceImpl) Register(ctx context.Context, req *v1contracts.Ope
 
 	if !ok {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("tenant not found in request context"))
+	}
+
+	if routing.IsV2(ctx) {
+		return s.registerV2(ctx, tenant, req)
 	}
 
 	resumeWorkerId, err := parseResumeWorkerId(req.WorkerId)
