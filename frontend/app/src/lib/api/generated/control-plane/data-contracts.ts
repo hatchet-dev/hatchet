@@ -948,7 +948,7 @@ export interface OrganizationReservation {
   reservedRuns: number;
   term: ReservationTerm;
   /**
-   * End of the 12-month term. Leaving or lowering the reservation takes effect on this date. Absent when the reservation has no commitment.
+   * End of the 12-month term. Leaving or lowering the reservation takes effect on this date. Absent once the term has ended and the reservation continues month to month.
    * @format date-time
    */
   committedUntil?: string;
