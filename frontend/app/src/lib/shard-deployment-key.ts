@@ -19,10 +19,10 @@ export function shardDeploymentKey(shard: OrganizationAvailableShard): string {
 export function shardDeploymentLabel(
   shard: OrganizationAvailableShard,
 ): string {
-  if (shard.shardId) {
-    return `Self-hosted / ${shard.shardName ?? shard.shardId}`;
-  }
-  return formatShardDeploymentKey(shardDeploymentKey(shard)) ?? shard.region;
+  return (
+    formatShardDeploymentKey(shardDeploymentKey(shard), shard.shardName) ??
+    shard.region
+  );
 }
 
 export function tenantDeploymentRegion(
@@ -49,6 +49,7 @@ export function tenantDeploymentRegion(
  */
 export function formatShardDeploymentKey(
   region: string | undefined,
+  installationName?: string,
 ): string | undefined {
   if (!region) {
     return undefined;
@@ -56,7 +57,7 @@ export function formatShardDeploymentKey(
 
   const selfHostedPrefix = 'self-hosted:';
   if (region.startsWith(selfHostedPrefix)) {
-    return `Self-hosted / ${region.slice(selfHostedPrefix.length)}`;
+    return `Self-hosted / ${installationName ?? region.slice(selfHostedPrefix.length)}`;
   }
 
   const parts = region.split(':');
