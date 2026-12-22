@@ -60,7 +60,10 @@ func (a *AuthN) authenticate(c echo.Context, r *middleware.RouteInfo) error {
 	}
 
 	if r.Security.NoAuth() {
-		if strings.HasPrefix(r.OperationID, "User") {
+		switch r.OperationID {
+		case "UserCreate", "UserUpdateLogin",
+			"UserUpdateGithubOauthStart", "UserUpdateGithubOauthCallback",
+			"UserUpdateGoogleOauthStart", "UserUpdateGoogleOauthCallback":
 			client, err := EnrollmentClient(c, a.config)
 			if err != nil {
 				return err

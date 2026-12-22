@@ -179,8 +179,16 @@ func TestEnrollmentHTTP(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, request("OPTIONS", tenantPath, "https://cloud.hatchet.run", false, false).Code)
 	require.Equal(t, http.StatusForbidden, request("GET", pairPath, "", true, false).Code)
 	require.Equal(t, http.StatusForbidden, request("GET", pairPath, cloud, false, true).Code)
-	require.Equal(t, http.StatusMethodNotAllowed, request("POST", "/api/v1/users/login", "", false, false).Code)
-	require.Equal(t, http.StatusMethodNotAllowed, request("GET", "/api/v1/users/google/start", "", false, false).Code)
+	for _, route := range []struct{ method, path string }{
+		{"POST", "/api/v1/users/login"},
+		{"POST", "/api/v1/users/register"},
+		{"GET", "/api/v1/users/google/start"},
+		{"GET", "/api/v1/users/google/callback?state=state&code=code"},
+		{"GET", "/api/v1/users/github/start"},
+		{"GET", "/api/v1/users/github/callback?state=state&code=code"},
+	} {
+		require.Equal(t, http.StatusMethodNotAllowed, request(route.method, route.path, "", false, false).Code, route.path)
+	}
 	require.Equal(t, http.StatusForbidden, request("OPTIONS", tenantPath, "https://other.example", false, false).Code)
 	preflight := request("OPTIONS", tenantPath, cloud, false, false)
 	require.Equal(t, http.StatusOK, preflight.Code)
