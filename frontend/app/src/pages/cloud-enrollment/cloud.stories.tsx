@@ -111,12 +111,14 @@ function scenario(
     mismatch = false,
     missingTenant = false,
     endpointTaken = false,
+    selfHostedEnrollment = true,
   }: {
     failFirstCheck?: boolean;
     permission?: PermissionState;
     mismatch?: boolean;
     missingTenant?: boolean;
     endpointTaken?: boolean;
+    selfHostedEnrollment?: boolean;
   } = {},
 ) {
   const store = createStore();
@@ -197,6 +199,10 @@ function scenario(
           http.get(`${controlPlane}/users/memberships`, () =>
             HttpResponse.json({ rows: [] }),
           ),
+          http.get(
+            `${controlPlane}/organizations/${organization}/entitlements`,
+            () => HttpResponse.json({ selfHostedEnrollment }),
+          ),
           http.post(shards, async ({ request }) => {
             const body = enrollmentSchema
               .strict()
@@ -274,6 +280,28 @@ export const Approve: Story = {
       endpoints.grpcHostPort,
     );
     await expect(canvas.getByRole('checkbox')).not.toBeChecked();
+    await expect(
+      canvas.getByRole('button', { name: 'Approve and create token' }),
+    ).toBeDisabled();
+  },
+};
+
+export const EnrollmentDisabled: Story = {
+  ...scenario('approval', { selfHostedEnrollment: false }),
+  play: async ({ canvas, canvasElement }) => {
+    await userEvent.click(
+      await canvas.findByLabelText('Destination organization'),
+    );
+    const body = within(canvasElement.ownerDocument.body);
+    await userEvent.click(await body.findByRole('option', { name: 'Acme' }));
+    await expect(
+      await canvas.findByRole('link', { name: 'Contact us' }),
+    ).toHaveAttribute(
+      'href',
+      expect.stringContaining('mailto:support@hatchet.run'),
+    );
+    await userEvent.type(canvas.getByLabelText('Shard name'), shardName);
+    await expect(canvas.getByRole('checkbox')).toBeDisabled();
     await expect(
       canvas.getByRole('button', { name: 'Approve and create token' }),
     ).toBeDisabled();
@@ -542,6 +570,22 @@ export const RetrySucceeded: Story = {
     await connect(canvasElement);
     await userEvent.click(await canvas.findByRole('button', { name: 'Retry' }));
     await canvas.findByText(/Opened the imported tenant/);
+  },
+};
+
+export const DisabledDuringSetup: Story = {
+  ...scenario('waiting', { selfHostedEnrollment: false }),
+  play: async ({ canvas }) => {
+    await canvas.findByRole('link', { name: 'Contact us' });
+    await expect(
+      canvas.getByRole('button', { name: 'Cancel setup' }),
+    ).toBeEnabled();
+    await expect(
+      canvas.getByRole('button', { name: 'Replace token' }),
+    ).toBeDisabled();
+    await expect(
+      canvas.queryByText('Operator instructions'),
+    ).not.toBeInTheDocument();
   },
 };
 

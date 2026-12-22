@@ -3,7 +3,7 @@ import type { IssuedToken } from './api';
 import { BrowserAccess } from './browser-access';
 import { apiOrigin } from './enrollment';
 import { SetupChecklist } from './setup-checklist';
-import { CopyButton, EnrollmentCard } from './shared';
+import { CopyButton, EnrollmentCard, EnrollmentDisabled } from './shared';
 import { Button } from '@/components/v1/ui/button';
 import {
   Dialog,
@@ -17,6 +17,7 @@ import { InlineError } from '@/components/v1/ui/inline-error';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { Loading } from '@/components/v1/ui/loading';
+import { useOrganizationEntitlements } from '@/hooks/use-organization-entitlements';
 import type { OrganizationForUser } from '@/lib/api/generated/control-plane/data-contracts';
 import { useQuery } from '@tanstack/react-query';
 import { useBlocker } from '@tanstack/react-router';
@@ -67,6 +68,13 @@ export function EnrollmentProgress({
     retry: false,
   });
   const status = data?.status;
+  const stopped = status === 'expired' || status === 'conflict';
+  const pendingEnrollment = status === 'waiting' || stopped;
+  const { entitlements, isLoading } = useOrganizationEntitlements(
+    pendingEnrollment ? id : undefined,
+  );
+  const disabled =
+    pendingEnrollment && entitlements?.selfHostedEnrollment === false;
   const origin = data && apiOrigin(data.apiUrl);
 
   useBlocker({
@@ -133,7 +141,7 @@ export function EnrollmentProgress({
       </EnrollmentCard>
     );
   }
-  if (!data || !status) {
+  if (!data || !status || isLoading) {
     return <Loading />;
   }
   if (!origin || (approvedUrl && approvedUrl !== origin)) {
@@ -181,22 +189,27 @@ export function EnrollmentProgress({
       <Button
         size="sm"
         variant={status === 'waiting' ? 'outline' : 'default'}
-        disabled={pending}
+        disabled={pending || entitlements?.selfHostedEnrollment !== true}
         onClick={() => setConfirm('reissue')}
       >
         Replace token
       </Button>
     </div>
   );
-  const stopped = status === 'expired' || status === 'conflict';
   return (
     <EnrollmentCard
       title={status === 'cancelled' ? 'Setup cancelled' : 'Installation setup'}
       description={description}
-      footer={stopped && recovery}
+      footer={(stopped || disabled) && recovery}
     >
       {status !== 'cancelled' && <SetupChecklist status={status} />}
-      {status === 'waiting' && (
+      {disabled && <EnrollmentDisabled />}
+      {pendingEnrollment && !entitlements && (
+        <p role="alert">
+          Couldn’t check enrollment access. Refresh to try again.
+        </p>
+      )}
+      {status === 'waiting' && !disabled && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-medium">
@@ -296,13 +309,13 @@ export function EnrollmentProgress({
           </p>
         </>
       )}
-      {status === 'expired' && (
+      {status === 'expired' && !disabled && (
         <p role="alert">
           <strong className="font-medium">The setup token expired.</strong>{' '}
           Replace the token, update the deployment secret and restart the API.
         </p>
       )}
-      {status === 'conflict' && (
+      {status === 'conflict' && !disabled && (
         <p role="alert">
           <strong className="font-medium">
             Identity conflict stopped the import.

@@ -15,6 +15,21 @@ export function EnrollmentCard(props: ComponentProps<typeof SetupCard>) {
   );
 }
 
+export function EnrollmentDisabled() {
+  return (
+    <p role="status" className="text-sm text-muted-foreground">
+      Self-hosted enrollment is off for this organization.{' '}
+      <a
+        href="mailto:support@hatchet.run?subject=Enable%20self-hosted%20enrollment"
+        className="text-primary underline"
+      >
+        Contact us
+      </a>{' '}
+      to enable it.
+    </p>
+  );
+}
+
 export function AccessSummary({ organization }: { organization?: string }) {
   return (
     <div className="space-y-2 text-sm">

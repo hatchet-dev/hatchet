@@ -7,7 +7,7 @@ import {
   setupDefaults,
 } from './enrollment';
 import { EnrollmentProgress } from './progress';
-import { AccessSummary, EnrollmentCard } from './shared';
+import { AccessSummary, EnrollmentCard, EnrollmentDisabled } from './shared';
 import { SetupScreen } from '@/components/layout/setup-card';
 import { Button } from '@/components/v1/ui/button';
 import { Checkbox } from '@/components/v1/ui/checkbox';
@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import useControlPlane from '@/hooks/use-control-plane';
+import { useOrganizationEntitlements } from '@/hooks/use-organization-entitlements';
 import type { OrganizationForUser } from '@/lib/api/generated/control-plane/data-contracts';
 import { useUserUniverse } from '@/providers/user-universe';
 import { appRoutes } from '@/router';
@@ -162,6 +163,8 @@ function Approval({
     retry: false,
   });
   const selected = owners.find((org) => org.metadata.id === organization);
+  const { entitlements, isFetched } = useOrganizationEntitlements(organization);
+  const canEnroll = entitlements?.selfHostedEnrollment === true;
 
   function resetApproval() {
     setConfirmed(false);
@@ -172,7 +175,7 @@ function Approval({
   }
 
   async function approve(form: HTMLFormElement) {
-    if (pending || !selected || !key.data || !confirmed) {
+    if (pending || !selected || !canEnroll || !key.data || !confirmed) {
       return;
     }
     const input = enrollmentSchema.safeParse({
@@ -236,7 +239,9 @@ function Approval({
           size="sm"
           form="approve-installation"
           type="submit"
-          disabled={pending || !confirmed || !selected || nameTaken}
+          disabled={
+            pending || !confirmed || !selected || !canEnroll || nameTaken
+          }
         >
           {pending ? 'Approving…' : 'Approve and create token'}
         </Button>
@@ -275,6 +280,16 @@ function Approval({
                 ))}
               </SelectContent>
             </Select>
+            {selected &&
+              isFetched &&
+              !canEnroll &&
+              (entitlements ? (
+                <EnrollmentDisabled />
+              ) : (
+                <p role="alert">
+                  Couldn’t check enrollment access. Refresh to try again.
+                </p>
+              ))}
           </div>
           <div className="grid gap-2">
             <Label htmlFor="shardName">Shard name</Label>
@@ -356,6 +371,7 @@ function Approval({
             onCheckedChange={(value) => setConfirmed(value === true)}
             disabled={
               !selected ||
+              !canEnroll ||
               !shardName.trim() ||
               !key.data ||
               pending ||
