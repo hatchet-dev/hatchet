@@ -3,6 +3,7 @@ package v2
 
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
@@ -11,22 +12,33 @@ import (
 const DefaultNamespace = "default"
 
 type Repository interface {
+	Tenants() TenantRepository
 	Configs() ConfigRepository
+	Processes() ProcessRepository
 }
 
 type sharedRepository struct {
 	pool    *pgxpool.Pool
 	queries *sqlcv2.Queries
+	l       *zerolog.Logger
 }
 
 type repositoryImpl struct {
-	configs ConfigRepository
+	tenants   TenantRepository
+	configs   ConfigRepository
+	processes ProcessRepository
 }
 
-func NewRepository(pool *pgxpool.Pool) Repository {
-	shared := &sharedRepository{pool: pool, queries: sqlcv2.New()}
+func NewRepository(pool *pgxpool.Pool, l *zerolog.Logger, optIns OptIns) Repository {
+	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l}
 
-	return &repositoryImpl{configs: newConfigRepository(shared)}
+	return &repositoryImpl{
+		tenants:   &tenantRepository{optIns: optIns, l: l},
+		configs:   newConfigRepository(shared),
+		processes: newProcessRepository(shared),
+	}
 }
 
-func (r *repositoryImpl) Configs() ConfigRepository { return r.configs }
+func (r *repositoryImpl) Tenants() TenantRepository    { return r.tenants }
+func (r *repositoryImpl) Configs() ConfigRepository    { return r.configs }
+func (r *repositoryImpl) Processes() ProcessRepository { return r.processes }

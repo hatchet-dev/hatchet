@@ -664,6 +664,13 @@ WHERE
     "id" = @id::uuid
     AND "deletedAt" IS NULL;
 
+-- name: AnyTenantOptedInToV2 :one
+SELECT EXISTS (
+    SELECT 1
+    FROM "Tenant"
+    WHERE "v2OptedInAt" IS NOT NULL
+);
+
 -- name: DeleteTenant :one
 UPDATE "Tenant"
 SET "deletedAt" = NOW(),

@@ -190,6 +190,8 @@ type TenantRepository interface {
 
 	OptInToV2(ctx context.Context, id uuid.UUID) error
 
+	AnyOptedInToV2(ctx context.Context) (bool, error)
+
 	GetTenantUsageData(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.GetTenantUsageDataRow, error)
 
 	CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error)
@@ -1025,6 +1027,10 @@ func (r *tenantRepository) OptInToV2(ctx context.Context, id uuid.UUID) error {
 	}
 
 	return nil
+}
+
+func (r *tenantRepository) AnyOptedInToV2(ctx context.Context) (bool, error) {
+	return r.queries.AnyTenantOptedInToV2(ctx, r.pool.ForShared())
 }
 
 func (r *tenantRepository) GetTenantUsageData(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.GetTenantUsageDataRow, error) {

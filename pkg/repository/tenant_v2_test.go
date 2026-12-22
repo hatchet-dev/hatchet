@@ -22,7 +22,16 @@ func TestOptInToV2(t *testing.T) {
 	tenants := newTenantRepository(&sharedRepository{pool: fairpool.Ungated(pool), queries: queries}, time.Minute)
 	tenantID, otherTenantID := createLimitTestTenant(t, pool), createLimitTestTenant(t, pool)
 
+	anyOptedIn, err := tenants.AnyOptedInToV2(ctx)
+	require.NoError(t, err)
+	require.False(t, anyOptedIn)
+
 	require.NoError(t, tenants.OptInToV2(ctx, tenantID))
+
+	anyOptedIn, err = tenants.AnyOptedInToV2(ctx)
+	require.NoError(t, err)
+	require.True(t, anyOptedIn)
+
 	require.Error(t, tenants.OptInToV2(ctx, uuid.New()))
 
 	for id, want := range map[uuid.UUID]bool{tenantID: true, otherTenantID: false} {
