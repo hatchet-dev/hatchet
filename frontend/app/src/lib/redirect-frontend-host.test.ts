@@ -26,36 +26,12 @@ test('parseRedirectFrontendOrigin returns null for empty', () => {
 test('buildRedirectFrontendHref preserves path query and hash', () => {
   const origin = parseRedirectFrontendOrigin('https://cloud.hatchet.run');
   assert.ok(origin);
-  const loc = { pathname: '/t/foo/runs', search: '?q=1', hash: '#a' };
-  const expected = 'https://cloud.hatchet.run/t/foo/runs?q=1#a';
-  assert.equal(buildRedirectFrontendHref(origin, loc, null), expected);
-  assert.equal(buildRedirectFrontendHref(origin, loc, '/other'), expected);
-});
-
-test('buildRedirectFrontendHref uses the saved target on auth pages', () => {
-  const origin = parseRedirectFrontendOrigin('https://cloud.hatchet.run');
-  assert.ok(origin);
-  const loc = { pathname: '/auth/login', search: '', hash: '' };
-
-  assert.equal(
-    buildRedirectFrontendHref(origin, loc, '/cli/authorize?port=4567&state=s'),
-    'https://cloud.hatchet.run/cli/authorize?port=4567&state=s',
-  );
-  assert.equal(
-    buildRedirectFrontendHref(origin, loc, null),
-    'https://cloud.hatchet.run/auth/login',
-  );
-});
-
-test('buildRedirectFrontendHref never leaves the target origin', () => {
-  const origin = parseRedirectFrontendOrigin('https://cloud.hatchet.run');
-  assert.ok(origin);
-  const loc = { pathname: '/auth/login', search: '', hash: '' };
-
-  for (const saved of ['//evil.example/x', 'https://evil.example/x']) {
-    const href = buildRedirectFrontendHref(origin, loc, saved);
-    assert.equal(new URL(href).origin, origin.origin);
-  }
+  const href = buildRedirectFrontendHref(origin, {
+    pathname: '/t/foo/runs',
+    search: '?q=1',
+    hash: '#a',
+  });
+  assert.equal(href, 'https://cloud.hatchet.run/t/foo/runs?q=1#a');
 });
 
 test('domainRedirectSkipStorageKey is stable per origin', () => {
