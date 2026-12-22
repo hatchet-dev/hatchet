@@ -297,8 +297,6 @@ func TestMarkQueueItemsProcessedAssignsRestoredQueueItem(t *testing.T) {
 	assert.Equal(t, 0, queued)
 }
 
-// An evicted orchestrator resumes after its tasks ran, so its schedule timeout must not cancel
-// the run while it waits to be reassigned. Other tasks keep their schedule timeout.
 func TestRestoreEvictedTasksScheduleTimeout(t *testing.T) {
 	pool, cleanup := setupPostgresWithMigration(t)
 	t.Cleanup(cleanup)

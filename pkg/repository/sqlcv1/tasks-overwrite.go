@@ -1085,7 +1085,7 @@ WITH input AS (
     SELECT
         t.tenant_id, t.queue, t.id, t.inserted_at, t.external_id, t.action_id, t.step_id,
         t.workflow_id, t.workflow_run_id,
-        -- an orchestrator's schedule timeout only bounds the wait before its run starts
+        -- a resumed orchestrator's run has already started, so its schedule timeout no longer applies
         CURRENT_TIMESTAMP + convert_duration_to_interval(
             CASE WHEN t.is_dag_orchestrator THEN t.step_timeout ELSE t.schedule_timeout END
         ),
