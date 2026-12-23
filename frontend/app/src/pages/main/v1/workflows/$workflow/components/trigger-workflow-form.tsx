@@ -184,6 +184,27 @@ export function TriggerWorkflowForm({
     refetchInterval: 15_000,
   });
 
+  // The list holds at most 200 workflows and narrows with the search, so the
+  // selected workflow can be missing from it. The picker shows the raw id for
+  // a value that has no option.
+  const workflowOptions = useMemo(() => {
+    const listed = (workflowKeys?.rows ?? []).map((w) => ({
+      value: w.metadata.id,
+      label: w.name,
+    }));
+    const selectedName = selectedWorkflow?.workflow?.name;
+
+    if (
+      !selectedWorkflowId ||
+      !selectedName ||
+      listed.some((option) => option.value === selectedWorkflowId)
+    ) {
+      return listed;
+    }
+
+    return [{ value: selectedWorkflowId, label: selectedName }, ...listed];
+  }, [workflowKeys, selectedWorkflow, selectedWorkflowId]);
+
   const jsonSchema = selectedWorkflow?.inputJsonSchema;
   const hasJsonSchema = hasFormFields(jsonSchema);
 
@@ -424,10 +445,7 @@ export function TriggerWorkflowForm({
             setInputMode('editor');
           }}
           title="Select Workflow"
-          options={workflowKeys?.rows?.map((w) => ({
-            value: w.metadata.id,
-            label: w.name,
-          }))}
+          options={workflowOptions}
           type={ToolbarType.Radio}
           icon={
             <BiDownArrowCircle className="mr-2 h-5 w-5 text-gray-700 dark:text-gray-300" />

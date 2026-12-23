@@ -1,6 +1,7 @@
-import { useRunsContext } from '../workflow-runs-v1/hooks/runs-provider';
-import { useRunsTableFilters } from '../workflow-runs-v1/hooks/use-runs-table-filters';
-import { useToolbarFilters } from '../workflow-runs-v1/hooks/use-toolbar-filters';
+import {
+  useInMemoryCopyOfRunsFilters,
+  useRunsContext,
+} from '../workflow-runs-v1/hooks/runs-provider';
 import { useToast } from '@/components/v1/hooks/use-toast';
 import type { IDGetter } from '@/components/v1/molecules/data-table/data-table';
 import type { DataTableOptionsContentProps } from '@/components/v1/molecules/data-table/data-table-options';
@@ -236,21 +237,11 @@ function ConfirmActionOnFilter<TData extends IDGetter<TData>>({
 >) {
   const { handleTaskRunAction } = useTaskRunActions();
   const {
-    tableKey,
-    initialWorkflowIds,
-    filterVisibility,
     actions: { setIsActionModalOpen },
   } = useRunsContext();
 
-  const formFilters = useRunsTableFilters(
-    tableKey,
-    { workflowIds: initialWorkflowIds },
-    { keepChangesInMemory: true },
-  );
-  const formToolbarFilters = useToolbarFilters({
-    filterVisibility,
-    filterActions: formFilters,
-  });
+  const { filters: formFilters, toolbarFilters: formToolbarFilters } =
+    useInMemoryCopyOfRunsFilters();
   const formTable = useReactTable({
     data: noRows,
     columns: table.options.columns,

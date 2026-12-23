@@ -399,3 +399,22 @@ export const useRunsContext = () => {
 
   return context;
 };
+
+// This lives here and not next to the cancel and replay form because that
+// file is imported by the data table, and importing the filter hooks from it
+// directly makes an import cycle that fails at load.
+export const useInMemoryCopyOfRunsFilters = () => {
+  const { tableKey, initialWorkflowIds, filterVisibility } = useRunsContext();
+
+  const filters = useRunsTableFilters(
+    tableKey,
+    { workflowIds: initialWorkflowIds },
+    { keepChangesInMemory: true },
+  );
+  const toolbarFilters = useToolbarFilters({
+    filterVisibility,
+    filterActions: filters,
+  });
+
+  return { filters, toolbarFilters };
+};
