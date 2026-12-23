@@ -362,10 +362,14 @@ export interface TasksFilter {
 
 export interface CancelTasksResponse {
   cancelledTasks: string[];
+  /** Set when the request used a filter: the run that cancels the matching tasks in the background. */
+  bulkActionRunExternalId?: string | undefined;
 }
 
 export interface ReplayTasksResponse {
   replayedTasks: string[];
+  /** Set when the request used a filter: the run that replays the matching tasks in the background. */
+  bulkActionRunExternalId?: string | undefined;
 }
 
 export interface TriggerWorkflowRunRequest {
@@ -1044,13 +1048,16 @@ export const TasksFilter: MessageFns<TasksFilter> = {
 };
 
 function createBaseCancelTasksResponse(): CancelTasksResponse {
-  return { cancelledTasks: [] };
+  return { cancelledTasks: [], bulkActionRunExternalId: undefined };
 }
 
 export const CancelTasksResponse: MessageFns<CancelTasksResponse> = {
   encode(message: CancelTasksResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     for (const v of message.cancelledTasks) {
       writer.uint32(10).string(v!);
+    }
+    if (message.bulkActionRunExternalId !== undefined) {
+      writer.uint32(18).string(message.bulkActionRunExternalId);
     }
     return writer;
   },
@@ -1070,6 +1077,14 @@ export const CancelTasksResponse: MessageFns<CancelTasksResponse> = {
           message.cancelledTasks.push(reader.string());
           continue;
         }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.bulkActionRunExternalId = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1086,6 +1101,11 @@ export const CancelTasksResponse: MessageFns<CancelTasksResponse> = {
         : globalThis.Array.isArray(object?.cancelled_tasks)
         ? object.cancelled_tasks.map((e: any) => globalThis.String(e))
         : [],
+      bulkActionRunExternalId: isSet(object.bulkActionRunExternalId)
+        ? globalThis.String(object.bulkActionRunExternalId)
+        : isSet(object.bulk_action_run_external_id)
+        ? globalThis.String(object.bulk_action_run_external_id)
+        : undefined,
     };
   },
 
@@ -1093,6 +1113,9 @@ export const CancelTasksResponse: MessageFns<CancelTasksResponse> = {
     const obj: any = {};
     if (message.cancelledTasks?.length) {
       obj.cancelledTasks = message.cancelledTasks;
+    }
+    if (message.bulkActionRunExternalId !== undefined) {
+      obj.bulkActionRunExternalId = message.bulkActionRunExternalId;
     }
     return obj;
   },
@@ -1103,18 +1126,22 @@ export const CancelTasksResponse: MessageFns<CancelTasksResponse> = {
   fromPartial(object: DeepPartial<CancelTasksResponse>): CancelTasksResponse {
     const message = createBaseCancelTasksResponse();
     message.cancelledTasks = object.cancelledTasks?.map((e) => e) || [];
+    message.bulkActionRunExternalId = object.bulkActionRunExternalId ?? undefined;
     return message;
   },
 };
 
 function createBaseReplayTasksResponse(): ReplayTasksResponse {
-  return { replayedTasks: [] };
+  return { replayedTasks: [], bulkActionRunExternalId: undefined };
 }
 
 export const ReplayTasksResponse: MessageFns<ReplayTasksResponse> = {
   encode(message: ReplayTasksResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     for (const v of message.replayedTasks) {
       writer.uint32(10).string(v!);
+    }
+    if (message.bulkActionRunExternalId !== undefined) {
+      writer.uint32(18).string(message.bulkActionRunExternalId);
     }
     return writer;
   },
@@ -1134,6 +1161,14 @@ export const ReplayTasksResponse: MessageFns<ReplayTasksResponse> = {
           message.replayedTasks.push(reader.string());
           continue;
         }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.bulkActionRunExternalId = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1150,6 +1185,11 @@ export const ReplayTasksResponse: MessageFns<ReplayTasksResponse> = {
         : globalThis.Array.isArray(object?.replayed_tasks)
         ? object.replayed_tasks.map((e: any) => globalThis.String(e))
         : [],
+      bulkActionRunExternalId: isSet(object.bulkActionRunExternalId)
+        ? globalThis.String(object.bulkActionRunExternalId)
+        : isSet(object.bulk_action_run_external_id)
+        ? globalThis.String(object.bulk_action_run_external_id)
+        : undefined,
     };
   },
 
@@ -1157,6 +1197,9 @@ export const ReplayTasksResponse: MessageFns<ReplayTasksResponse> = {
     const obj: any = {};
     if (message.replayedTasks?.length) {
       obj.replayedTasks = message.replayedTasks;
+    }
+    if (message.bulkActionRunExternalId !== undefined) {
+      obj.bulkActionRunExternalId = message.bulkActionRunExternalId;
     }
     return obj;
   },
@@ -1167,6 +1210,7 @@ export const ReplayTasksResponse: MessageFns<ReplayTasksResponse> = {
   fromPartial(object: DeepPartial<ReplayTasksResponse>): ReplayTasksResponse {
     const message = createBaseReplayTasksResponse();
     message.replayedTasks = object.replayedTasks?.map((e) => e) || [];
+    message.bulkActionRunExternalId = object.bulkActionRunExternalId ?? undefined;
     return message;
   },
 };

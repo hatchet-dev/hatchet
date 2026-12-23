@@ -161,16 +161,18 @@ class DurableTaskCompleteMemoRequest(_message.Message):
     def __init__(self, ref: _Optional[_Union[DurableEventLogEntryRef, _Mapping]] = ..., payload: _Optional[bytes] = ..., memo_key: _Optional[bytes] = ...) -> None: ...
 
 class DurableTaskMemoRequest(_message.Message):
-    __slots__ = ("invocation_count", "durable_task_external_id", "key", "payload")
+    __slots__ = ("invocation_count", "durable_task_external_id", "key", "payload", "label")
     INVOCATION_COUNT_FIELD_NUMBER: _ClassVar[int]
     DURABLE_TASK_EXTERNAL_ID_FIELD_NUMBER: _ClassVar[int]
     KEY_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_FIELD_NUMBER: _ClassVar[int]
+    LABEL_FIELD_NUMBER: _ClassVar[int]
     invocation_count: int
     durable_task_external_id: str
     key: bytes
     payload: bytes
-    def __init__(self, invocation_count: _Optional[int] = ..., durable_task_external_id: _Optional[str] = ..., key: _Optional[bytes] = ..., payload: _Optional[bytes] = ...) -> None: ...
+    label: str
+    def __init__(self, invocation_count: _Optional[int] = ..., durable_task_external_id: _Optional[str] = ..., key: _Optional[bytes] = ..., payload: _Optional[bytes] = ..., label: _Optional[str] = ...) -> None: ...
 
 class DurableTaskTriggerRunsRequest(_message.Message):
     __slots__ = ("invocation_count", "durable_task_external_id", "trigger_opts")

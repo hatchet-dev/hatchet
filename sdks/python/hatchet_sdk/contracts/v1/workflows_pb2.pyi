@@ -128,16 +128,20 @@ class TasksFilter(_message.Message):
     def __init__(self, statuses: _Optional[_Iterable[str]] = ..., since: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., until: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., workflow_ids: _Optional[_Iterable[str]] = ..., additional_metadata: _Optional[_Iterable[str]] = ..., additional_metadata_operator: _Optional[_Union[AdditionalMetadataOperator, str]] = ..., running_filter: _Optional[_Union[RunningFilter, str]] = ..., idempotency_keys: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class CancelTasksResponse(_message.Message):
-    __slots__ = ("cancelled_tasks",)
+    __slots__ = ("cancelled_tasks", "bulk_action_run_external_id")
     CANCELLED_TASKS_FIELD_NUMBER: _ClassVar[int]
+    BULK_ACTION_RUN_EXTERNAL_ID_FIELD_NUMBER: _ClassVar[int]
     cancelled_tasks: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, cancelled_tasks: _Optional[_Iterable[str]] = ...) -> None: ...
+    bulk_action_run_external_id: str
+    def __init__(self, cancelled_tasks: _Optional[_Iterable[str]] = ..., bulk_action_run_external_id: _Optional[str] = ...) -> None: ...
 
 class ReplayTasksResponse(_message.Message):
-    __slots__ = ("replayed_tasks",)
+    __slots__ = ("replayed_tasks", "bulk_action_run_external_id")
     REPLAYED_TASKS_FIELD_NUMBER: _ClassVar[int]
+    BULK_ACTION_RUN_EXTERNAL_ID_FIELD_NUMBER: _ClassVar[int]
     replayed_tasks: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, replayed_tasks: _Optional[_Iterable[str]] = ...) -> None: ...
+    bulk_action_run_external_id: str
+    def __init__(self, replayed_tasks: _Optional[_Iterable[str]] = ..., bulk_action_run_external_id: _Optional[str] = ...) -> None: ...
 
 class TriggerWorkflowRunRequest(_message.Message):
     __slots__ = ("workflow_name", "input", "additional_metadata", "priority", "desired_worker_labels")
