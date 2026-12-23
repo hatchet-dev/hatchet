@@ -107,6 +107,7 @@ export function RunsTable({
 
   const {
     filters,
+    initialWorkflowIds,
     toolbarFilters,
     tableRows,
     numPages,
@@ -257,7 +258,9 @@ export function RunsTable({
       <Toaster />
 
       <TriggerWorkflowForm
-        defaultWorkflow={undefined}
+        defaultWorkflowId={
+          initialWorkflowIds?.length === 1 ? initialWorkflowIds[0] : undefined
+        }
         show={showTriggerWorkflow}
         onClose={() => setShowTriggerWorkflow(false)}
       />
