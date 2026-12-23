@@ -203,16 +203,6 @@ FROM
 WHERE
     tenant_id = @tenantId::uuid;
 
--- name: GetTaskByIdInsertedAt :one
--- insertedAt has to be a parameter. Reading it from v1_lookup_table in this statement locks every
--- partition of v1_task, because the value is only known after the locks are taken.
-SELECT *
-FROM v1_task
-WHERE
-    id = @id::bigint
-    AND inserted_at = @insertedAt::timestamptz
-    AND tenant_id = @tenantId::uuid;
-
 -- name: LookupExternalIds :many
 SELECT
     *

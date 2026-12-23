@@ -1646,6 +1646,24 @@ func (q *Queries) FlattenExternalIds(ctx context.Context, db DBTX, arg FlattenEx
 	return items, nil
 }
 
+func (q *Queries) GetTaskByIdInsertedAt(ctx context.Context, db DBTX, id int64, insertedAt pgtype.Timestamptz) (*FlattenExternalIdsRow, error) {
+	rows, err := db.Query(ctx, listFlattenedTasks, forceCustomPlan, []int64{id}, []pgtype.Timestamptz{insertedAt}, insertedAt, insertedAt)
+	if err != nil {
+		return nil, err
+	}
+
+	tasks, err := appendFlattenExternalIdsRows(nil, rows)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(tasks) == 0 {
+		return nil, pgx.ErrNoRows
+	}
+
+	return tasks[0], nil
+}
+
 func appendFlattenExternalIdsRows(items []*FlattenExternalIdsRow, rows pgx.Rows) ([]*FlattenExternalIdsRow, error) {
 	defer rows.Close()
 	for rows.Next() {
