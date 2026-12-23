@@ -1,8 +1,11 @@
 import { useRunsContext } from '../workflow-runs-v1/hooks/runs-provider';
+import { useRunsTableFilters } from '../workflow-runs-v1/hooks/use-runs-table-filters';
+import { useToolbarFilters } from '../workflow-runs-v1/hooks/use-toolbar-filters';
 import { useToast } from '@/components/v1/hooks/use-toast';
 import type { IDGetter } from '@/components/v1/molecules/data-table/data-table';
 import type { DataTableOptionsContentProps } from '@/components/v1/molecules/data-table/data-table-options';
 import { DataTableOptionsContent } from '@/components/v1/molecules/data-table/data-table-options';
+import { RetentionUpgradeDialog } from '@/components/v1/retention-upgrade-dialog';
 import { Button } from '@/components/v1/ui/button';
 import {
   DialogTitle,
@@ -24,6 +27,7 @@ import { useApiError } from '@/lib/hooks';
 import { cn } from '@/lib/utils';
 import { XCircleIcon } from '@heroicons/react/24/outline';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { getCoreRowModel, useReactTable } from '@tanstack/react-table';
 import { capitalize } from 'lodash';
 import { Repeat1 } from 'lucide-react';
 import { useCallback } from 'react';
@@ -213,35 +217,111 @@ const CancelByExternalIdsContent = ({ label, params }: ModalContentProps) => {
   );
 };
 
-function ModalContent<TData extends IDGetter<TData>>({
+const noRows: never[] = [];
+
+// The filters start as a copy of the runs table's filters. Changing them here
+// must not change the runs table, so the copy is never written to the URL.
+function ConfirmActionOnFilter<TData extends IDGetter<TData>>({
+  actionType,
   label,
-  params,
   table,
   columnKeyToName,
-  filters,
   hiddenFilters,
-}: ModalContentProps & DataTableOptionsContentProps<TData>) {
-  if (params.externalIds?.length) {
-    return <CancelByExternalIdsContent label={label} params={params} />;
-  } else if (params.filter) {
-    return (
+}: {
+  actionType: ActionType;
+  label: string;
+} & Pick<
+  DataTableOptionsContentProps<TData>,
+  'table' | 'columnKeyToName' | 'hiddenFilters'
+>) {
+  const { handleTaskRunAction } = useTaskRunActions();
+  const {
+    tableKey,
+    initialWorkflowIds,
+    filterVisibility,
+    actions: { setIsActionModalOpen },
+  } = useRunsContext();
+
+  const formFilters = useRunsTableFilters(
+    tableKey,
+    { workflowIds: initialWorkflowIds },
+    { keepChangesInMemory: true },
+  );
+  const formToolbarFilters = useToolbarFilters({
+    filterVisibility,
+    filterActions: formFilters,
+  });
+  const formTable = useReactTable({
+    data: noRows,
+    columns: table.options.columns,
+    state: { columnFilters: formFilters.columnFilters },
+    onColumnFiltersChange: (updaterOrValue) =>
+      formFilters.setColumnFilters(
+        typeof updaterOrValue === 'function'
+          ? updaterOrValue(formFilters.columnFilters)
+          : updaterOrValue,
+      ),
+    getCoreRowModel: getCoreRowModel(),
+    manualFiltering: true,
+  });
+
+  return (
+    <ConfirmActionLayout
+      onConfirm={() =>
+        handleTaskRunAction({ actionType, filter: formFilters.apiFilters })
+      }
+      onClose={() => setIsActionModalOpen(false)}
+    >
       <div className="space-y-6">
         <p className="text-sm text-muted-foreground">
           Confirm to {label.toLowerCase()} all runs matching the following
           filters:
         </p>
         <DataTableOptionsContent
-          table={table}
-          filters={filters}
+          table={formTable}
+          filters={formToolbarFilters}
           columnKeyToName={columnKeyToName}
           hiddenFilters={hiddenFilters}
           showColumnVisibility={false}
         />
       </div>
-    );
-  } else {
-    throw new Error(`Unhandled case: ${params}`);
-  }
+      <RetentionUpgradeDialog
+        attempt={formFilters.retentionGate.attempt}
+        retentionPeriod={formFilters.retentionPeriod}
+        onClose={formFilters.retentionGate.close}
+      />
+    </ConfirmActionLayout>
+  );
+}
+
+function ConfirmActionLayout({
+  children,
+  onConfirm,
+  onClose,
+}: {
+  children: React.ReactNode;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col space-y-4">
+      <div className="text-sm text-muted-foreground">{children}</div>
+
+      <div className="flex flex-row items-center justify-end gap-3 border-t pt-4">
+        <Button onClick={onClose} variant="outline">
+          Close
+        </Button>
+        <Button
+          onClick={() => {
+            onConfirm();
+            onClose();
+          }}
+        >
+          Confirm
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 export function ConfirmActionModal<TData extends IDGetter<TData>>({
@@ -249,9 +329,12 @@ export function ConfirmActionModal<TData extends IDGetter<TData>>({
   params,
   table,
   columnKeyToName,
-  filters,
   hiddenFilters,
-}: ConfirmActionModalProps & DataTableOptionsContentProps<TData>) {
+}: ConfirmActionModalProps &
+  Pick<
+    DataTableOptionsContentProps<TData>,
+    'table' | 'columnKeyToName' | 'hiddenFilters'
+  >) {
   const label = actionTypeToLabel(actionType);
   const { handleTaskRunAction } = useTaskRunActions();
   const {
@@ -268,41 +351,27 @@ export function ConfirmActionModal<TData extends IDGetter<TData>>({
           </div>
         </DialogHeader>
 
-        <div className="flex flex-col space-y-4">
-          <div className="text-sm text-muted-foreground">
-            <ModalContent
-              label={label}
-              params={params}
-              table={table}
-              filters={filters}
-              columnKeyToName={columnKeyToName}
-              hiddenFilters={hiddenFilters}
-              showColumnVisibility={false}
-            />
-          </div>
-
-          <div className="flex flex-row items-center justify-end gap-3 border-t pt-4">
-            <Button
-              onClick={() => {
-                setIsActionModalOpen(false);
-              }}
-              variant="outline"
-            >
-              Close
-            </Button>
-            <Button
-              onClick={() => {
-                handleTaskRunAction({
-                  ...params,
-                  actionType,
-                });
-                setIsActionModalOpen(false);
-              }}
-            >
-              Confirm
-            </Button>
-          </div>
-        </div>
+        {params.externalIds?.length ? (
+          <ConfirmActionLayout
+            onConfirm={() =>
+              handleTaskRunAction({
+                actionType,
+                externalIds: params.externalIds,
+              })
+            }
+            onClose={() => setIsActionModalOpen(false)}
+          >
+            <CancelByExternalIdsContent label={label} params={params} />
+          </ConfirmActionLayout>
+        ) : (
+          <ConfirmActionOnFilter
+            actionType={actionType}
+            label={label}
+            table={table}
+            columnKeyToName={columnKeyToName}
+            hiddenFilters={hiddenFilters}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

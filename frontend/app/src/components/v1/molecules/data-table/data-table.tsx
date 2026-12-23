@@ -263,9 +263,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
               params={tableActions.actionModalParams}
               table={table}
               columnKeyToName={columnKeyToName}
-              filters={filters}
               hiddenFilters={[flattenDAGsKey]}
-              showColumnVisibility={false}
             />
           )}
           {(leftActions || rightActions || searchBar || filters.length > 0) && (

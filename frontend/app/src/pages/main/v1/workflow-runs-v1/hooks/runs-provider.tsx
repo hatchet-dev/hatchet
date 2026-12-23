@@ -76,6 +76,9 @@ type RunsContextType = {
     setShowQueueMetrics: (show: boolean) => void;
   };
   filters: ReturnType<typeof useRunsTableFilters>;
+  tableKey: string;
+  initialWorkflowIds?: string[];
+  filterVisibility: Record<string, boolean>;
   toolbarFilters: ReturnType<typeof useToolbarFilters>;
   tableRows: V1TaskSummary[];
   selectedRuns: V1TaskSummary[];
@@ -190,8 +193,10 @@ export const RunsProvider = ({
   const effectiveHideCancelAndReplayButtons =
     hideCancelAndReplayButtons || !canWrite;
 
+  const initialWorkflowIds = workflowId ? [workflowId] : runFilterWorkflowIds;
+
   const filters = useRunsTableFilters(tableKey, {
-    workflowIds: workflowId ? [workflowId] : runFilterWorkflowIds,
+    workflowIds: initialWorkflowIds,
   });
 
   const toolbarFilters = useToolbarFilters({
@@ -286,6 +291,9 @@ export const RunsProvider = ({
   const value = useMemo<RunsContextType>(
     () => ({
       filters,
+      tableKey,
+      initialWorkflowIds,
+      filterVisibility,
       toolbarFilters,
       tableRows,
       selectedRuns,
@@ -333,6 +341,9 @@ export const RunsProvider = ({
     }),
     [
       filters,
+      tableKey,
+      initialWorkflowIds,
+      filterVisibility,
       toolbarFilters,
       tableRows,
       selectedRuns,

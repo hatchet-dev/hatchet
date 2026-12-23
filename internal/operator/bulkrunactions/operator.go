@@ -265,7 +265,20 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 	listWindow := initialListWindow
 
 	for pageNumber := 0; ; pageNumber++ {
-		page, err := operator.Memo(ctx, durable, fmt.Sprintf("filter_page_%d", pageNumber), func() (filterPage, error) {
+		// The last page only finds that the whole range is listed, so it has no label and the dashboard hides it.
+		pageLabel := ""
+
+		if !hasListedWholeRange(parsedAction.filter, listedAfterRun) {
+			listedBefore := parsedAction.filter.Until.AsTime()
+
+			if listedAfterRun != nil {
+				listedBefore = time.UnixMicro(listedAfterRun.InsertedAtUnixMicros)
+			}
+
+			pageLabel = fmt.Sprintf("%s runs created before %s (%d runs so far)", parsedAction.presentParticiple, listedBefore.UTC().Format(time.RFC3339), runCount)
+		}
+
+		page, err := operator.Memo(ctx, durable, fmt.Sprintf("filter_page_%d", pageNumber), pageLabel, func() (filterPage, error) {
 			if hasListedWholeRange(parsedAction.filter, listedAfterRun) {
 				return filterPage{}, nil
 			}
@@ -315,7 +328,7 @@ func (o *Operator) waitForRunToFinish(ctx context.Context, durable operator.Dura
 		}
 
 		// The result is memoized because it decides how many sleeps a resumed invocation has to repeat.
-		hasFinished, err := operator.Memo(ctx, durable, fmt.Sprintf("filter_page_%d_finished_check_%d", pageNumber, check), func() (bool, error) {
+		hasFinished, err := operator.Memo(ctx, durable, fmt.Sprintf("filter_page_%d_finished_check_%d", pageNumber, check), "", func() (bool, error) {
 			return o.runActions.HasRunFinished(ctx, o.TenantId(), externalId)
 		})
 
@@ -334,9 +347,11 @@ func (o *Operator) waitForRunToFinish(ctx context.Context, durable operator.Dura
 }
 
 type bulkAction struct {
-	filter    *v1.TasksFilter
-	pageSize  int
-	actOnRuns func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) (lastCancelledRunExternalId *uuid.UUID, err error)
+	filter   *v1.TasksFilter
+	pageSize int
+	// presentParticiple starts the label of each page in the dashboard, e.g. "Cancelling runs created before ... (10000 runs so far)".
+	presentParticiple string
+	actOnRuns         func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) (lastCancelledRunExternalId *uuid.UUID, err error)
 }
 
 func (o *Operator) parseBulkAction(action *contracts.AssignedAction) (bulkAction, error) {
@@ -361,14 +376,16 @@ func (o *Operator) parseBulkAction(action *contracts.AssignedAction) (bulkAction
 	switch action.ActionId {
 	case repository.BulkCancelActionId:
 		return bulkAction{
-			filter:    filter,
-			pageSize:  cancelPageSize,
-			actOnRuns: o.runActions.CancelRunsByExternalIds,
+			filter:            filter,
+			pageSize:          cancelPageSize,
+			presentParticiple: "Cancelling",
+			actOnRuns:         o.runActions.CancelRunsByExternalIds,
 		}, nil
 	case repository.BulkReplayActionId:
 		return bulkAction{
-			filter:   filter,
-			pageSize: replayPageSize,
+			filter:            filter,
+			pageSize:          replayPageSize,
+			presentParticiple: "Replaying",
 			actOnRuns: func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) (*uuid.UUID, error) {
 				return nil, o.runActions.ReplayRunsByExternalIds(ctx, tenantId, externalIds)
 			},

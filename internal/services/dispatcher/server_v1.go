@@ -1248,6 +1248,7 @@ func (d *DispatcherServiceImpl) handleMemo(
 		Memo: &v1.IngestMemoOpts{
 			Payload: req.Payload,
 			MemoKey: req.Key,
+			Label:   req.Label,
 		},
 	})
 

@@ -8,11 +8,12 @@ import (
 	v1 "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 )
 
-func Memo[T any](ctx context.Context, durable DurableChannel, key string, compute func() (T, error)) (T, error) {
+// Memo with an empty label is not shown in the dashboard.
+func Memo[T any](ctx context.Context, durable DurableChannel, key string, label string, compute func() (T, error)) (T, error) {
 	var zero T
 
 	err := durable.Send(ctx, &v1.DurableTaskRequest{
-		Message: &v1.DurableTaskRequest_Memo{Memo: &v1.DurableTaskMemoRequest{Key: []byte(key)}},
+		Message: &v1.DurableTaskRequest_Memo{Memo: &v1.DurableTaskMemoRequest{Key: []byte(key), Label: &label}},
 	})
 
 	if err != nil {
