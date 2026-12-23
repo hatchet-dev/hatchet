@@ -203,18 +203,15 @@ FROM
 WHERE
     tenant_id = @tenantId::uuid;
 
--- name: GetTaskByExternalId :one
--- Resolve the task key before reading v1_task. Joining the lookup row directly
--- is planned as a merge across every daily partition.
-SELECT t.*
-FROM v1_task t
-WHERE (t.id, t.inserted_at) = (
-    SELECT l.task_id, l.inserted_at
-    FROM v1_lookup_table l
-    WHERE
-        l.external_id = @externalId::uuid
-        AND l.tenant_id = @tenantId::uuid
-);
+-- name: GetTaskByIdInsertedAt :one
+-- insertedAt has to be a parameter. Reading it from v1_lookup_table in this statement locks every
+-- partition of v1_task, because the value is only known after the locks are taken.
+SELECT *
+FROM v1_task
+WHERE
+    id = @id::bigint
+    AND inserted_at = @insertedAt::timestamptz
+    AND tenant_id = @tenantId::uuid;
 
 -- name: LookupExternalIds :many
 SELECT
@@ -1670,30 +1667,35 @@ WHERE (task_id, task_inserted_at, retry_count) IN (
 );
 
 -- name: CleanupV1ConcurrencySlot :execresult
-WITH locked_cs AS (
+-- Tasks are only removed by dropping the oldest partitions of v1_task and their ids only increase, so
+-- a slot whose task id is below the lowest remaining one has lost its task. Checking each slot against
+-- v1_task instead reads the whole table, and the snapshot that holds open stops vacuum from removing
+-- dead outbox messages.
+WITH slots_without_task AS (
     SELECT cs.task_id, cs.task_inserted_at, cs.task_retry_count
     FROM v1_concurrency_slot cs
-    WHERE
-        NOT EXISTS (
-            SELECT 1
-            FROM v1_task vt
-            WHERE cs.task_id = vt.id
-                AND cs.task_inserted_at = vt.inserted_at
-        )
-        OR EXISTS (
-            SELECT 1
-            FROM "Tenant" t
-            WHERE t."id" = cs.tenant_id
-                AND t."deletedAt" IS NOT NULL
-        )
+    WHERE cs.task_id < (SELECT MIN(id) FROM v1_task)
     ORDER BY cs.task_id, cs.task_inserted_at, cs.task_retry_count, cs.strategy_id
+    LIMIT @batchSize::int
+    FOR UPDATE SKIP LOCKED
+), slots_of_deleted_tenants AS (
+    SELECT cs.task_id, cs.task_inserted_at, cs.task_retry_count
+    FROM v1_concurrency_slot cs
+    -- a join on "Tenant" is planned as a seq scan of v1_concurrency_slot
+    WHERE cs.tenant_id = ANY(ARRAY(SELECT t."id" FROM "Tenant" t WHERE t."deletedAt" IS NOT NULL))
+    ORDER BY cs.tenant_id, cs.strategy_id, cs.key, cs.sort_id
     LIMIT @batchSize::int
     FOR UPDATE SKIP LOCKED
 )
 DELETE FROM v1_concurrency_slot
 WHERE (task_id, task_inserted_at, task_retry_count) IN (
     SELECT task_id, task_inserted_at, task_retry_count
-    FROM locked_cs
+    FROM slots_without_task
+
+    UNION ALL
+
+    SELECT task_id, task_inserted_at, task_retry_count
+    FROM slots_of_deleted_tenants
 );
 
 -- name: GetTenantTaskStats :many

@@ -369,6 +369,7 @@ WITH locked_tasks AS (
     WHERE
         id = ANY($2::bigint[])
         AND tenant_id = $1::uuid
+        AND inserted_at >= $12::timestamptz
     -- order by the task id to get a stable lock order
     ORDER BY
         id
@@ -457,6 +458,7 @@ type CreateTaskEventsParams struct {
 	Childexternalids      []uuid.UUID          `json:"childexternalids"`
 	Payloadreferenceids   []uuid.UUID          `json:"payloadreferenceids"`
 	Payloadinlinecontents [][]byte             `json:"payloadinlinecontents"`
+	Mininsertedat         pgtype.Timestamptz   `json:"mininsertedat"`
 }
 
 func (q *Queries) CreateTaskEvents(ctx context.Context, db DBTX, arg CreateTaskEventsParams) error {
@@ -474,6 +476,7 @@ func (q *Queries) CreateTaskEvents(ctx context.Context, db DBTX, arg CreateTaskE
 		arg.Childexternalids,
 		arg.Payloadreferenceids,
 		arg.Payloadinlinecontents,
+		arg.Mininsertedat,
 	)
 
 	return err

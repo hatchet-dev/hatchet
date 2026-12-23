@@ -168,33 +168,38 @@ func (q *Queries) CheckLastAutovacuumForPartitionedTablesCoreDB(ctx context.Cont
 }
 
 const cleanupV1ConcurrencySlot = `-- name: CleanupV1ConcurrencySlot :execresult
-WITH locked_cs AS (
+WITH slots_without_task AS (
     SELECT cs.task_id, cs.task_inserted_at, cs.task_retry_count
     FROM v1_concurrency_slot cs
-    WHERE
-        NOT EXISTS (
-            SELECT 1
-            FROM v1_task vt
-            WHERE cs.task_id = vt.id
-                AND cs.task_inserted_at = vt.inserted_at
-        )
-        OR EXISTS (
-            SELECT 1
-            FROM "Tenant" t
-            WHERE t."id" = cs.tenant_id
-                AND t."deletedAt" IS NOT NULL
-        )
+    WHERE cs.task_id < (SELECT MIN(id) FROM v1_task)
     ORDER BY cs.task_id, cs.task_inserted_at, cs.task_retry_count, cs.strategy_id
+    LIMIT $1::int
+    FOR UPDATE SKIP LOCKED
+), slots_of_deleted_tenants AS (
+    SELECT cs.task_id, cs.task_inserted_at, cs.task_retry_count
+    FROM v1_concurrency_slot cs
+    -- a join on "Tenant" is planned as a seq scan of v1_concurrency_slot
+    WHERE cs.tenant_id = ANY(ARRAY(SELECT t."id" FROM "Tenant" t WHERE t."deletedAt" IS NOT NULL))
+    ORDER BY cs.tenant_id, cs.strategy_id, cs.key, cs.sort_id
     LIMIT $1::int
     FOR UPDATE SKIP LOCKED
 )
 DELETE FROM v1_concurrency_slot
 WHERE (task_id, task_inserted_at, task_retry_count) IN (
     SELECT task_id, task_inserted_at, task_retry_count
-    FROM locked_cs
+    FROM slots_without_task
+
+    UNION ALL
+
+    SELECT task_id, task_inserted_at, task_retry_count
+    FROM slots_of_deleted_tenants
 )
 `
 
+// Tasks are only removed by dropping the oldest partitions of v1_task and their ids only increase, so
+// a slot whose task id is below the lowest remaining one has lost its task. Checking each slot against
+// v1_task instead reads the whole table, and the snapshot that holds open stops vacuum from removing
+// dead outbox messages.
 func (q *Queries) CleanupV1ConcurrencySlot(ctx context.Context, db DBTX, batchsize int32) (pgconn.CommandTag, error) {
 	return db.Exec(ctx, cleanupV1ConcurrencySlot, batchsize)
 }
@@ -1103,27 +1108,25 @@ func (q *Queries) FindOldestTask(ctx context.Context, db DBTX) (*V1Task, error) 
 	return &i, err
 }
 
-const getTaskByExternalId = `-- name: GetTaskByExternalId :one
-SELECT t.id, t.inserted_at, t.tenant_id, t.queue, t.action_id, t.step_id, t.step_readable_id, t.workflow_id, t.workflow_version_id, t.workflow_run_id, t.schedule_timeout, t.step_timeout, t.priority, t.sticky, t.desired_worker_id, t.external_id, t.display_name, t.input, t.retry_count, t.internal_retry_count, t.app_retry_count, t.step_index, t.additional_metadata, t.dag_id, t.dag_inserted_at, t.parent_task_external_id, t.parent_task_id, t.parent_task_inserted_at, t.child_index, t.child_key, t.initial_state, t.initial_state_reason, t.concurrency_parent_strategy_ids, t.concurrency_strategy_ids, t.concurrency_keys, t.batch_key, t.retry_backoff_factor, t.retry_max_backoff, t.is_durable, t.desired_worker_label, t.triggering_event_external_id, t.triggering_event_key, t.idempotency_key, t.is_dag_orchestrator, t.concurrency_max_runs, t.payload_reference_id, t.triggers, t.dag_parent_task_run_ids, t.child_task_desired_worker_labels, t.task_input_payload_version, t.max_reassignments_allowed, t.auth_context
-FROM v1_task t
-WHERE (t.id, t.inserted_at) = (
-    SELECT l.task_id, l.inserted_at
-    FROM v1_lookup_table l
-    WHERE
-        l.external_id = $1::uuid
-        AND l.tenant_id = $2::uuid
-)
+const getTaskByIdInsertedAt = `-- name: GetTaskByIdInsertedAt :one
+SELECT id, inserted_at, tenant_id, queue, action_id, step_id, step_readable_id, workflow_id, workflow_version_id, workflow_run_id, schedule_timeout, step_timeout, priority, sticky, desired_worker_id, external_id, display_name, input, retry_count, internal_retry_count, app_retry_count, step_index, additional_metadata, dag_id, dag_inserted_at, parent_task_external_id, parent_task_id, parent_task_inserted_at, child_index, child_key, initial_state, initial_state_reason, concurrency_parent_strategy_ids, concurrency_strategy_ids, concurrency_keys, batch_key, retry_backoff_factor, retry_max_backoff, is_durable, desired_worker_label, triggering_event_external_id, triggering_event_key, idempotency_key, is_dag_orchestrator, concurrency_max_runs, payload_reference_id, triggers, dag_parent_task_run_ids, child_task_desired_worker_labels, task_input_payload_version, max_reassignments_allowed, auth_context
+FROM v1_task
+WHERE
+    id = $1::bigint
+    AND inserted_at = $2::timestamptz
+    AND tenant_id = $3::uuid
 `
 
-type GetTaskByExternalIdParams struct {
-	Externalid uuid.UUID `json:"externalid"`
-	Tenantid   uuid.UUID `json:"tenantid"`
+type GetTaskByIdInsertedAtParams struct {
+	ID         int64              `json:"id"`
+	Insertedat pgtype.Timestamptz `json:"insertedat"`
+	Tenantid   uuid.UUID          `json:"tenantid"`
 }
 
-// Resolve the task key before reading v1_task. Joining the lookup row directly
-// is planned as a merge across every daily partition.
-func (q *Queries) GetTaskByExternalId(ctx context.Context, db DBTX, arg GetTaskByExternalIdParams) (*V1Task, error) {
-	row := db.QueryRow(ctx, getTaskByExternalId, arg.Externalid, arg.Tenantid)
+// insertedAt has to be a parameter. Reading it from v1_lookup_table in this statement locks every
+// partition of v1_task, because the value is only known after the locks are taken.
+func (q *Queries) GetTaskByIdInsertedAt(ctx context.Context, db DBTX, arg GetTaskByIdInsertedAtParams) (*V1Task, error) {
+	row := db.QueryRow(ctx, getTaskByIdInsertedAt, arg.ID, arg.Insertedat, arg.Tenantid)
 	var i V1Task
 	err := row.Scan(
 		&i.ID,

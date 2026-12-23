@@ -725,10 +725,22 @@ func (r *sharedRepository) GetTaskByExternalId(ctx context.Context, tenantId, ta
 
 	span.SetAttributes(attribute.Bool("cache_hit", false))
 
-	// lookup the task
-	res, err := r.queries.GetTaskByExternalId(ctx, db, sqlcv1.GetTaskByExternalIdParams{
+	taskKeys, err := r.ResolveTaskExternalIds(ctx, tenantId, []uuid.UUID{taskExternalId})
+
+	if err != nil {
+		return nil, err
+	}
+
+	taskKey, ok := taskKeys[taskExternalId]
+
+	if !ok {
+		return nil, pgx.ErrNoRows
+	}
+
+	res, err := r.queries.GetTaskByIdInsertedAt(ctx, db, sqlcv1.GetTaskByIdInsertedAtParams{
+		ID:         taskKey.ID,
+		Insertedat: sqlchelpers.TimestamptzFromTime(time.UnixMicro(taskKey.InsertedAtUnixMicros)),
 		Tenantid:   tenantId,
-		Externalid: taskExternalId,
 	})
 
 	if err != nil {
@@ -4228,6 +4240,7 @@ func (r *sharedRepository) createTaskEvents(
 		Childexternalids:      childExternalIds,
 		Payloadreferenceids:   payloadReferenceIds,
 		Payloadinlinecontents: payloadInlineContents,
+		Mininsertedat:         sqlchelpers.MinTimestamptz(taskInsertedAts),
 	})
 
 	if err != nil {
@@ -5410,7 +5423,7 @@ func (r *TaskRepositoryImpl) Cleanup(ctx context.Context) (bool, error) {
 		if err != nil {
 			return fmt.Errorf("error cleaning up v1_concurrency_slot: %v", err)
 		}
-		if result.RowsAffected() == batchSize {
+		if result.RowsAffected() >= batchSize {
 			mu.Lock()
 			shouldContinue = true
 			mu.Unlock()
