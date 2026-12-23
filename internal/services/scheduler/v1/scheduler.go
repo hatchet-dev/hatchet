@@ -616,6 +616,7 @@ func (s *Scheduler) scheduleStepRuns(ctx context.Context, tenantId uuid.UUID, re
 				tenantId,
 				tasktypes.CreateMonitoringEventPayload{
 					TaskId:                 taskId,
+					TaskInsertedAt:         bulkAssigned.QueueItem.TaskInsertedAt,
 					RetryCount:             bulkAssigned.QueueItem.RetryCount,
 					DurableInvocationCount: durableInvCount,
 					WorkerId:               &workerId,
@@ -699,6 +700,7 @@ func (s *Scheduler) scheduleStepRuns(ctx context.Context, tenantId uuid.UUID, re
 				tenantId,
 				tasktypes.CreateMonitoringEventPayload{
 					TaskId:         rateLimited.TaskId,
+					TaskInsertedAt: rateLimited.TaskInsertedAt,
 					RetryCount:     rateLimited.RetryCount,
 					EventType:      enums.V1EventTypeOlapREQUEUEDRATELIMIT,
 					EventTimestamp: time.Now(),
@@ -769,6 +771,7 @@ func (s *Scheduler) scheduleStepRuns(ctx context.Context, tenantId uuid.UUID, re
 				tenantId,
 				tasktypes.CreateMonitoringEventPayload{
 					TaskId:         taskId,
+					TaskInsertedAt: unassigned.TaskInsertedAt,
 					RetryCount:     unassigned.RetryCount,
 					EventType:      enums.V1EventTypeOlapREQUEUEDNOWORKER,
 					EventTimestamp: time.Now(),
@@ -875,6 +878,7 @@ func (s *Scheduler) emitBatchWaitingEvents(ctx context.Context, tenantId uuid.UU
 
 		payloads = append(payloads, tasktypes.CreateMonitoringEventPayload{
 			TaskId:         queueItem.TaskID,
+			TaskInsertedAt: queueItem.TaskInsertedAt,
 			RetryCount:     queueItem.RetryCount,
 			EventType:      eventTypeWaitingForBatch,
 			EventTimestamp: meta.TriggeredAt,
@@ -1297,6 +1301,7 @@ func (s *Scheduler) handleBatchAssignments(ctx context.Context, tenantId uuid.UU
 
 			monitoringPayloads = append(monitoringPayloads, tasktypes.CreateMonitoringEventPayload{
 				TaskId:         item.QueueItem.TaskID,
+				TaskInsertedAt: item.QueueItem.TaskInsertedAt,
 				RetryCount:     item.QueueItem.RetryCount,
 				WorkerId:       &key.WorkerID,
 				EventType:      eventTypeBatchFlushed,

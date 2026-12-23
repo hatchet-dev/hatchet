@@ -47,6 +47,7 @@ func (tc *TasksControllerImpl) processTaskRetryQueueItems(ctx context.Context, t
 
 		monitoringEvent := tasktypes.CreateMonitoringEventPayload{
 			TaskId:         taskId,
+			TaskInsertedAt: task.TaskInsertedAt,
 			RetryCount:     task.TaskRetryCount,
 			EventType:      enums.V1EventTypeOlapQUEUED,
 			EventTimestamp: time.Now(),

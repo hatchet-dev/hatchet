@@ -1011,12 +1011,14 @@ func (tc *OLAPControllerImpl) handleCreateMonitoringEvent(ctx context.Context, t
 	msgs := msgqueue.JSONConvert[tasktypes.CreateMonitoringEventPayload](payloads)
 
 	taskIdsToLookup := make([]int64, len(msgs))
+	taskInsertedAtsToLookup := make([]pgtype.Timestamptz, len(msgs))
 
 	for i, msg := range msgs {
 		taskIdsToLookup[i] = msg.TaskId
+		taskInsertedAtsToLookup[i] = msg.TaskInsertedAt
 	}
 
-	metas, err := tc.repo.Tasks().ListTaskMetas(ctx, tenantId, taskIdsToLookup)
+	metas, err := tc.repo.Tasks().ListTaskMetas(ctx, tenantId, taskIdsToLookup, taskInsertedAtsToLookup)
 
 	if err != nil {
 		return err

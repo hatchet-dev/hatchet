@@ -1698,6 +1698,7 @@ func (d *DispatcherServiceImpl) evictDurableTask(
 			tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:                 task.ID,
+				TaskInsertedAt:         task.InsertedAt,
 				RetryCount:             task.RetryCount,
 				DurableInvocationCount: invocationCount,
 				EventTimestamp:         time.Now(),

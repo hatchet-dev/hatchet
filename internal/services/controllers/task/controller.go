@@ -10,6 +10,7 @@ import (
 	"github.com/go-co-op/gocron/v2"
 	"github.com/google/uuid"
 	"github.com/hashicorp/go-multierror"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 	"go.opentelemetry.io/otel/codes"
 	"golang.org/x/sync/errgroup"
@@ -506,12 +507,14 @@ func (tc *TasksControllerImpl) emitOrchestratorTerminalEvent(
 	ctx context.Context,
 	tenantId uuid.UUID,
 	taskId int64,
+	taskInsertedAt pgtype.Timestamptz,
 	retryCount int32,
 	eventType enums.V1EventTypeOlap,
 	detail string,
 ) error {
 	payload := tasktypes.CreateMonitoringEventPayload{
 		TaskId:         taskId,
+		TaskInsertedAt: taskInsertedAt,
 		RetryCount:     retryCount,
 		EventType:      eventType,
 		EventTimestamp: time.Now().UTC(),
@@ -587,7 +590,7 @@ func (tc *TasksControllerImpl) emitOrchestratorTerminalEvents(
 		}
 
 		if err := tc.emitOrchestratorTerminalEvent(
-			ctx, tenantId, rt.ID, rt.RetryCount, eventType, detailByTaskId[rt.ID],
+			ctx, tenantId, rt.ID, rt.InsertedAt, rt.RetryCount, eventType, detailByTaskId[rt.ID],
 		); err != nil {
 			errs = multierror.Append(errs, err)
 		}
@@ -818,6 +821,7 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 			tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         msg.TaskId,
+				TaskInsertedAt: msg.InsertedAt,
 				RetryCount:     msg.RetryCount,
 				EventType:      enums.V1EventTypeOlapFAILED,
 				EventTimestamp: time.Now().UTC(),
@@ -1029,6 +1033,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 			tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         taskId,
+				TaskInsertedAt: msg.InsertedAt,
 				RetryCount:     msg.RetryCount,
 				EventType:      msg.EventType,
 				EventTimestamp: time.Now(),
@@ -1691,6 +1696,7 @@ func (tc *TasksControllerImpl) pubRetryEvent(ctx context.Context, tenantId uuid.
 		tenantId,
 		tasktypes.CreateMonitoringEventPayload{
 			TaskId:         taskId,
+			TaskInsertedAt: task.InsertedAt,
 			RetryCount:     task.RetryCount,
 			EventType:      enums.V1EventTypeOlapRETRYING,
 			EventTimestamp: time.Now(),
@@ -1719,6 +1725,7 @@ func (tc *TasksControllerImpl) pubRetryEvent(ctx context.Context, tenantId uuid.
 			tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         taskId,
+				TaskInsertedAt: task.InsertedAt,
 				RetryCount:     task.RetryCount,
 				EventType:      enums.V1EventTypeOlapQUEUED,
 				EventTimestamp: time.Now(),

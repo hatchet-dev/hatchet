@@ -270,6 +270,7 @@ func (worker *subscribedWorker) CancelTask(
 				task.TenantID,
 				tasktypesv1.CreateMonitoringEventPayload{
 					TaskId:         task.ID,
+					TaskInsertedAt: task.InsertedAt,
 					RetryCount:     task.RetryCount,
 					WorkerId:       &worker.workerId,
 					EventType:      enums.V1EventTypeOlapCOULDNOTSENDTOWORKER,

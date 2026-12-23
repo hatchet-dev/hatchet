@@ -270,35 +270,6 @@ WHERE (task_id, task_inserted_at, retry_count) IN (
     FROM locked_runtimes
 );
 
--- name: ListTaskMetas :many
-SELECT
-    id,
-    inserted_at,
-    external_id,
-    retry_count,
-    workflow_id,
-    workflow_run_id,
-    additional_metadata,
-    step_readable_id,
-    action_id,
-    display_name,
-    workflow_version_id,
-    step_id,
-    is_dag_orchestrator,
-    EXISTS (
-        SELECT 1
-        FROM "Job" j
-        JOIN "Step" s ON s."jobId" = j."id"
-        WHERE
-            j."workflowVersionId" = v1_task.workflow_version_id
-            AND s."isDagOrchestrator"
-    ) AS was_triggered_by_dag_orchestrator
-FROM
-    v1_task
-WHERE
-    tenant_id = $1
-    AND id = ANY(@ids::bigint[]);
-
 -- name: FailTaskAppFailure :many
 -- Fails a task due to an application-level error
 WITH input AS (
