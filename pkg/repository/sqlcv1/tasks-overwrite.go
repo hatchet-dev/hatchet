@@ -369,6 +369,7 @@ WITH locked_tasks AS (
     WHERE
         id = ANY($2::bigint[])
         AND tenant_id = $1::uuid
+        AND inserted_at >= $12::timestamptz
     -- order by the task id to get a stable lock order
     ORDER BY
         id
@@ -457,6 +458,7 @@ type CreateTaskEventsParams struct {
 	Childexternalids      []uuid.UUID          `json:"childexternalids"`
 	Payloadreferenceids   []uuid.UUID          `json:"payloadreferenceids"`
 	Payloadinlinecontents [][]byte             `json:"payloadinlinecontents"`
+	Mininsertedat         pgtype.Timestamptz   `json:"mininsertedat"`
 }
 
 func (q *Queries) CreateTaskEvents(ctx context.Context, db DBTX, arg CreateTaskEventsParams) error {
@@ -474,6 +476,7 @@ func (q *Queries) CreateTaskEvents(ctx context.Context, db DBTX, arg CreateTaskE
 		arg.Childexternalids,
 		arg.Payloadreferenceids,
 		arg.Payloadinlinecontents,
+		arg.Mininsertedat,
 	)
 
 	return err
@@ -1644,6 +1647,24 @@ func (q *Queries) FlattenExternalIds(ctx context.Context, db DBTX, arg FlattenEx
 	}
 
 	return items, nil
+}
+
+func (q *Queries) GetTaskByIdInsertedAt(ctx context.Context, db DBTX, id int64, insertedAt pgtype.Timestamptz) (*FlattenExternalIdsRow, error) {
+	rows, err := db.Query(ctx, listFlattenedTasks, forceCustomPlan, []int64{id}, []pgtype.Timestamptz{insertedAt}, insertedAt, insertedAt)
+	if err != nil {
+		return nil, err
+	}
+
+	tasks, err := appendFlattenExternalIdsRows(nil, rows)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(tasks) == 0 {
+		return nil, pgx.ErrNoRows
+	}
+
+	return tasks[0], nil
 }
 
 func appendFlattenExternalIdsRows(items []*FlattenExternalIdsRow, rows pgx.Rows) ([]*FlattenExternalIdsRow, error) {
