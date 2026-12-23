@@ -53,6 +53,7 @@ func (tc *TasksControllerImpl) processTaskReassignments(ctx context.Context, ten
 			tenantIdUUID,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         task.ID,
+				TaskInsertedAt: task.InsertedAt,
 				RetryCount:     task.RetryCount,
 				EventType:      enums.V1EventTypeOlapREASSIGNED,
 				EventTimestamp: time.Now(),
@@ -80,6 +81,7 @@ func (tc *TasksControllerImpl) processTaskReassignments(ctx context.Context, ten
 				tenantIdUUID,
 				tasktypes.CreateMonitoringEventPayload{
 					TaskId:         task.ID,
+					TaskInsertedAt: task.InsertedAt,
 					RetryCount:     task.RetryCount,
 					EventType:      enums.V1EventTypeOlapFAILED,
 					EventTimestamp: time.Now(),

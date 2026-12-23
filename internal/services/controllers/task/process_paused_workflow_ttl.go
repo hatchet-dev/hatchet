@@ -59,6 +59,7 @@ func (tc *TasksControllerImpl) processPausedWorkflowQueueItemTTL(ctx context.Con
 			tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         releasedTask.ID,
+				TaskInsertedAt: releasedTask.InsertedAt,
 				RetryCount:     releasedTask.RetryCount,
 				EventType:      enums.V1EventTypeOlapCANCELLED,
 				EventTimestamp: time.Now(),

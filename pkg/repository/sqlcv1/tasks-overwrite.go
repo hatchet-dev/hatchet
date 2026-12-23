@@ -1706,3 +1706,96 @@ func appendFlattenExternalIdsRows(items []*FlattenExternalIdsRow, rows pgx.Rows)
 	}
 	return items, nil
 }
+
+const listTaskMetas = `-- name: ListTaskMetas :many
+SELECT
+    id,
+    inserted_at,
+    external_id,
+    retry_count,
+    workflow_id,
+    workflow_run_id,
+    additional_metadata,
+    step_readable_id,
+    action_id,
+    display_name,
+    workflow_version_id,
+    step_id,
+    is_dag_orchestrator,
+    EXISTS (
+        SELECT 1
+        FROM "Job" j
+        JOIN "Step" s ON s."jobId" = j."id"
+        WHERE
+            j."workflowVersionId" = v1_task.workflow_version_id
+            AND s."isDagOrchestrator"
+    ) AS was_triggered_by_dag_orchestrator
+FROM
+    v1_task
+WHERE
+    tenant_id = $1
+    AND id = ANY($2::bigint[])
+    AND inserted_at >= $3::timestamptz
+    AND inserted_at <= $4::timestamptz
+`
+
+type ListTaskMetasParams struct {
+	TenantID      uuid.UUID          `json:"tenant_id"`
+	Ids           []int64            `json:"ids"`
+	MinInsertedAt pgtype.Timestamptz `json:"minInsertedAt"`
+	MaxInsertedAt pgtype.Timestamptz `json:"maxInsertedAt"`
+}
+
+type ListTaskMetasRow struct {
+	ID                            int64              `json:"id"`
+	InsertedAt                    pgtype.Timestamptz `json:"inserted_at"`
+	ExternalID                    uuid.UUID          `json:"external_id"`
+	RetryCount                    int32              `json:"retry_count"`
+	WorkflowID                    uuid.UUID          `json:"workflow_id"`
+	WorkflowRunID                 uuid.UUID          `json:"workflow_run_id"`
+	AdditionalMetadata            []byte             `json:"additional_metadata"`
+	StepReadableID                string             `json:"step_readable_id"`
+	ActionID                      string             `json:"action_id"`
+	DisplayName                   string             `json:"display_name"`
+	WorkflowVersionID             uuid.UUID          `json:"workflow_version_id"`
+	StepID                        uuid.UUID          `json:"step_id"`
+	IsDagOrchestrator             bool               `json:"is_dag_orchestrator"`
+	WasTriggeredByDagOrchestrator bool               `json:"was_triggered_by_dag_orchestrator"`
+}
+
+// ListTaskMetas is hand-written so that it can use forceCustomPlan, which lets Postgres lock only the v1_task
+// partitions between MinInsertedAt and MaxInsertedAt.
+func (q *Queries) ListTaskMetas(ctx context.Context, db DBTX, arg ListTaskMetasParams) ([]*ListTaskMetasRow, error) {
+	rows, err := db.Query(ctx, listTaskMetas, forceCustomPlan, arg.TenantID, arg.Ids, arg.MinInsertedAt, arg.MaxInsertedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskMetasRow
+	for rows.Next() {
+		var i ListTaskMetasRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.InsertedAt,
+			&i.ExternalID,
+			&i.RetryCount,
+			&i.WorkflowID,
+			&i.WorkflowRunID,
+			&i.AdditionalMetadata,
+			&i.StepReadableID,
+			&i.ActionID,
+			&i.DisplayName,
+			&i.WorkflowVersionID,
+			&i.StepID,
+			&i.IsDagOrchestrator,
+			&i.WasTriggeredByDagOrchestrator,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

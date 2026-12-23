@@ -1028,6 +1028,7 @@ func (d *DispatcherImpl) sendTasksToWorker(
 					task.TenantID,
 					tasktypesv1.CreateMonitoringEventPayload{
 						TaskId:                 task.ID,
+						TaskInsertedAt:         task.InsertedAt,
 						RetryCount:             task.RetryCount,
 						DurableInvocationCount: durableInvCount,
 						WorkerId:               &workerId,

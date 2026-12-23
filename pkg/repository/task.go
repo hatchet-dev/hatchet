@@ -332,7 +332,9 @@ type TaskRepository interface {
 	// ListTasksForDispatch leaves out tasks without a runtime row for their current retry.
 	ListTasksForDispatch(ctx context.Context, tenantId uuid.UUID, tasks []int64) (*TasksForDispatch, error)
 
-	ListTaskMetas(ctx context.Context, tenantId uuid.UUID, tasks []int64) ([]*sqlcv1.ListTaskMetasRow, error)
+	// ListTaskMetas only reads the partitions between the oldest and newest insertedAts, unless any of them is
+	// unset, in which case it reads every partition.
+	ListTaskMetas(ctx context.Context, tenantId uuid.UUID, tasks []int64, insertedAts []pgtype.Timestamptz) ([]*sqlcv1.ListTaskMetasRow, error)
 
 	ListFinalizedWorkflowRuns(ctx context.Context, tenantId uuid.UUID, rootExternalIds []uuid.UUID) ([]*ListFinalizedWorkflowRunsResponse, error)
 
@@ -1755,12 +1757,25 @@ func (r *TaskRepositoryImpl) listTaskOutputEvents(ctx context.Context, tx sqlcv1
 	return res, nil
 }
 
-func (r *TaskRepositoryImpl) ListTaskMetas(ctx context.Context, tenantId uuid.UUID, tasks []int64) ([]*sqlcv1.ListTaskMetasRow, error) {
+func (r *TaskRepositoryImpl) ListTaskMetas(ctx context.Context, tenantId uuid.UUID, tasks []int64, insertedAts []pgtype.Timestamptz) ([]*sqlcv1.ListTaskMetasRow, error) {
 	db := r.pool.ForTenant(tenantId)
 
+	insertedAtBounds := sqlchelpers.PartitionPruningTimeBounds(insertedAts)
+
+	// messages from engines that predate task_inserted_at don't have one, and their tasks can be outside the
+	// bounds of the rest of the batch
+	if slices.ContainsFunc(insertedAts, func(insertedAt pgtype.Timestamptz) bool { return !insertedAt.Valid }) {
+		insertedAtBounds = sqlchelpers.TimeBounds{
+			Min: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true},
+			Max: pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true},
+		}
+	}
+
 	return r.queries.ListTaskMetas(ctx, db, sqlcv1.ListTaskMetasParams{
-		TenantID: tenantId,
-		Ids:      tasks,
+		TenantID:      tenantId,
+		Ids:           tasks,
+		MinInsertedAt: insertedAtBounds.Min,
+		MaxInsertedAt: insertedAtBounds.Max,
 	})
 }
 

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
@@ -90,6 +91,9 @@ func CreatedEventTriggerMessage(tenantId uuid.UUID, eventTriggers CreatedEventTr
 type CreateMonitoringEventPayload struct {
 	TaskId int64 `json:"task_id"`
 
+	// TaskInsertedAt is unset on messages published by engines that predate the field
+	TaskInsertedAt pgtype.Timestamptz `json:"task_inserted_at"`
+
 	RequeueCount int `json:"requeue_count"`
 
 	RetryCount             int32 `json:"retry_count"`
@@ -116,7 +120,7 @@ type CreateMonitoringEventPayload struct {
 	PayloadReferenceId *uuid.UUID `json:"payload_reference_id,omitempty"`
 }
 
-func MonitoringEventMessageFromActionEvent(tenantId uuid.UUID, taskId int64, retryCount int32, durableInvocationCount int32, request *contracts.StepActionEvent, payloadReferenceId *uuid.UUID) (*msgqueue.Message, error) {
+func MonitoringEventMessageFromActionEvent(tenantId uuid.UUID, taskId int64, taskInsertedAt pgtype.Timestamptz, retryCount int32, durableInvocationCount int32, request *contracts.StepActionEvent, payloadReferenceId *uuid.UUID) (*msgqueue.Message, error) {
 	var workerId *uuid.UUID
 	parsedId, err := uuid.Parse(request.WorkerId)
 
@@ -126,6 +130,7 @@ func MonitoringEventMessageFromActionEvent(tenantId uuid.UUID, taskId int64, ret
 
 	payload := CreateMonitoringEventPayload{
 		TaskId:                 taskId,
+		TaskInsertedAt:         taskInsertedAt,
 		RetryCount:             retryCount,
 		DurableInvocationCount: durableInvocationCount,
 		WorkerId:               workerId,

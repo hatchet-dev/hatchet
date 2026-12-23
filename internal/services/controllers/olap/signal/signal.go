@@ -327,6 +327,7 @@ func (s *OLAPSignaler) signalTasksCreatedAndQueued(ctx context.Context, tenantId
 			tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         task.ID,
+				TaskInsertedAt: task.InsertedAt,
 				RetryCount:     task.RetryCount,
 				EventType:      enums.V1EventTypeOlapQUEUED,
 				EventTimestamp: time.Now(),
@@ -396,6 +397,7 @@ func (s *OLAPSignaler) signalTasksCreatedAndCancelled(ctx context.Context, tenan
 	for _, task := range tasks {
 		msg, err := tasktypes.MonitoringEventMessageFromInternal(tenantId, tasktypes.CreateMonitoringEventPayload{
 			TaskId:         task.ID,
+			TaskInsertedAt: task.InsertedAt,
 			RetryCount:     task.RetryCount,
 			EventType:      enums.V1EventTypeOlapCANCELLED,
 			EventTimestamp: time.Now(),
@@ -465,6 +467,7 @@ func (s *OLAPSignaler) signalTasksCreatedAndFailed(ctx context.Context, tenantId
 	for _, task := range tasks {
 		msg, err := tasktypes.MonitoringEventMessageFromInternal(tenantId, tasktypes.CreateMonitoringEventPayload{
 			TaskId:         task.ID,
+			TaskInsertedAt: task.InsertedAt,
 			RetryCount:     task.RetryCount,
 			EventType:      enums.V1EventTypeOlapFAILED,
 			EventPayload:   task.InitialStateReason.String,
@@ -535,6 +538,7 @@ func (s *OLAPSignaler) signalTasksCreatedAndSkipped(ctx context.Context, tenantI
 	for _, task := range tasks {
 		msg, err := tasktypes.MonitoringEventMessageFromInternal(tenantId, tasktypes.CreateMonitoringEventPayload{
 			TaskId:         task.ID,
+			TaskInsertedAt: task.InsertedAt,
 			RetryCount:     task.RetryCount,
 			EventType:      enums.V1EventTypeOlapSKIPPED,
 			EventTimestamp: time.Now(),
@@ -585,6 +589,7 @@ func (s *OLAPSignaler) SignalTasksReplayed(ctx context.Context, tenantId uuid.UU
 			tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         task.Id,
+				TaskInsertedAt: task.InsertedAt,
 				RetryCount:     task.RetryCount,
 				EventType:      enums.V1EventTypeOlapRETRIEDBYUSER,
 				EventTimestamp: time.Now(),

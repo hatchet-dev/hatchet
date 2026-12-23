@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -139,7 +140,7 @@ func TestEmitOrchestratorTerminalEvents_PayloadRouting(t *testing.T) {
 		c := newTestController(mq)
 
 		err := c.emitOrchestratorTerminalEvent(
-			context.Background(), tenantId, 42, 3, enums.V1EventTypeOlapFINISHED, `{"ok":true}`,
+			context.Background(), tenantId, 42, pgtype.Timestamptz{}, 3, enums.V1EventTypeOlapFINISHED, `{"ok":true}`,
 		)
 		require.NoError(t, err)
 		require.Equal(t, int64(1), mq.sends.Load())
@@ -155,7 +156,7 @@ func TestEmitOrchestratorTerminalEvents_PayloadRouting(t *testing.T) {
 		c := newTestController(mq)
 
 		err := c.emitOrchestratorTerminalEvent(
-			context.Background(), tenantId, 42, 0, enums.V1EventTypeOlapCANCELLED, "cancelled by user",
+			context.Background(), tenantId, 42, pgtype.Timestamptz{}, 0, enums.V1EventTypeOlapCANCELLED, "cancelled by user",
 		)
 		require.NoError(t, err)
 		require.Equal(t, int64(1), mq.sends.Load())
@@ -171,7 +172,7 @@ func TestEmitOrchestratorTerminalEvent_RetriesThenSucceeds(t *testing.T) {
 	c := newTestController(mq)
 
 	err := c.emitOrchestratorTerminalEvent(
-		context.Background(), uuid.New(), 1, 0, enums.V1EventTypeOlapFINISHED, "",
+		context.Background(), uuid.New(), 1, pgtype.Timestamptz{}, 0, enums.V1EventTypeOlapFINISHED, "",
 	)
 
 	require.NoError(t, err)
@@ -187,7 +188,7 @@ func TestEmitOrchestratorTerminalEvent_ExhaustsRetries(t *testing.T) {
 	c := newTestController(mq)
 
 	err := c.emitOrchestratorTerminalEvent(
-		context.Background(), uuid.New(), 1, 0, enums.V1EventTypeOlapFAILED, "boom",
+		context.Background(), uuid.New(), 1, pgtype.Timestamptz{}, 0, enums.V1EventTypeOlapFAILED, "boom",
 	)
 
 	require.Error(t, err)
@@ -202,7 +203,7 @@ func TestEmitOrchestratorTerminalEvent_ContextCancelledStopsRetry(t *testing.T) 
 	cancel() // already cancelled: attempt 0 runs, then the retry wait bails immediately
 
 	err := c.emitOrchestratorTerminalEvent(
-		ctx, uuid.New(), 1, 0, enums.V1EventTypeOlapFINISHED, "",
+		ctx, uuid.New(), 1, pgtype.Timestamptz{}, 0, enums.V1EventTypeOlapFINISHED, "",
 	)
 
 	require.ErrorIs(t, err, context.Canceled)

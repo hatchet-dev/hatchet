@@ -87,6 +87,7 @@ func (tc *TasksControllerImpl) handleDurableRestoreTask(ctx context.Context, ten
 			tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:                 t.ID,
+				TaskInsertedAt:         t.InsertedAt,
 				RetryCount:             t.RetryCount,
 				DurableInvocationCount: durableInvCount,
 				EventTimestamp:         time.Now(),

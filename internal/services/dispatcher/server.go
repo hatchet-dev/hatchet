@@ -1618,6 +1618,7 @@ func (s *DispatcherImpl) handleTaskStarted(inputCtx context.Context, task *sqlcv
 	msg, err := tasktypes.MonitoringEventMessageFromActionEvent(
 		tenantId,
 		task.ID,
+		task.InsertedAt,
 		retryCount,
 		durableInvocationCount,
 		request,
@@ -1693,6 +1694,7 @@ func (s *DispatcherImpl) handleTaskCompleted(inputCtx context.Context, task *sql
 	olapMsg, err := tasktypes.MonitoringEventMessageFromActionEvent(
 		tenantId,
 		task.ID,
+		task.InsertedAt,
 		retryCount,
 		durableInvocationCount,
 		request,
@@ -1915,6 +1917,7 @@ func (s *DispatcherImpl) handleBatchTaskStarted(
 
 		payloads = append(payloads, tasktypes.CreateMonitoringEventPayload{
 			TaskId:                 task.ID,
+			TaskInsertedAt:         task.InsertedAt,
 			RetryCount:             retryCount,
 			DurableInvocationCount: durableInvocationCount,
 			WorkerId:               workerId,
@@ -2065,6 +2068,7 @@ func (s *DispatcherImpl) handleBatchTaskCompleted(
 
 		olapPayloads = append(olapPayloads, tasktypes.CreateMonitoringEventPayload{
 			TaskId:                 task.ID,
+			TaskInsertedAt:         task.InsertedAt,
 			RetryCount:             retryCount,
 			DurableInvocationCount: durableInvocationCount,
 			WorkerId:               workerId,
@@ -2342,6 +2346,7 @@ func (d *DispatcherImpl) flushRefreshTimeout(ctx context.Context, key refreshTim
 			key.tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         taskRuntime.TaskID,
+				TaskInsertedAt: taskRuntime.TaskInsertedAt,
 				RetryCount:     taskRuntime.RetryCount,
 				WorkerId:       taskRuntime.WorkerID,
 				EventTimestamp: time.Now(),
@@ -2387,6 +2392,7 @@ func (d *DispatcherImpl) releaseSlot(ctx context.Context, tenant *sqlcv1.Tenant,
 		tenantId,
 		tasktypes.CreateMonitoringEventPayload{
 			TaskId:         releasedSlot.TaskID,
+			TaskInsertedAt: releasedSlot.TaskInsertedAt,
 			RetryCount:     releasedSlot.RetryCount,
 			WorkerId:       workerId,
 			EventTimestamp: time.Now(),

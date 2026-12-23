@@ -64,6 +64,7 @@ func (tc *TasksControllerImpl) processTaskTimeouts(ctx context.Context, tenantId
 			tenantIdUUID,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         task.ID,
+				TaskInsertedAt: task.InsertedAt,
 				RetryCount:     task.RetryCount,
 				EventType:      enums.V1EventTypeOlapTIMEDOUT,
 				EventTimestamp: time.Now(),

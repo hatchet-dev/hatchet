@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,7 +34,7 @@ type fakeMonitoringTasks struct {
 	metas []*sqlcv1.ListTaskMetasRow
 }
 
-func (f *fakeMonitoringTasks) ListTaskMetas(_ context.Context, _ uuid.UUID, _ []int64) ([]*sqlcv1.ListTaskMetasRow, error) {
+func (f *fakeMonitoringTasks) ListTaskMetas(_ context.Context, _ uuid.UUID, _ []int64, _ []pgtype.Timestamptz) ([]*sqlcv1.ListTaskMetasRow, error) {
 	return f.metas, nil
 }
 
