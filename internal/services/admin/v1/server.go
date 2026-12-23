@@ -58,7 +58,10 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 			return nil, err
 		}
 
+		matchingRunExternalIds := a.listRunsMatchingFilterForResponse(ctx, tenant.ID, req.Filter, maxRunsCancelledByFilterInResponse)
+
 		return &contracts.CancelTasksResponse{
+			CancelledTasks:          enumerables.Map(matchingRunExternalIds, uuid.UUID.String),
 			BulkActionRunExternalId: new(bulkActionRunExternalId.String()),
 		}, nil
 	}
@@ -94,7 +97,17 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 			return nil, err
 		}
 
+		matchingRunExternalIds := a.listRunsMatchingFilterForResponse(ctx, tenant.ID, req.Filter, maxRunsReplayedByFilterInResponse)
+		matchingTasks, err := a.repo.Tasks().FlattenExternalIds(ctx, tenant.ID, matchingRunExternalIds)
+
+		if err != nil {
+			a.l.Warn().Ctx(ctx).Err(err).Msg("could not list tasks of the runs matching the bulk replay filter, responding without their ids")
+		}
+
 		return &contracts.ReplayTasksResponse{
+			ReplayedTasks: enumerables.Map(filterOutBulkRunActionTasks(matchingTasks), func(task *sqlcv1.FlattenExternalIdsRow) string {
+				return task.ExternalID.String()
+			}),
 			BulkActionRunExternalId: new(bulkActionRunExternalId.String()),
 		}, nil
 	}
@@ -108,6 +121,29 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 	return &contracts.ReplayTasksResponse{
 		ReplayedTasks: replayedTaskExternalIds,
 	}, nil
+}
+
+const (
+	maxRunsCancelledByFilterInResponse = 20000
+	maxRunsReplayedByFilterInResponse  = 1000
+
+	listRunsForResponseTimeout = 5 * time.Second
+)
+
+// listRunsMatchingFilterForResponse only logs errors, because the bulk action is already triggered when it is called,
+// and failing the request would tell the caller that nothing is being cancelled or replayed.
+func (a *AdminServiceImpl) listRunsMatchingFilterForResponse(ctx context.Context, tenantId uuid.UUID, filter *contracts.TasksFilter, limit int) []uuid.UUID {
+	ctx, cancel := context.WithTimeout(ctx, listRunsForResponseTimeout)
+	defer cancel()
+
+	externalIds, _, err := a.ListRunsMatchingFilter(ctx, tenantId, filter, nil, limit)
+
+	if err != nil {
+		a.l.Warn().Ctx(ctx).Err(err).Msg("could not list runs matching the bulk action filter, responding without their ids")
+		return nil
+	}
+
+	return externalIds
 }
 
 func (a *AdminServiceImpl) ReplayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error {

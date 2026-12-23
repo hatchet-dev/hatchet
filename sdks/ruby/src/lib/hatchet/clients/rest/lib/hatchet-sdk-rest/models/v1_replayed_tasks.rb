@@ -15,7 +15,7 @@ require 'time'
 
 module HatchetSdkRest
   class V1ReplayedTasks
-    # The list of task external ids that were replayed. Always empty when the request used a filter, because the matching tasks are replayed in the background
+    # The list of task external ids that were replayed. When the request used a filter, the matching tasks are replayed in the background, so this is a best-effort list of up to 1,000 matching runs, and can be empty even if there are matches
     attr_accessor :ids
 
     # Set when the request used a filter. The external id of the run that replays the matching tasks in the background

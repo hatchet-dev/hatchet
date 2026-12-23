@@ -32,7 +32,7 @@ class V1ReplayedTasks(BaseModel):
         List[Annotated[str, Field(min_length=36, strict=True, max_length=36)]]
     ] = Field(
         default=None,
-        description="The list of task external ids that were replayed. Always empty when the request used a filter, because the matching tasks are replayed in the background",
+        description="The list of task external ids that were replayed. When the request used a filter, the matching tasks are replayed in the background, so this is a best-effort list of up to 1,000 matching runs, and can be empty even if there are matches",
     )
     bulk_action_run_external_id: Optional[
         Annotated[str, Field(min_length=36, strict=True, max_length=36)]

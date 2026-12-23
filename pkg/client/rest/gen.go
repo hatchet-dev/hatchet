@@ -1545,7 +1545,7 @@ type V1CancelledTasks struct {
 	// BulkActionRunExternalId Set when the request used a filter. The external id of the run that cancels the matching tasks in the background
 	BulkActionRunExternalId *openapi_types.UUID `json:"bulkActionRunExternalId,omitempty"`
 
-	// Ids The list of task external ids that were cancelled. Always empty when the request used a filter, because the matching tasks are cancelled in the background
+	// Ids The list of task external ids that were cancelled. When the request used a filter, the matching tasks are cancelled in the background, so this is a best-effort list of up to 20,000 matching runs, and can be empty even if there are matches
 	Ids *[]openapi_types.UUID `json:"ids,omitempty"`
 }
 
@@ -2140,7 +2140,7 @@ type V1ReplayedTasks struct {
 	// BulkActionRunExternalId Set when the request used a filter. The external id of the run that replays the matching tasks in the background
 	BulkActionRunExternalId *openapi_types.UUID `json:"bulkActionRunExternalId,omitempty"`
 
-	// Ids The list of task external ids that were replayed. Always empty when the request used a filter, because the matching tasks are replayed in the background
+	// Ids The list of task external ids that were replayed. When the request used a filter, the matching tasks are replayed in the background, so this is a best-effort list of up to 1,000 matching runs, and can be empty even if there are matches
 	Ids *[]openapi_types.UUID `json:"ids,omitempty"`
 }
 
