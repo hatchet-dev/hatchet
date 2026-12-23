@@ -1454,7 +1454,8 @@ SELECT
     t.desired_worker_id,
     t.triggering_event_external_id,
     t.triggering_event_key,
-    t.auth_context
+    t.auth_context,
+    t.action_id
 FROM
     unnest($1::bigint[], $2::timestamptz[]) AS i(id, inserted_at)
 JOIN
@@ -1492,7 +1493,8 @@ SELECT
     t.desired_worker_id,
     t.triggering_event_external_id,
     t.triggering_event_key,
-    t.auth_context
+    t.auth_context,
+    t.action_id
 FROM
     unnest($1::bigint[], $2::timestamptz[], $3::uuid[]) AS i(id, inserted_at, external_id)
 JOIN
@@ -1543,6 +1545,7 @@ type FlattenExternalIdsRow struct {
 	TriggeringEventExternalID *uuid.UUID         `json:"triggering_event_external_id"`
 	TriggeringEventKey        pgtype.Text        `json:"triggering_event_key"`
 	AuthContext               []byte             `json:"auth_context"`
+	ActionID                  string             `json:"action_id"`
 }
 
 // flattenKeys collects the primary keys that one kind of v1_lookup_table row (task or DAG) points
@@ -1675,6 +1678,7 @@ func appendFlattenExternalIdsRows(items []*FlattenExternalIdsRow, rows pgx.Rows)
 			&i.TriggeringEventExternalID,
 			&i.TriggeringEventKey,
 			&i.AuthContext,
+			&i.ActionID,
 		); err != nil {
 			return nil, err
 		}

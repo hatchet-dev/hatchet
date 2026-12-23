@@ -26,8 +26,10 @@ import type { V1CancelTaskRequest, V1ReplayTaskRequest } from '@/lib/api';
 import api, { queries } from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { cn } from '@/lib/utils';
+import { appRoutes } from '@/router';
 import { XCircleIcon } from '@heroicons/react/24/outline';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
 import { getCoreRowModel, useReactTable } from '@tanstack/react-table';
 import { capitalize } from 'lodash';
 import { Repeat1 } from 'lucide-react';
@@ -69,6 +71,7 @@ type TaskRunActionsParams =
 
 const useTaskRunActions = () => {
   const { tenantId } = useCurrentTenantId();
+  const navigate = useNavigate();
   const { toast } = useToast();
 
   const { handleApiError } = useApiError({});
@@ -129,11 +132,20 @@ const useTaskRunActions = () => {
     async (params: TaskRunActionsParams) => {
       const resp = await handleAction(params).catch(() => undefined);
 
+      if (resp?.data?.bulkActionRunExternalId) {
+        void navigate({
+          to: appRoutes.tenantRunRoute.to,
+          params: { tenant: tenantId, run: resp.data.bulkActionRunExternalId },
+          search: { wasRedirectedFromTrigger: true },
+        });
+        return;
+      }
+
       if (resp?.data?.ids) {
         handleActionProcessed(params.actionType, resp.data.ids);
       }
     },
-    [handleAction, handleActionProcessed],
+    [handleAction, handleActionProcessed, navigate, tenantId],
   );
 
   const handleTaskRunAction = useCallback(

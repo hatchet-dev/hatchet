@@ -368,7 +368,7 @@ cancelTasks:
       required: true
     responses:
       "200":
-        description: Successfully cancelled the tasks
+        description: Successfully requested cancellation. With a filter, the matching tasks are cancelled in the background after this response
         content:
           application/json:
             schema:
@@ -427,7 +427,7 @@ replayTasks:
       required: true
     responses:
       "200":
-        description: Successfully replayed the tasks
+        description: Successfully requested the replay. With a filter, the matching tasks are replayed in the background after this response
         content:
           application/json:
             schema:

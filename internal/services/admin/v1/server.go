@@ -52,11 +52,15 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 	}
 
 	if req.Filter != nil {
-		if err := a.triggerBulkRunAction(ctx, tenant.ID, v1.BulkCancelWorkflowName, req.Filter); err != nil {
+		bulkActionRunExternalId, err := a.triggerBulkRunAction(ctx, tenant.ID, v1.BulkCancelWorkflowName, req.Filter)
+
+		if err != nil {
 			return nil, err
 		}
 
-		return &contracts.CancelTasksResponse{}, nil
+		return &contracts.CancelTasksResponse{
+			BulkActionRunExternalId: new(bulkActionRunExternalId.String()),
+		}, nil
 	}
 
 	if _, err := a.cancelRunsByExternalIds(ctx, tenant.ID, externalIds, false); err != nil {
@@ -84,11 +88,15 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 	}
 
 	if req.Filter != nil {
-		if err := a.triggerBulkRunAction(ctx, tenant.ID, v1.BulkReplayWorkflowName, req.Filter); err != nil {
+		bulkActionRunExternalId, err := a.triggerBulkRunAction(ctx, tenant.ID, v1.BulkReplayWorkflowName, req.Filter)
+
+		if err != nil {
 			return nil, err
 		}
 
-		return &contracts.ReplayTasksResponse{}, nil
+		return &contracts.ReplayTasksResponse{
+			BulkActionRunExternalId: new(bulkActionRunExternalId.String()),
+		}, nil
 	}
 
 	replayedTaskExternalIds, err := a.replayRunsByExternalIds(ctx, tenant.ID, externalIds, false)
@@ -113,21 +121,22 @@ func (a *AdminServiceImpl) CancelRunsByExternalIds(ctx context.Context, tenantId
 }
 
 // A bulk action whose filter matches bulk action runs would cancel itself, or repeat an earlier bulk action.
-// The task of a bulk action workflow has the workflow's name as its step readable id.
-func withoutBulkRunActionTasks(tasks []*sqlcv1.FlattenExternalIdsRow) []*sqlcv1.FlattenExternalIdsRow {
+func filterOutBulkRunActionTasks(tasks []*sqlcv1.FlattenExternalIdsRow) []*sqlcv1.FlattenExternalIdsRow {
 	return enumerables.Filter(tasks, func(task *sqlcv1.FlattenExternalIdsRow) bool {
-		return !slices.Contains(v1.BulkRunActionWorkflowNames, task.StepReadableID)
+		return !slices.Contains(v1.BulkRunActionIds, task.ActionID)
 	})
 }
 
+// triggerBulkRunAction returns the external id of the run that acts on the filter, which is an earlier run when
+// one with the same filter has not finished.
 func (a *AdminServiceImpl) triggerBulkRunAction(
 	ctx context.Context,
 	tenantId uuid.UUID,
 	workflowName string,
 	filter *contracts.TasksFilter,
-) error {
+) (uuid.UUID, error) {
 	if _, err := listWorkflowRunOptsFromTasksFilter(filter); err != nil {
-		return err
+		return uuid.Nil, err
 	}
 
 	now := time.Now()
@@ -141,7 +150,7 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 	filterForIdempotencyKey, err := proto.MarshalOptions{Deterministic: true}.Marshal(filter)
 
 	if err != nil {
-		return fmt.Errorf("could not marshal filter: %w", err)
+		return uuid.Nil, fmt.Errorf("could not marshal filter: %w", err)
 	}
 
 	if isUntilNow {
@@ -151,7 +160,7 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 	marshalledFilter, err := protojson.Marshal(filter)
 
 	if err != nil {
-		return fmt.Errorf("could not marshal filter: %w", err)
+		return uuid.Nil, fmt.Errorf("could not marshal filter: %w", err)
 	}
 
 	data, err := json.Marshal(bulkrunactions.Input{
@@ -161,7 +170,7 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 	})
 
 	if err != nil {
-		return fmt.Errorf("could not marshal bulk run action input: %w", err)
+		return uuid.Nil, fmt.Errorf("could not marshal bulk run action input: %w", err)
 	}
 
 	_, err = a.repo.Operators().UpsertOperator(ctx, tenantId, v1.UpsertOperatorOpts{
@@ -171,11 +180,11 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 	})
 
 	if err != nil {
-		return fmt.Errorf("could not upsert bulk run actions operator: %w", err)
+		return uuid.Nil, fmt.Errorf("could not upsert bulk run actions operator: %w", err)
 	}
 
 	if _, err := a.putWorkflow(ctx, bulkrunactions.WorkflowVersion(workflowName), false); err != nil {
-		return fmt.Errorf("could not register workflow %s: %w", workflowName, err)
+		return uuid.Nil, fmt.Errorf("could not register workflow %s: %w", workflowName, err)
 	}
 
 	opt := &v1.WorkflowNameTriggerOpts{
@@ -187,13 +196,13 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 	}
 
 	if err := a.generateExternalIds(ctx, tenantId, []*v1.WorkflowNameTriggerOpts{opt}); err != nil {
-		return fmt.Errorf("could not generate external ids: %w", err)
+		return uuid.Nil, fmt.Errorf("could not generate external ids: %w", err)
 	}
 
 	idempotencyCollisions, err := a.ingest(ctx, tenantId, opt)
 
 	if err != nil {
-		return fmt.Errorf("could not trigger %s: %w", workflowName, err)
+		return uuid.Nil, fmt.Errorf("could not trigger %s: %w", workflowName, err)
 	}
 
 	if len(idempotencyCollisions) > 0 {
@@ -203,7 +212,7 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 			Str("task_run_external_id", idempotencyCollisions[0].ExistingExternalId.String()).
 			Msg("bulk run action with the same filter is already queued or running")
 
-		return nil
+		return idempotencyCollisions[0].ExistingExternalId, nil
 	}
 
 	a.l.Info().Ctx(ctx).
@@ -212,7 +221,7 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 		Str("task_run_external_id", opt.ExternalId.String()).
 		Msg("triggered bulk run action")
 
-	return nil
+	return opt.ExternalId, nil
 }
 
 func parseRunExternalIds(ids []string) ([]uuid.UUID, error) {
@@ -354,7 +363,7 @@ func (a *AdminServiceImpl) cancelRunsByExternalIds(ctx context.Context, tenantId
 	}
 
 	if excludeBulkRunActions {
-		tasks = withoutBulkRunActionTasks(tasks)
+		tasks = filterOutBulkRunActionTasks(tasks)
 	}
 
 	if len(tasks) == 0 {
@@ -410,7 +419,7 @@ func (a *AdminServiceImpl) replayRunsByExternalIds(ctx context.Context, tenantId
 	}
 
 	if excludeBulkRunActions {
-		tasks = withoutBulkRunActionTasks(tasks)
+		tasks = filterOutBulkRunActionTasks(tasks)
 	}
 
 	wholeRunOrchestrators := make(map[uuid.UUID]bool)

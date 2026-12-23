@@ -1542,7 +1542,10 @@ type V1CancelTaskRequest struct {
 
 // V1CancelledTasks defines model for V1CancelledTasks.
 type V1CancelledTasks struct {
-	// Ids The list of task external ids that were cancelled
+	// BulkActionRunExternalId Set when the request used a filter. The external id of the run that cancels the matching tasks in the background
+	BulkActionRunExternalId *openapi_types.UUID `json:"bulkActionRunExternalId,omitempty"`
+
+	// Ids The list of task external ids that were cancelled. Always empty when the request used a filter, because the matching tasks are cancelled in the background
 	Ids *[]openapi_types.UUID `json:"ids,omitempty"`
 }
 
@@ -2134,7 +2137,10 @@ type V1ReplayTaskRequest struct {
 
 // V1ReplayedTasks defines model for V1ReplayedTasks.
 type V1ReplayedTasks struct {
-	// Ids The list of task external ids that were replayed
+	// BulkActionRunExternalId Set when the request used a filter. The external id of the run that replays the matching tasks in the background
+	BulkActionRunExternalId *openapi_types.UUID `json:"bulkActionRunExternalId,omitempty"`
+
+	// Ids The list of task external ids that were replayed. Always empty when the request used a filter, because the matching tasks are replayed in the background
 	Ids *[]openapi_types.UUID `json:"ids,omitempty"`
 }
 
