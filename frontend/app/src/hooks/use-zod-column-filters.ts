@@ -1,6 +1,6 @@
 import { useSearchParams } from '@/lib/router-helpers';
 import type { ColumnFiltersState, Updater } from '@tanstack/react-table';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { z } from 'zod';
 
 type FilterMapping<T> = {
@@ -9,6 +9,7 @@ type FilterMapping<T> = {
 
 interface ZodColumnFilters<S> {
   state: S;
+  setState: (newValue: S) => void;
   columnFilters: ColumnFiltersState;
   setColumnFilters: (updater: Updater<ColumnFiltersState>) => void;
   resetFilters: () => void;
@@ -18,11 +19,11 @@ export function useZodColumnFilters<S extends Record<string, unknown>>(
   schema: z.ZodType<S, z.ZodTypeDef, unknown>,
   key: string,
   filterMapping: FilterMapping<S>,
-  { replaceHistoryEntryOnChange = false } = {},
+  { replaceHistoryEntryOnChange = false, keepChangesInMemory = false } = {},
 ): ZodColumnFilters<S> {
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const state = useMemo((): S => {
+  const stateInSearchParams = useMemo((): S => {
     const rawValue = searchParams.get(key);
 
     if (!rawValue) {
@@ -36,8 +37,18 @@ export function useZodColumnFilters<S extends Record<string, unknown>>(
     }
   }, [searchParams, key, schema]);
 
+  // With keepChangesInMemory the search params are only read once, as the
+  // starting value, and never written.
+  const [stateInMemory, setStateInMemory] = useState(stateInSearchParams);
+  const state = keepChangesInMemory ? stateInMemory : stateInSearchParams;
+
   const setQueryState = useCallback(
     (newValue: S) => {
+      if (keepChangesInMemory) {
+        setStateInMemory(newValue);
+        return;
+      }
+
       setSearchParams(
         (prev) => ({
           ...Object.fromEntries(prev.entries()),
@@ -46,7 +57,7 @@ export function useZodColumnFilters<S extends Record<string, unknown>>(
         { replace: replaceHistoryEntryOnChange },
       );
     },
-    [key, setSearchParams, replaceHistoryEntryOnChange],
+    [key, setSearchParams, replaceHistoryEntryOnChange, keepChangesInMemory],
   );
 
   const columnFilters = useMemo<ColumnFiltersState>(() => {
@@ -108,6 +119,7 @@ export function useZodColumnFilters<S extends Record<string, unknown>>(
 
   return {
     state,
+    setState: setQueryState,
     columnFilters,
     setColumnFilters,
     resetFilters,

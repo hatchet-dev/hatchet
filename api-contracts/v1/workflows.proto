@@ -54,10 +54,14 @@ enum RunningFilter {
 
 message CancelTasksResponse {
     repeated string cancelled_tasks = 1;
+    // Set when the request used a filter: the run that cancels the matching tasks in the background.
+    optional string bulk_action_run_external_id = 2;
 }
 
 message ReplayTasksResponse {
     repeated string replayed_tasks = 1;
+    // Set when the request used a filter: the run that replays the matching tasks in the background.
+    optional string bulk_action_run_external_id = 2;
 }
 
 message TriggerWorkflowRunRequest {

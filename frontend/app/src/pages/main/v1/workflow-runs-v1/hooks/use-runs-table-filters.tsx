@@ -19,7 +19,6 @@ import {
   V1RunningFilter,
   V1TaskStatus,
 } from '@/lib/api';
-import { useSearchParams } from '@/lib/router-helpers';
 import {
   defaultTimeWindowForRetention,
   getRetentionBoundary,
@@ -110,6 +109,7 @@ export const useRunsTableFilters = (
   initialValues?: {
     workflowIds?: string[];
   },
+  { keepChangesInMemory = false } = {},
 ): FilterActions & {
   columnFilters: ColumnFiltersState;
   timeWindow: TimeWindow;
@@ -118,27 +118,32 @@ export const useRunsTableFilters = (
 } => {
   const paramKey = tableKey + '-workflow-runs-filters';
   const apiFilterSchema = createApiFilterSchema(initialValues);
-  const [, setSearchParams] = useSearchParams();
   const { tenant } = useTenantDetails();
   const retentionPeriod = tenant?.dataRetentionPeriod;
   const retentionGate = useRetentionGate(retentionPeriod);
 
-  const zodFiltersHook = useZodColumnFilters(apiFilterSchema, paramKey, {
-    tw: timeWindowKey,
-    ctr: isCustomTimeRangeKey,
-    u: finishedBeforeKey,
-    s: createdAfterKey,
-    st: statusKey,
-    w: workflowKey,
-    m: additionalMetadataKey,
-    mo: additionalMetadataOperatorKey,
-    f: flattenDAGsKey,
-    rf: runningFilterKey,
-    i: idempotencyKeyKey,
-  });
+  const zodFiltersHook = useZodColumnFilters(
+    apiFilterSchema,
+    paramKey,
+    {
+      tw: timeWindowKey,
+      ctr: isCustomTimeRangeKey,
+      u: finishedBeforeKey,
+      s: createdAfterKey,
+      st: statusKey,
+      w: workflowKey,
+      m: additionalMetadataKey,
+      mo: additionalMetadataOperatorKey,
+      f: flattenDAGsKey,
+      rf: runningFilterKey,
+      i: idempotencyKeyKey,
+    },
+    { keepChangesInMemory },
+  );
 
   const {
     state: zodState,
+    setState: setWholeZodState,
     columnFilters,
     setColumnFilters,
     resetFilters,
@@ -167,13 +172,9 @@ export const useRunsTableFilters = (
 
   const setZodState = useCallback(
     (newState: Partial<typeof zodState>) => {
-      const updatedState = { ...zodState, ...newState };
-      setSearchParams((prev) => ({
-        ...Object.fromEntries(prev.entries()),
-        [paramKey]: updatedState,
-      }));
+      setWholeZodState({ ...zodState, ...newState });
     },
-    [zodState, setSearchParams, paramKey],
+    [zodState, setWholeZodState],
   );
 
   const setTimeWindow = useCallback(

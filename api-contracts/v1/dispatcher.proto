@@ -121,6 +121,10 @@ message DurableTaskMemoRequest {
 
     // optional payload because we can send a memo request to check if a memo already exists
     optional bytes payload = 4;
+
+    // An optional human-readable label for this memo, displayed in the dashboard.
+    // Example: "Fetched page 3 of the export"
+    optional string label = 5;
 }
 
 message DurableTaskTriggerRunsRequest {

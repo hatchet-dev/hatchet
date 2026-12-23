@@ -696,8 +696,15 @@ export interface V1CancelTaskRequest {
 }
 
 export interface V1CancelledTasks {
-  /** The list of task external ids that were cancelled */
+  /** The list of task external ids that were cancelled. When the request used a filter, the matching tasks are cancelled in the background, so this is a best-effort list of up to 20,000 matching runs, and can be empty even if there are matches */
   ids?: string[];
+  /**
+   * Set when the request used a filter. The external id of the run that cancels the matching tasks in the background
+   * @format uuid
+   * @minLength 36
+   * @maxLength 36
+   */
+  bulkActionRunExternalId?: string;
 }
 
 export interface V1LogsPointMetric {
@@ -720,8 +727,15 @@ export interface V1ReplayTaskRequest {
 }
 
 export interface V1ReplayedTasks {
-  /** The list of task external ids that were replayed */
+  /** The list of task external ids that were replayed. When the request used a filter, the matching tasks are replayed in the background, so this is a best-effort list of up to 1,000 matching runs, and can be empty even if there are matches */
   ids?: string[];
+  /**
+   * Set when the request used a filter. The external id of the run that replays the matching tasks in the background
+   * @format uuid
+   * @minLength 36
+   * @maxLength 36
+   */
+  bulkActionRunExternalId?: string;
 }
 
 export interface V1RestoreTaskResponse {

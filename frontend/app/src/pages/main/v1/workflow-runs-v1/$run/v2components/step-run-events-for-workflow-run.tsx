@@ -321,14 +321,17 @@ function toReadableCompletion(items: V1WaitItem[]): string {
   return 'all conditions satisfied';
 }
 
+const durableEventLogKindLabels: Record<V1DurableEventLogKind, string> = {
+  [V1DurableEventLogKind.RUN]: 'durable run',
+  [V1DurableEventLogKind.WAIT_FOR]: 'durable wait',
+  [V1DurableEventLogKind.MEMO]: 'durable memo',
+};
+
 function withContextPrefix(
   entry: V1DurableEventLogEntry,
   message: string,
 ): string {
-  const kind =
-    entry.kind === V1DurableEventLogKind.WAIT_FOR
-      ? 'durable wait'
-      : 'durable run';
+  const kind = durableEventLogKindLabels[entry.kind];
   const branch = entry.branchId > 1 ? ` b${entry.branchId}` : '';
   return `[${kind}${branch}] ${message}`;
 }
@@ -482,7 +485,9 @@ function runGroupCompletionLabel(entries: V1DurableEventLogEntry[]): string {
 
 function toDurableEventLogLines(entries: V1DurableEventLogEntry[]): LogLine[] {
   const lines: LogLine[] = [];
-  const visible = entries.filter((e) => e.kind !== V1DurableEventLogKind.MEMO);
+  const visible = entries.filter(
+    (e) => e.kind !== V1DurableEventLogKind.MEMO || e.userMessage?.trim(),
+  );
   const grouped = groupConsecutiveRuns(visible);
 
   for (const item of grouped) {

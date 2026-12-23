@@ -15,13 +15,17 @@ require 'time'
 
 module HatchetSdkRest
   class V1ReplayedTasks
-    # The list of task external ids that were replayed
+    # The list of task external ids that were replayed. When the request used a filter, the matching tasks are replayed in the background, so this is a best-effort list of up to 1,000 matching runs, and can be empty even if there are matches
     attr_accessor :ids
+
+    # Set when the request used a filter. The external id of the run that replays the matching tasks in the background
+    attr_accessor :bulk_action_run_external_id
 
     # Attribute mapping from ruby-style variable name to JSON key.
     def self.attribute_map
       {
-        :'ids' => :'ids'
+        :'ids' => :'ids',
+        :'bulk_action_run_external_id' => :'bulkActionRunExternalId'
       }
     end
 
@@ -38,7 +42,8 @@ module HatchetSdkRest
     # Attribute type mapping.
     def self.openapi_types
       {
-        :'ids' => :'Array<String>'
+        :'ids' => :'Array<String>',
+        :'bulk_action_run_external_id' => :'String'
       }
     end
 
@@ -69,6 +74,10 @@ module HatchetSdkRest
           self.ids = value
         end
       end
+
+      if attributes.key?(:'bulk_action_run_external_id')
+        self.bulk_action_run_external_id = attributes[:'bulk_action_run_external_id']
+      end
     end
 
     # Show invalid properties with the reasons. Usually used together with valid?
@@ -76,6 +85,14 @@ module HatchetSdkRest
     def list_invalid_properties
       warn '[DEPRECATED] the `list_invalid_properties` method is obsolete'
       invalid_properties = Array.new
+      if !@bulk_action_run_external_id.nil? && @bulk_action_run_external_id.to_s.length > 36
+        invalid_properties.push('invalid value for "bulk_action_run_external_id", the character length must be smaller than or equal to 36.')
+      end
+
+      if !@bulk_action_run_external_id.nil? && @bulk_action_run_external_id.to_s.length < 36
+        invalid_properties.push('invalid value for "bulk_action_run_external_id", the character length must be greater than or equal to 36.')
+      end
+
       invalid_properties
     end
 
@@ -83,7 +100,27 @@ module HatchetSdkRest
     # @return true if the model is valid
     def valid?
       warn '[DEPRECATED] the `valid?` method is obsolete'
+      return false if !@bulk_action_run_external_id.nil? && @bulk_action_run_external_id.to_s.length > 36
+      return false if !@bulk_action_run_external_id.nil? && @bulk_action_run_external_id.to_s.length < 36
       true
+    end
+
+    # Custom attribute writer method with validation
+    # @param [Object] bulk_action_run_external_id Value to be assigned
+    def bulk_action_run_external_id=(bulk_action_run_external_id)
+      if bulk_action_run_external_id.nil?
+        fail ArgumentError, 'bulk_action_run_external_id cannot be nil'
+      end
+
+      if bulk_action_run_external_id.to_s.length > 36
+        fail ArgumentError, 'invalid value for "bulk_action_run_external_id", the character length must be smaller than or equal to 36.'
+      end
+
+      if bulk_action_run_external_id.to_s.length < 36
+        fail ArgumentError, 'invalid value for "bulk_action_run_external_id", the character length must be greater than or equal to 36.'
+      end
+
+      @bulk_action_run_external_id = bulk_action_run_external_id
     end
 
     # Checks equality by comparing each attribute.
@@ -91,7 +128,8 @@ module HatchetSdkRest
     def ==(o)
       return true if self.equal?(o)
       self.class == o.class &&
-          ids == o.ids
+          ids == o.ids &&
+          bulk_action_run_external_id == o.bulk_action_run_external_id
     end
 
     # @see the `==` method
@@ -103,7 +141,7 @@ module HatchetSdkRest
     # Calculates hash code according to all attributes.
     # @return [Integer] Hash code
     def hash
-      [ids].hash
+      [ids, bulk_action_run_external_id].hash
     end
 
     # Builds the object from hash

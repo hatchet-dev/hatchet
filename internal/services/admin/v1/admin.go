@@ -41,8 +41,6 @@ type AdminServiceImpl struct {
 	pubBuffer *msgqueue.MQPubBuffer
 
 	maxInternalRetryCount int32
-
-	bulkRunActionsOperatorEnabled bool
 }
 
 type AdminServiceOpt func(*AdminServiceOpts)
@@ -61,8 +59,6 @@ type AdminServiceOpts struct {
 
 	grpcTriggersEnabled bool
 	grpcTriggerSlots    int
-
-	bulkRunActionsOperatorEnabled bool
 
 	promGate *prometheus.Gate
 
@@ -141,12 +137,6 @@ func WithGrpcTriggersEnabled(enabled bool) AdminServiceOpt {
 	}
 }
 
-func WithBulkRunActionsOperatorEnabled(enabled bool) AdminServiceOpt {
-	return func(opts *AdminServiceOpts) {
-		opts.bulkRunActionsOperatorEnabled = enabled
-	}
-}
-
 func WithGrpcTriggerSlots(slots int) AdminServiceOpt {
 	return func(opts *AdminServiceOpts) {
 		opts.grpcTriggerSlots = slots
@@ -205,8 +195,6 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		tw:                    tw,
 		pubBuffer:             pubBuffer,
 		maxInternalRetryCount: opts.maxInternalRetryCount,
-
-		bulkRunActionsOperatorEnabled: opts.bulkRunActionsOperatorEnabled,
 	}, nil
 }
 

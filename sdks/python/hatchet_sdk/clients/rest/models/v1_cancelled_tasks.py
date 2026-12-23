@@ -31,9 +31,17 @@ class V1CancelledTasks(BaseModel):
     ids: Optional[
         List[Annotated[str, Field(min_length=36, strict=True, max_length=36)]]
     ] = Field(
-        default=None, description="The list of task external ids that were cancelled"
+        default=None,
+        description="The list of task external ids that were cancelled. When the request used a filter, the matching tasks are cancelled in the background, so this is a best-effort list of up to 20,000 matching runs, and can be empty even if there are matches",
     )
-    __properties: ClassVar[List[str]] = ["ids"]
+    bulk_action_run_external_id: Optional[
+        Annotated[str, Field(min_length=36, strict=True, max_length=36)]
+    ] = Field(
+        default=None,
+        description="Set when the request used a filter. The external id of the run that cancels the matching tasks in the background",
+        alias="bulkActionRunExternalId",
+    )
+    __properties: ClassVar[List[str]] = ["ids", "bulkActionRunExternalId"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -83,5 +91,10 @@ class V1CancelledTasks(BaseModel):
         if not isinstance(obj, dict):
             return cls.model_validate(obj)
 
-        _obj = cls.model_validate({"ids": obj.get("ids")})
+        _obj = cls.model_validate(
+            {
+                "ids": obj.get("ids"),
+                "bulkActionRunExternalId": obj.get("bulkActionRunExternalId"),
+            }
+        )
         return _obj

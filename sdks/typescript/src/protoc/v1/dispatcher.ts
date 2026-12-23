@@ -155,6 +155,11 @@ export interface DurableTaskMemoRequest {
   key: Uint8Array;
   /** optional payload because we can send a memo request to check if a memo already exists */
   payload?: Uint8Array | undefined;
+  /**
+   * An optional human-readable label for this memo, displayed in the dashboard.
+   * Example: "Fetched page 3 of the export"
+   */
+  label?: string | undefined;
 }
 
 export interface DurableTaskTriggerRunsRequest {
@@ -1822,6 +1827,7 @@ function createBaseDurableTaskMemoRequest(): DurableTaskMemoRequest {
     durableTaskExternalId: '',
     key: new Uint8Array(0),
     payload: undefined,
+    label: undefined,
   };
 }
 
@@ -1838,6 +1844,9 @@ export const DurableTaskMemoRequest: MessageFns<DurableTaskMemoRequest> = {
     }
     if (message.payload !== undefined) {
       writer.uint32(34).bytes(message.payload);
+    }
+    if (message.label !== undefined) {
+      writer.uint32(42).string(message.label);
     }
     return writer;
   },
@@ -1881,6 +1890,14 @@ export const DurableTaskMemoRequest: MessageFns<DurableTaskMemoRequest> = {
           message.payload = reader.bytes();
           continue;
         }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.label = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1904,6 +1921,7 @@ export const DurableTaskMemoRequest: MessageFns<DurableTaskMemoRequest> = {
           : '',
       key: isSet(object.key) ? bytesFromBase64(object.key) : new Uint8Array(0),
       payload: isSet(object.payload) ? bytesFromBase64(object.payload) : undefined,
+      label: isSet(object.label) ? globalThis.String(object.label) : undefined,
     };
   },
 
@@ -1921,6 +1939,9 @@ export const DurableTaskMemoRequest: MessageFns<DurableTaskMemoRequest> = {
     if (message.payload !== undefined) {
       obj.payload = base64FromBytes(message.payload);
     }
+    if (message.label !== undefined) {
+      obj.label = message.label;
+    }
     return obj;
   },
 
@@ -1933,6 +1954,7 @@ export const DurableTaskMemoRequest: MessageFns<DurableTaskMemoRequest> = {
     message.durableTaskExternalId = object.durableTaskExternalId ?? '';
     message.key = object.key ?? new Uint8Array(0);
     message.payload = object.payload ?? undefined;
+    message.label = object.label ?? undefined;
     return message;
   },
 };

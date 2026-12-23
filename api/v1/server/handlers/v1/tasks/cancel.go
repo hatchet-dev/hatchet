@@ -49,7 +49,7 @@ func (t *TasksService) V1TaskCancel(ctx echo.Context, request gen.V1TaskCancelRe
 		return nil, err
 	}
 
-	ids, err := transformers.ToCancelledOrReplayedTaskResponse(resp.CancelledTasks)
+	ids, err := transformers.ToCancelledOrReplayedTaskResponse(resp.CancelledTasks, resp.BulkActionRunExternalId)
 
 	if err != nil {
 		return nil, err

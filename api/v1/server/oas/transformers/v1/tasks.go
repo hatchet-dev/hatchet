@@ -572,7 +572,7 @@ func ToTaskTimings(
 	return toReturn
 }
 
-func ToCancelledOrReplayedTaskResponse(ids []string) (gen.V1ReplayedTasks, error) {
+func ToCancelledOrReplayedTaskResponse(ids []string, bulkActionRunExternalId *string) (gen.V1ReplayedTasks, error) {
 	idUuids := make([]uuid.UUID, len(ids))
 
 	for i, id := range ids {
@@ -584,7 +584,18 @@ func ToCancelledOrReplayedTaskResponse(ids []string) (gen.V1ReplayedTasks, error
 		idUuids[i] = parsed
 	}
 
-	return gen.V1ReplayedTasks{
+	resp := gen.V1ReplayedTasks{
 		Ids: &idUuids,
-	}, nil
+	}
+
+	if bulkActionRunExternalId != nil {
+		parsed, err := uuid.Parse(*bulkActionRunExternalId)
+		if err != nil {
+			return gen.V1ReplayedTasks{}, fmt.Errorf("invalid bulk action run id %s: %w", *bulkActionRunExternalId, err)
+		}
+
+		resp.BulkActionRunExternalId = &parsed
+	}
+
+	return resp, nil
 }

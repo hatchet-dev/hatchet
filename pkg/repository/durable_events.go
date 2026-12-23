@@ -76,6 +76,8 @@ type BaseIngestEventOpts struct {
 type IngestMemoOpts struct {
 	Payload []byte
 	MemoKey []byte
+	// Label is an optional human-readable message to display for this memo. The dashboard only shows memos that have one.
+	Label *string
 }
 
 type IngestTriggerRunsOpts struct {
@@ -2288,6 +2290,7 @@ func (r *durableEventsRepository) planDurableEventLogAppend(
 				IdempotencyKey: opts.Memo.MemoKey,
 				IsSatisfied:    isSatisfied,
 				ResultPayload:  resultPayload,
+				UserMessage:    opts.Memo.Label,
 			}},
 		}
 	default:
