@@ -98,16 +98,9 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 		}
 
 		matchingRunExternalIds := a.listRunsMatchingFilterForResponse(ctx, tenant.ID, req.Filter, maxRunsReplayedByFilterInResponse)
-		matchingTasks, err := a.repo.Tasks().FlattenExternalIds(ctx, tenant.ID, matchingRunExternalIds)
-
-		if err != nil {
-			a.l.Warn().Ctx(ctx).Err(err).Msg("could not list tasks of the runs matching the bulk replay filter, responding without their ids")
-		}
 
 		return &contracts.ReplayTasksResponse{
-			ReplayedTasks: enumerables.Map(filterOutBulkRunActionTasks(matchingTasks), func(task *sqlcv1.FlattenExternalIdsRow) string {
-				return task.ExternalID.String()
-			}),
+			ReplayedTasks:           enumerables.Map(matchingRunExternalIds, uuid.UUID.String),
 			BulkActionRunExternalId: new(bulkActionRunExternalId.String()),
 		}, nil
 	}
