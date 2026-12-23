@@ -193,7 +193,10 @@ export const RunsProvider = ({
   const effectiveHideCancelAndReplayButtons =
     hideCancelAndReplayButtons || !canWrite;
 
-  const initialWorkflowIds = workflowId ? [workflowId] : runFilterWorkflowIds;
+  const initialWorkflowIds = useMemo(
+    () => (workflowId ? [workflowId] : runFilterWorkflowIds),
+    [workflowId, runFilterWorkflowIds],
+  );
 
   const filters = useRunsTableFilters(tableKey, {
     workflowIds: initialWorkflowIds,
