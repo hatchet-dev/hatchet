@@ -1,7 +1,9 @@
 package sqlcv1
 
 import (
+	"cmp"
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -1329,6 +1331,11 @@ type UpdateConcurrencySlotIsFilledBatchRow struct {
 }
 
 func (q *Queries) UpdateConcurrencySlotIsFilledBatch(ctx context.Context, db DBTX, args []UpdateConcurrencySlotIsFilledParams) ([]*UpdateConcurrencySlotIsFilledBatchRow, error) {
+	// ReleaseConcurrencySlots locks slots in task id order, so locking them in any other order here can deadlock with it
+	slices.SortFunc(args, func(a, b UpdateConcurrencySlotIsFilledParams) int {
+		return cmp.Compare(a.TaskID, b.TaskID)
+	})
+
 	batch := &pgx.Batch{}
 
 	// callbacks queued via res.Query run serially while br.Close() drains the
