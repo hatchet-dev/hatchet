@@ -725,52 +725,33 @@ func (r *sharedRepository) GetTaskByExternalId(ctx context.Context, tenantId, ta
 
 	span.SetAttributes(attribute.Bool("cache_hit", false))
 
-	// lookup the task
-	res, err := r.queries.GetTaskByExternalId(ctx, db, sqlcv1.GetTaskByExternalIdParams{
-		Tenantid:   tenantId,
-		Externalid: taskExternalId,
-	})
+	taskKeys, err := r.ResolveTaskExternalIds(ctx, tenantId, []uuid.UUID{taskExternalId})
 
 	if err != nil {
 		return nil, err
 	}
 
-	key := taskExternalIdTenantIdTuple{
+	taskKey, ok := taskKeys[taskExternalId]
+
+	if !ok {
+		return nil, pgx.ErrNoRows
+	}
+
+	task, err := r.queries.GetTaskByIdInsertedAt(ctx, db, taskKey.ID, sqlchelpers.TimestamptzFromTime(time.UnixMicro(taskKey.InsertedAtUnixMicros)))
+
+	if err != nil {
+		return nil, err
+	}
+
+	// the query sets this to the task's own external id, which is not the run's external id for a task in a DAG
+	task.WorkflowRunExternalID = task.WorkflowRunID
+
+	r.taskLookupCache.Add(taskExternalIdTenantIdTuple{
 		externalId: taskExternalId,
 		tenantId:   tenantId,
-	}
+	}, task)
 
-	row := sqlcv1.FlattenExternalIdsRow{
-		ID:                        res.ID,
-		InsertedAt:                res.InsertedAt,
-		RetryCount:                res.RetryCount,
-		ExternalID:                res.ExternalID,
-		WorkflowRunID:             res.WorkflowRunID,
-		AdditionalMetadata:        res.AdditionalMetadata,
-		DagID:                     res.DagID,
-		DagInsertedAt:             res.DagInsertedAt,
-		ParentTaskID:              res.ParentTaskID,
-		ChildIndex:                res.ChildIndex,
-		ChildKey:                  res.ChildKey,
-		StepReadableID:            res.StepReadableID,
-		WorkflowRunExternalID:     res.WorkflowRunID,
-		WorkflowID:                res.WorkflowID,
-		StepID:                    res.StepID,
-		IsDurable:                 res.IsDurable,
-		IsDagOrchestrator:         res.IsDagOrchestrator,
-		ParentTaskExternalID:      res.ParentTaskExternalID,
-		WorkflowVersionID:         res.WorkflowVersionID,
-		PayloadReferenceID:        res.PayloadReferenceID,
-		Priority:                  res.Priority,
-		DesiredWorkerID:           res.DesiredWorkerID,
-		TriggeringEventExternalID: res.TriggeringEventExternalID,
-		TriggeringEventKey:        res.TriggeringEventKey,
-		AuthContext:               res.AuthContext,
-	}
-
-	r.taskLookupCache.Add(key, &row)
-
-	return &row, nil
+	return task, nil
 }
 
 func (r *TaskRepositoryImpl) FlattenExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) ([]*sqlcv1.FlattenExternalIdsRow, error) {
@@ -4228,6 +4209,7 @@ func (r *sharedRepository) createTaskEvents(
 		Childexternalids:      childExternalIds,
 		Payloadreferenceids:   payloadReferenceIds,
 		Payloadinlinecontents: payloadInlineContents,
+		Mininsertedat:         sqlchelpers.MinTimestamptz(taskInsertedAts),
 	})
 
 	if err != nil {
@@ -5410,7 +5392,7 @@ func (r *TaskRepositoryImpl) Cleanup(ctx context.Context) (bool, error) {
 		if err != nil {
 			return fmt.Errorf("error cleaning up v1_concurrency_slot: %v", err)
 		}
-		if result.RowsAffected() == batchSize {
+		if result.RowsAffected() >= batchSize {
 			mu.Lock()
 			shouldContinue = true
 			mu.Unlock()
