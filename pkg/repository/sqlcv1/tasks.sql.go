@@ -3262,17 +3262,17 @@ func (q *Queries) ManualSlotRelease(ctx context.Context, db DBTX, arg ManualSlot
 	return &i, err
 }
 
-const markTaskRuntimesAcked = `-- name: MarkTaskRuntimesAcked :exec
+const markTaskRuntimesAcked = `-- name: MarkTaskRuntimesAcked :many
 WITH input AS (
     SELECT
-        unnest($1::bigint[]) AS task_id,
-        unnest($2::timestamptz[]) AS task_inserted_at,
-        unnest($3::integer[]) AS retry_count
+        unnest($2::bigint[]) AS task_id,
+        unnest($3::timestamptz[]) AS task_inserted_at,
+        unnest($4::integer[]) AS retry_count
 ), locked_runtimes AS (
     SELECT task_id, task_inserted_at, retry_count
     FROM v1_task_runtime
     WHERE
-        tenant_id = $4::uuid
+        tenant_id = $5::uuid
         AND acked_at IS NULL
         AND (task_id, task_inserted_at, retry_count) IN (
             SELECT task_id, task_inserted_at, retry_count
@@ -3280,30 +3280,79 @@ WITH input AS (
         )
     ORDER BY task_id, task_inserted_at, retry_count
     FOR UPDATE
+), acks AS (
+    UPDATE v1_task_runtime
+    SET acked_at = NOW()
+    WHERE (task_id, task_inserted_at, retry_count) IN (
+        SELECT task_id, task_inserted_at, retry_count
+        FROM locked_runtimes
+    )
 )
-UPDATE v1_task_runtime
-SET acked_at = NOW()
-WHERE (task_id, task_inserted_at, retry_count) IN (
-    SELECT task_id, task_inserted_at, retry_count
-    FROM locked_runtimes
-)
+
+SELECT t.external_id, t.workflow_id, r.worker_id, r.retry_count, r.assigned_at, r.acked_at, r.timeout_at
+FROM v1_task t
+JOIN v1_task_runtime r ON (t.id, t.inserted_at, t.retry_count) = (r.task_id, r.task_inserted_at, r.retry_count)
+WHERE
+    (t.id, t.inserted_at, t.retry_count) IN (
+        SELECT task_id, task_inserted_at, retry_count
+        FROM input
+    )
+    AND t.inserted_at >= $1::TIMESTAMPTZ
+    AND t.inserted_at <= $1::TIMESTAMPTZ
+    AND r.task_inserted_at >= $1::TIMESTAMPTZ
+    AND r.task_inserted_at <= $1::TIMESTAMPTZ
 `
 
 type MarkTaskRuntimesAckedParams struct {
-	Taskids         []int64              `json:"taskids"`
-	Taskinsertedats []pgtype.Timestamptz `json:"taskinsertedats"`
-	Retrycounts     []int32              `json:"retrycounts"`
-	Tenantid        uuid.UUID            `json:"tenantid"`
+	Mintaskinsertedat pgtype.Timestamptz   `json:"mintaskinsertedat"`
+	Taskids           []int64              `json:"taskids"`
+	Taskinsertedats   []pgtype.Timestamptz `json:"taskinsertedats"`
+	Retrycounts       []int32              `json:"retrycounts"`
+	Tenantid          uuid.UUID            `json:"tenantid"`
 }
 
-func (q *Queries) MarkTaskRuntimesAcked(ctx context.Context, db DBTX, arg MarkTaskRuntimesAckedParams) error {
-	_, err := db.Exec(ctx, markTaskRuntimesAcked,
+type MarkTaskRuntimesAckedRow struct {
+	ExternalID uuid.UUID          `json:"external_id"`
+	WorkflowID uuid.UUID          `json:"workflow_id"`
+	WorkerID   *uuid.UUID         `json:"worker_id"`
+	RetryCount int32              `json:"retry_count"`
+	AssignedAt pgtype.Timestamptz `json:"assigned_at"`
+	AckedAt    pgtype.Timestamptz `json:"acked_at"`
+	TimeoutAt  pgtype.Timestamp   `json:"timeout_at"`
+}
+
+func (q *Queries) MarkTaskRuntimesAcked(ctx context.Context, db DBTX, arg MarkTaskRuntimesAckedParams) ([]*MarkTaskRuntimesAckedRow, error) {
+	rows, err := db.Query(ctx, markTaskRuntimesAcked,
+		arg.Mintaskinsertedat,
 		arg.Taskids,
 		arg.Taskinsertedats,
 		arg.Retrycounts,
 		arg.Tenantid,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*MarkTaskRuntimesAckedRow
+	for rows.Next() {
+		var i MarkTaskRuntimesAckedRow
+		if err := rows.Scan(
+			&i.ExternalID,
+			&i.WorkflowID,
+			&i.WorkerID,
+			&i.RetryCount,
+			&i.AssignedAt,
+			&i.AckedAt,
+			&i.TimeoutAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const preflightCheckDAGsForReplay = `-- name: PreflightCheckDAGsForReplay :many
