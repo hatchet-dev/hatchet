@@ -5,7 +5,7 @@ import builtins
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
 from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request import (
     V1CreateOutboundWebhookRequest,
@@ -62,11 +62,10 @@ OutboundWebhookEventType = Literal[
 
 
 class TaskWebhookData(BaseModel):
-    task_id: str
+    task_external_id: str
     retry_count: int
     task_name: str
     step_id: str
-    action_id: str
     workflow_run_id: str
 
 
@@ -123,6 +122,10 @@ OutboundWebhookPayload = Annotated[
     | TaskCancelledWebhookPayload,
     Field(discriminator="event_type"),
 ]
+
+outbound_webhook_payload_adapter: TypeAdapter[OutboundWebhookPayload] = TypeAdapter(
+    OutboundWebhookPayload
+)
 
 
 class WebhookBasicAuth(BaseModel):

@@ -3296,7 +3296,6 @@ SELECT
     t.workflow_run_id,
     t.step_id,
     t.step_readable_id,
-    t.action_id,
     a.worker_id,
     i.retry_count::integer AS retry_count,
     a.assigned_at,
@@ -3325,7 +3324,6 @@ type MarkTaskRuntimesAckedRow struct {
 	WorkflowRunID  uuid.UUID          `json:"workflow_run_id"`
 	StepID         uuid.UUID          `json:"step_id"`
 	StepReadableID string             `json:"step_readable_id"`
-	ActionID       string             `json:"action_id"`
 	WorkerID       *uuid.UUID         `json:"worker_id"`
 	RetryCount     int32              `json:"retry_count"`
 	AssignedAt     pgtype.Timestamptz `json:"assigned_at"`
@@ -3355,7 +3353,6 @@ func (q *Queries) MarkTaskRuntimesAcked(ctx context.Context, db DBTX, arg MarkTa
 			&i.WorkflowRunID,
 			&i.StepID,
 			&i.StepReadableID,
-			&i.ActionID,
 			&i.WorkerID,
 			&i.RetryCount,
 			&i.AssignedAt,

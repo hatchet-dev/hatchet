@@ -92,11 +92,10 @@ func newOutboundWebhookRepository(shared *sharedRepository, workflows WorkflowRe
 }
 
 type TaskOutboundWebhookData struct {
-	TaskExternalId uuid.UUID `json:"task_id"`
+	TaskExternalId uuid.UUID `json:"task_external_id"`
 	RetryCount     int32     `json:"retry_count"`
 	TaskName       string    `json:"task_name"`
 	StepID         uuid.UUID `json:"step_id"`
-	ActionID       string    `json:"action_id"`
 	WorkflowRunID  uuid.UUID `json:"workflow_run_id"`
 }
 
@@ -193,7 +192,7 @@ func (w *outboundWebhookRepository) CreateOutboundWebhook(ctx context.Context, t
 func (w *outboundWebhookRepository) PutOutboundWebhookWorkflow(ctx context.Context, tenantId uuid.UUID) error {
 	description := "Sends events to outbound webhooks"
 	timeout := "30s"
-	scheduleTimeout := "1h"
+	scheduleTimeout := "5m"
 	retries := 5
 	backoffFactor := 4.0
 	backoffMaxSeconds := 300

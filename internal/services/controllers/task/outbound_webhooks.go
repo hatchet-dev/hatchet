@@ -112,7 +112,6 @@ func taskStartedWebhookPayload(t *sqlcv1.MarkTaskRuntimesAckedRow) v1.OutboundWe
 				RetryCount:     t.RetryCount,
 				TaskName:       t.StepReadableID,
 				StepID:         t.StepID,
-				ActionID:       t.ActionID,
 				WorkflowRunID:  t.WorkflowRunID,
 			},
 			WorkerID:   t.WorkerID,
@@ -136,7 +135,6 @@ func releasedTaskWebhookData(t *sqlcv1.ReleaseTasksRow) v1.TaskOutboundWebhookDa
 		RetryCount:     t.RetryCount,
 		TaskName:       t.StepReadableID,
 		StepID:         t.StepID,
-		ActionID:       t.ActionID,
 		WorkflowRunID:  t.WorkflowRunID,
 	}
 }
