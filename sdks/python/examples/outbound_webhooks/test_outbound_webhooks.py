@@ -64,10 +64,9 @@ async def webhook_receiver(
 
 
 async def run_completing_task() -> str:
-    ref = await simple.aio_run(wait_for_result=False)
-    await ref.aio_result()
+    _, workflow_run_id = await simple.aio_run(return_workflow_run_id=True)
 
-    return ref.workflow_run_id
+    return workflow_run_id
 
 
 async def run_failing_task() -> str:
