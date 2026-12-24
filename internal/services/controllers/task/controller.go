@@ -740,6 +740,10 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
+	if err := tc.signaler.SendOutboundWebhooks(ctx, tenantId, res.InternalEvents); err != nil {
+		return err
+	}
+
 	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
 
 	return nil
