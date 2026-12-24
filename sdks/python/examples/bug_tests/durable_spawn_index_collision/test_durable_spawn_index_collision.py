@@ -23,16 +23,15 @@ async def test_spawn_index_collision_fails_loudly(hatchet: Hatchet) -> None:
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_spawn_index_self_dedupe_returns_cached_result(hatchet: Hatchet) -> None:
-    ref = await durable_spawn_index_collision.aio_run(
-        input=SpawnIndexCollisionInput(scenario="self_dedupe"), wait_for_result=False
+    result, workflow_run_id = await durable_spawn_index_collision.aio_run(
+        input=SpawnIndexCollisionInput(scenario="self_dedupe"),
+        return_workflow_run_id=True,
     )
-
-    result = await ref.aio_result()
 
     assert result["first"] == {"which_child": "a"}
     assert result["respawned"] == {"which_child": "a"}
 
-    runs = await hatchet.runs.aio_list(parent_task_run_id=ref.workflow_run_id)
+    runs = await hatchet.runs.aio_list(parent_task_run_id=workflow_run_id)
 
     assert len(runs) == 2, "the deduped spawn must not create a third child"
     assert all(run.status == "COMPLETED" for run in runs)

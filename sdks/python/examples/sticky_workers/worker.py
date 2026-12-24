@@ -34,12 +34,7 @@ sticky_child_workflow = hatchet.workflow(name="StickyChildWorkflow", sticky="SOF
 
 @sticky_workflow.task(parents=[step1a, step1b])
 async def step2(input: None, ctx: Context) -> dict[str, str | None]:
-    ref = await sticky_child_workflow.aio_run(
-        sticky=True,
-        wait_for_result=False,
-    )
-
-    await ref.aio_result()
+    await sticky_child_workflow.aio_run(sticky=True)
 
     return {"worker": ctx.worker_id}
 

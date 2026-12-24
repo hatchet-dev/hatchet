@@ -37,17 +37,14 @@ async def get_on_failure_task(hatchet: Hatchet, run_id: str) -> V1TaskSummary:
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_on_failure_task_is_skipped_not_stuck(hatchet: Hatchet) -> None:
-    ref = dag_workflow.run(wait_for_result=False)
+    result, workflow_run_id = await dag_workflow.aio_run(return_workflow_run_id=True)
 
-    result = await ref.aio_result()
     one = result["step1"]["random_number"]
     two = result["step2"]["random_number"]
 
     assert result["step3"]["sum"] == one + two
 
-    on_failure_task = await get_on_failure_task(
-        hatchet=hatchet, run_id=ref.workflow_run_id
-    )
+    on_failure_task = await get_on_failure_task(hatchet=hatchet, run_id=workflow_run_id)
 
     assert on_failure_task.status == "COMPLETED"
     assert on_failure_task.output == {}

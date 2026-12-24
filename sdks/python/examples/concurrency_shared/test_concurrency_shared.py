@@ -138,23 +138,21 @@ async def test_shared_concurrency_multi_strategy_chain(hatchet: Hatchet) -> None
     # let the first run acquire its full chain and start executing
     await asyncio.sleep(3)
 
-    ref_new = await task_chain.aio_run(
-        WorkflowInput(group=f"a-{uuid4()}", inline=inline, chain_c=f"c-{uuid4()}"),
-        wait_for_result=False,
-    )
-
     # the newer run completes; the older one is cancelled mid-run by CANCEL_IN_PROGRESS
-    await ref_new.aio_result()
+    _, new_run_id = await task_chain.aio_run(
+        WorkflowInput(group=f"a-{uuid4()}", inline=inline, chain_c=f"c-{uuid4()}"),
+        return_workflow_run_id=True,
+    )
 
     # wait for the OLAP repo to catch up, then assert statuses
     old_run = await hatchet.runs.aio_get(ref_old.workflow_run_id)
-    new_run = await hatchet.runs.aio_get(ref_new.workflow_run_id)
+    new_run = await hatchet.runs.aio_get(new_run_id)
 
     for _ in range(20):
         await asyncio.sleep(1)
 
         old_run = await hatchet.runs.aio_get(ref_old.workflow_run_id)
-        new_run = await hatchet.runs.aio_get(ref_new.workflow_run_id)
+        new_run = await hatchet.runs.aio_get(new_run_id)
 
         if old_run.run.status == "CANCELLED" and new_run.run.status == "COMPLETED":
             break
