@@ -9,9 +9,12 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/internal/services/controllers/olap/signal"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
+	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -55,6 +58,12 @@ func (tc *TasksControllerImpl) processPausedWorkflowQueueItemTTL(ctx context.Con
 	}
 
 	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
+
+	if err := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return signal.BuildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
+	}); err != nil {
+		tc.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId.String()).Msg("could not trigger outbound webhook deliveries")
+	}
 
 	for _, releasedTask := range res.ReleasedTasks {
 		olapMsg, err := tasktypes.MonitoringEventMessageFromInternal(

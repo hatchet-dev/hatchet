@@ -13,6 +13,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -110,6 +111,10 @@ func (tc *TasksControllerImpl) processTaskReassignments(ctx context.Context, ten
 	if err != nil {
 		return false, fmt.Errorf("could not process fail tasks response: %w", err)
 	}
+
+	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonMaxReassignments)
+	})
 
 	return shouldContinue, nil
 }
