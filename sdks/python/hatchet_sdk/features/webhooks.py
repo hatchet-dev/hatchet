@@ -68,9 +68,9 @@ class TaskWebhookData(BaseModel):
 
 
 class TaskStartedWebhookData(TaskWebhookData):
-    worker_id: str
-    assigned_at: datetime
-    acked_at: datetime
+    worker_id: str | None
+    assigned_at: datetime | None
+    acked_at: datetime | None
 
 
 class TaskCompletedWebhookData(TaskWebhookData):

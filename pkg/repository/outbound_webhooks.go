@@ -57,8 +57,8 @@ type TaskStartedOutboundWebhookPayload struct {
 	WorkflowID uuid.UUID  `json:"workflow_id"`
 	RetryCount int32      `json:"retry_count"`
 	WorkerID   *uuid.UUID `json:"worker_id"`
-	AckedAt    time.Time  `json:"acked_at"`
-	AssignedAt time.Time  `json:"assigned_at"`
+	AckedAt    *time.Time `json:"acked_at"`
+	AssignedAt *time.Time `json:"assigned_at"`
 }
 
 type OutboundWebhookPayload struct {
