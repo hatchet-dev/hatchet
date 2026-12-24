@@ -705,6 +705,47 @@ func AllV1OtelStatusCodeValues() []V1OtelStatusCode {
 	}
 }
 
+type V1OutboundWebhookEventType string
+
+const (
+	V1OutboundWebhookEventTypeTaskStarted   V1OutboundWebhookEventType = "task-started"
+	V1OutboundWebhookEventTypeTaskCompleted V1OutboundWebhookEventType = "task-completed"
+	V1OutboundWebhookEventTypeTaskFailed    V1OutboundWebhookEventType = "task-failed"
+	V1OutboundWebhookEventTypeTaskCancelled V1OutboundWebhookEventType = "task-cancelled"
+)
+
+func (e *V1OutboundWebhookEventType) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V1OutboundWebhookEventType(s)
+	case string:
+		*e = V1OutboundWebhookEventType(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V1OutboundWebhookEventType: %T", src)
+	}
+	return nil
+}
+
+func (e V1OutboundWebhookEventType) Valid() bool {
+	switch e {
+	case V1OutboundWebhookEventTypeTaskStarted,
+		V1OutboundWebhookEventTypeTaskCompleted,
+		V1OutboundWebhookEventTypeTaskFailed,
+		V1OutboundWebhookEventTypeTaskCancelled:
+		return true
+	}
+	return false
+}
+
+func AllV1OutboundWebhookEventTypeValues() []V1OutboundWebhookEventType {
+	return []V1OutboundWebhookEventType{
+		V1OutboundWebhookEventTypeTaskStarted,
+		V1OutboundWebhookEventTypeTaskCompleted,
+		V1OutboundWebhookEventTypeTaskFailed,
+		V1OutboundWebhookEventTypeTaskCancelled,
+	}
+}
+
 type V1ReadableStatusOlap string
 
 const (

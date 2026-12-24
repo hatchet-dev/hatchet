@@ -1,0 +1,139 @@
+V1OutboundWebhookListCreate:
+  get:
+    x-resources: ["tenant"]
+    description: List all outbound webhooks for a tenant
+    operationId: v1-outbound-webhook:list
+    x-payloads: false
+    parameters:
+      - description: The tenant id
+        in: path
+        name: tenant
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1OutboundWebhookList"
+        description: Successfully listed the outbound webhooks
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "429":
+        $ref: "../../../components/responses/_index.yaml#/TooManyRequests"
+    summary: List outbound webhooks
+    tags:
+      - Webhook
+  post:
+    x-resources: ["tenant"]
+    description: Create an outbound webhook, or overwrite the existing one with the same name
+    operationId: v1-outbound-webhook:create
+    x-payloads: false
+    parameters:
+      - description: The tenant id
+        in: path
+        name: tenant
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+    requestBody:
+      content:
+        application/json:
+          schema:
+            $ref: "../../../components/schemas/_index.yaml#/V1CreateOutboundWebhookRequest"
+      description: The outbound webhook to create
+      required: true
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1OutboundWebhook"
+        description: Successfully created the outbound webhook
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "429":
+        $ref: "../../../components/responses/_index.yaml#/TooManyRequests"
+    summary: Create an outbound webhook
+    tags:
+      - Webhook
+
+V1OutboundWebhookDelete:
+  delete:
+    x-resources: ["tenant"]
+    description: Delete an outbound webhook
+    operationId: v1-outbound-webhook:delete
+    x-payloads: false
+    parameters:
+      - description: The tenant id
+        in: path
+        name: tenant
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+      - description: The name of the outbound webhook to delete
+        in: path
+        name: outbound-webhook
+        required: true
+        schema:
+          type: string
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1OutboundWebhook"
+        description: Successfully deleted the outbound webhook
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "404":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Not found
+      "429":
+        $ref: "../../../components/responses/_index.yaml#/TooManyRequests"
+    summary: Delete an outbound webhook
+    tags:
+      - Webhook

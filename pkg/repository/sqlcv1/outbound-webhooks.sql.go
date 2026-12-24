@@ -9,7 +9,33 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 )
+
+const deleteOutboundWebhook = `-- name: DeleteOutboundWebhook :one
+DELETE FROM v1_outbound_webhook
+WHERE
+    tenant_id = $1::UUID
+    AND name = $2::TEXT
+RETURNING tenant_id, name, subscriptions, destination_url
+`
+
+type DeleteOutboundWebhookParams struct {
+	Tenantid uuid.UUID `json:"tenantid"`
+	Name     string    `json:"name"`
+}
+
+func (q *Queries) DeleteOutboundWebhook(ctx context.Context, db DBTX, arg DeleteOutboundWebhookParams) (*V1OutboundWebhook, error) {
+	row := db.QueryRow(ctx, deleteOutboundWebhook, arg.Tenantid, arg.Name)
+	var i V1OutboundWebhook
+	err := row.Scan(
+		&i.TenantID,
+		&i.Name,
+		&i.Subscriptions,
+		&i.DestinationUrl,
+	)
+	return &i, err
+}
 
 const listOutboundWebhooksForTenant = `-- name: ListOutboundWebhooksForTenant :many
 SELECT tenant_id, name, subscriptions, destination_url
@@ -54,10 +80,10 @@ RETURNING tenant_id, name, subscriptions, destination_url
 `
 
 type UpsertOutboundWebhookParams struct {
-	Tenantid       uuid.UUID                    `json:"tenantid"`
-	Name           string                       `json:"name"`
-	Subscriptions  []V1OutboundWebhookEventType `json:"subscriptions"`
-	Destinationurl string                       `json:"destinationurl"`
+	Tenantid       uuid.UUID                          `json:"tenantid"`
+	Name           string                             `json:"name"`
+	Subscriptions  []enums.V1OutboundWebhookEventType `json:"subscriptions"`
+	Destinationurl string                             `json:"destinationurl"`
 }
 
 func (q *Queries) UpsertOutboundWebhook(ctx context.Context, db DBTX, arg UpsertOutboundWebhookParams) (*V1OutboundWebhook, error) {

@@ -720,7 +720,7 @@ func (s *OLAPSignaler) SendInternalEvents(ctx context.Context, tenantId uuid.UUI
 	)
 }
 
-func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, eventName sqlcv1.V1OutboundWebhookEventType, events []v1.InternalTaskEvent) error {
+func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, eventName enums.V1OutboundWebhookEventType, events []v1.InternalTaskEvent) error {
 	ctx, span := telemetry.NewSpan(ctx, "OLAPSignaler.SendOutboundWebhooks")
 	defer span.End()
 
