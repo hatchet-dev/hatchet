@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const deleteOutboundWebhook = `-- name: DeleteOutboundWebhook :one
@@ -18,7 +17,7 @@ DELETE FROM v1_outbound_webhook
 WHERE
     tenant_id = $1::UUID
     AND name = $2::TEXT
-RETURNING tenant_id, name, subscriptions, destination_url, auth_method, auth__basic__username, auth__basic__password, auth__api_key__header_name, auth__api_key__key, auth__hmac__algorithm, auth__hmac__encoding, auth__hmac__signature_header_name, auth__hmac__webhook_signing_secret, inserted_at, updated_at
+RETURNING tenant_id, name, subscriptions, destination_url, encrypted_signing_secret, inserted_at, updated_at
 `
 
 type DeleteOutboundWebhookParams struct {
@@ -34,15 +33,7 @@ func (q *Queries) DeleteOutboundWebhook(ctx context.Context, db DBTX, arg Delete
 		&i.Name,
 		&i.Subscriptions,
 		&i.DestinationUrl,
-		&i.AuthMethod,
-		&i.AuthBasicUsername,
-		&i.AuthBasicPassword,
-		&i.AuthApiKeyHeaderName,
-		&i.AuthApiKeyKey,
-		&i.AuthHmacAlgorithm,
-		&i.AuthHmacEncoding,
-		&i.AuthHmacSignatureHeaderName,
-		&i.AuthHmacWebhookSigningSecret,
+		&i.EncryptedSigningSecret,
 		&i.InsertedAt,
 		&i.UpdatedAt,
 	)
@@ -50,7 +41,7 @@ func (q *Queries) DeleteOutboundWebhook(ctx context.Context, db DBTX, arg Delete
 }
 
 const listOutboundWebhooksForTenant = `-- name: ListOutboundWebhooksForTenant :many
-SELECT tenant_id, name, subscriptions, destination_url, auth_method, auth__basic__username, auth__basic__password, auth__api_key__header_name, auth__api_key__key, auth__hmac__algorithm, auth__hmac__encoding, auth__hmac__signature_header_name, auth__hmac__webhook_signing_secret, inserted_at, updated_at
+SELECT tenant_id, name, subscriptions, destination_url, encrypted_signing_secret, inserted_at, updated_at
 FROM v1_outbound_webhook
 WHERE
     tenant_id = $1::UUID
@@ -70,15 +61,7 @@ func (q *Queries) ListOutboundWebhooksForTenant(ctx context.Context, db DBTX, te
 			&i.Name,
 			&i.Subscriptions,
 			&i.DestinationUrl,
-			&i.AuthMethod,
-			&i.AuthBasicUsername,
-			&i.AuthBasicPassword,
-			&i.AuthApiKeyHeaderName,
-			&i.AuthApiKeyKey,
-			&i.AuthHmacAlgorithm,
-			&i.AuthHmacEncoding,
-			&i.AuthHmacSignatureHeaderName,
-			&i.AuthHmacWebhookSigningSecret,
+			&i.EncryptedSigningSecret,
 			&i.InsertedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -93,66 +76,23 @@ func (q *Queries) ListOutboundWebhooksForTenant(ctx context.Context, db DBTX, te
 }
 
 const upsertOutboundWebhook = `-- name: UpsertOutboundWebhook :one
-INSERT INTO v1_outbound_webhook (
-    tenant_id,
-    name,
-    subscriptions,
-    destination_url,
-    auth_method,
-    auth__basic__username,
-    auth__basic__password,
-    auth__api_key__header_name,
-    auth__api_key__key,
-    auth__hmac__algorithm,
-    auth__hmac__encoding,
-    auth__hmac__signature_header_name,
-    auth__hmac__webhook_signing_secret
-) VALUES (
-    $1::UUID,
-    $2::TEXT,
-    $3::v1_outbound_webhook_event_type[],
-    $4::TEXT,
-    $5::v1_incoming_webhook_auth_type,
-    $6::TEXT,
-    $7::BYTEA,
-    $8::TEXT,
-    $9::BYTEA,
-    $10::v1_incoming_webhook_hmac_algorithm,
-    $11::v1_incoming_webhook_hmac_encoding,
-    $12::TEXT,
-    $13::BYTEA
-)
+INSERT INTO v1_outbound_webhook (tenant_id, name, subscriptions, destination_url, encrypted_signing_secret)
+VALUES ($1::UUID, $2::TEXT, $3::v1_outbound_webhook_event_type[], $4::TEXT, $5::BYTEA)
 ON CONFLICT (tenant_id, name) DO UPDATE
 SET
     subscriptions = EXCLUDED.subscriptions,
     destination_url = EXCLUDED.destination_url,
-    auth_method = EXCLUDED.auth_method,
-    auth__basic__username = EXCLUDED.auth__basic__username,
-    auth__basic__password = EXCLUDED.auth__basic__password,
-    auth__api_key__header_name = EXCLUDED.auth__api_key__header_name,
-    auth__api_key__key = EXCLUDED.auth__api_key__key,
-    auth__hmac__algorithm = EXCLUDED.auth__hmac__algorithm,
-    auth__hmac__encoding = EXCLUDED.auth__hmac__encoding,
-    auth__hmac__signature_header_name = EXCLUDED.auth__hmac__signature_header_name,
-    auth__hmac__webhook_signing_secret = EXCLUDED.auth__hmac__webhook_signing_secret,
+    encrypted_signing_secret = EXCLUDED.encrypted_signing_secret,
     updated_at = CURRENT_TIMESTAMP
-RETURNING tenant_id, name, subscriptions, destination_url, auth_method, auth__basic__username, auth__basic__password, auth__api_key__header_name, auth__api_key__key, auth__hmac__algorithm, auth__hmac__encoding, auth__hmac__signature_header_name, auth__hmac__webhook_signing_secret, inserted_at, updated_at
+RETURNING tenant_id, name, subscriptions, destination_url, encrypted_signing_secret, inserted_at, updated_at
 `
 
 type UpsertOutboundWebhookParams struct {
-	Tenantid                     uuid.UUID                             `json:"tenantid"`
-	Name                         string                                `json:"name"`
-	Subscriptions                []enums.V1OutboundWebhookEventType    `json:"subscriptions"`
-	Destinationurl               string                                `json:"destinationurl"`
-	Authmethod                   enums.V1IncomingWebhookAuthType       `json:"authmethod"`
-	AuthBasicUsername            pgtype.Text                           `json:"authBasicUsername"`
-	Authbasicpassword            []byte                                `json:"authbasicpassword"`
-	AuthApiKeyHeaderName         pgtype.Text                           `json:"authApiKeyHeaderName"`
-	Authapikeykey                []byte                                `json:"authapikeykey"`
-	AuthHmacAlgorithm            *enums.V1IncomingWebhookHmacAlgorithm `json:"authHmacAlgorithm"`
-	AuthHmacEncoding             *enums.V1IncomingWebhookHmacEncoding  `json:"authHmacEncoding"`
-	AuthHmacSignatureHeaderName  pgtype.Text                           `json:"authHmacSignatureHeaderName"`
-	Authhmacwebhooksigningsecret []byte                                `json:"authhmacwebhooksigningsecret"`
+	Tenantid               uuid.UUID                          `json:"tenantid"`
+	Name                   string                             `json:"name"`
+	Subscriptions          []enums.V1OutboundWebhookEventType `json:"subscriptions"`
+	Destinationurl         string                             `json:"destinationurl"`
+	Encryptedsigningsecret []byte                             `json:"encryptedsigningsecret"`
 }
 
 func (q *Queries) UpsertOutboundWebhook(ctx context.Context, db DBTX, arg UpsertOutboundWebhookParams) (*V1OutboundWebhook, error) {
@@ -161,15 +101,7 @@ func (q *Queries) UpsertOutboundWebhook(ctx context.Context, db DBTX, arg Upsert
 		arg.Name,
 		arg.Subscriptions,
 		arg.Destinationurl,
-		arg.Authmethod,
-		arg.AuthBasicUsername,
-		arg.Authbasicpassword,
-		arg.AuthApiKeyHeaderName,
-		arg.Authapikeykey,
-		arg.AuthHmacAlgorithm,
-		arg.AuthHmacEncoding,
-		arg.AuthHmacSignatureHeaderName,
-		arg.Authhmacwebhooksigningsecret,
+		arg.Encryptedsigningsecret,
 	)
 	var i V1OutboundWebhook
 	err := row.Scan(
@@ -177,15 +109,7 @@ func (q *Queries) UpsertOutboundWebhook(ctx context.Context, db DBTX, arg Upsert
 		&i.Name,
 		&i.Subscriptions,
 		&i.DestinationUrl,
-		&i.AuthMethod,
-		&i.AuthBasicUsername,
-		&i.AuthBasicPassword,
-		&i.AuthApiKeyHeaderName,
-		&i.AuthApiKeyKey,
-		&i.AuthHmacAlgorithm,
-		&i.AuthHmacEncoding,
-		&i.AuthHmacSignatureHeaderName,
-		&i.AuthHmacWebhookSigningSecret,
+		&i.EncryptedSigningSecret,
 		&i.InsertedAt,
 		&i.UpdatedAt,
 	)

@@ -1,7 +1,6 @@
 package webhooksv1
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -12,11 +11,13 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v1"
-	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator/safeclient"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
+
+// minOutboundSigningSecretLength matches the minLength of signingSecret in the OpenAPI spec, which no middleware enforces.
+const minOutboundSigningSecretLength = 32
 
 func (w *V1WebhooksService) V1OutboundWebhookList(ctx echo.Context, request gen.V1OutboundWebhookListRequestObject) (gen.V1OutboundWebhookListResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
@@ -33,22 +34,26 @@ func (w *V1WebhooksService) V1OutboundWebhookList(ctx echo.Context, request gen.
 func (w *V1WebhooksService) V1OutboundWebhookCreate(ctx echo.Context, request gen.V1OutboundWebhookCreateRequestObject) (gen.V1OutboundWebhookCreateResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 
-	opts, err := w.constructCreateOutboundOpts(*request.Body)
+	if err := w.validateDestinationUrl(request.Body.DestinationUrl); err != nil {
+		return gen.V1OutboundWebhookCreate400JSONResponse(apierrors.NewAPIErrors(err.Error())), nil
+	}
+
+	if len(request.Body.SigningSecret) < minOutboundSigningSecretLength {
+		return gen.V1OutboundWebhookCreate400JSONResponse(apierrors.NewAPIErrors(fmt.Sprintf("signingSecret must be at least %d characters", minOutboundSigningSecretLength))), nil
+	}
+
+	encryptedSigningSecret, err := w.config.Encryption.Encrypt([]byte(request.Body.SigningSecret), v1.OutboundWebhookSigningSecretDataId)
 
 	if err != nil {
-		var internal *webhookInternalError
-		if errors.As(err, &internal) {
-			return nil, err
-		}
-
-		return gen.V1OutboundWebhookCreate400JSONResponse(apierrors.NewAPIErrors(err.Error())), nil
+		return nil, fmt.Errorf("failed to encrypt signing secret: %w", err)
 	}
 
-	if err := w.validateDestinationUrl(opts.DestinationUrl); err != nil {
-		return gen.V1OutboundWebhookCreate400JSONResponse(apierrors.NewAPIErrors(err.Error())), nil
-	}
-
-	webhook, err := w.config.V1.OutboundWebhooks().CreateOutboundWebhook(ctx.Request().Context(), tenant.ID, opts)
+	webhook, err := w.config.V1.OutboundWebhooks().CreateOutboundWebhook(ctx.Request().Context(), tenant.ID, v1.CreateOutboundWebhookOpts{
+		Name:                   request.Body.Name,
+		Subscriptions:          request.Body.Subscriptions,
+		DestinationUrl:         request.Body.DestinationUrl,
+		EncryptedSigningSecret: encryptedSigningSecret,
+	})
 
 	if err != nil {
 		return nil, err
@@ -74,67 +79,6 @@ func (w *V1WebhooksService) validateDestinationUrl(rawUrl string) error {
 	}
 
 	return nil
-}
-
-func (w *V1WebhooksService) constructCreateOutboundOpts(request gen.V1CreateOutboundWebhookRequest) (v1.CreateOutboundWebhookOpts, error) {
-	authType, err := extractAuthType(request)
-
-	if err != nil {
-		return v1.CreateOutboundWebhookOpts{}, err
-	}
-
-	body, err := request.MarshalJSON()
-
-	if err != nil {
-		return v1.CreateOutboundWebhookOpts{}, fmt.Errorf("failed to marshal outbound webhook: %w", err)
-	}
-
-	var base gen.V1CreateOutboundWebhookRequestBase
-
-	if err := json.Unmarshal(body, &base); err != nil {
-		return v1.CreateOutboundWebhookOpts{}, fmt.Errorf("failed to parse outbound webhook: %w", err)
-	}
-
-	authConfig, err := w.encryptOutboundAuth(authType, request)
-
-	if err != nil {
-		return v1.CreateOutboundWebhookOpts{}, err
-	}
-
-	return v1.CreateOutboundWebhookOpts{
-		Name:           base.Name,
-		Subscriptions:  base.Subscriptions,
-		DestinationUrl: base.DestinationUrl,
-		AuthConfig:     authConfig,
-	}, nil
-}
-
-func (w *V1WebhooksService) encryptOutboundAuth(authType enums.V1IncomingWebhookAuthType, request gen.V1CreateOutboundWebhookRequest) (v1.AuthConfig, error) {
-	switch authType {
-	case enums.V1IncomingWebhookAuthTypeBASIC:
-		basicAuth, err := request.AsV1CreateOutboundWebhookRequestBasicAuth()
-		if err != nil {
-			return v1.AuthConfig{}, fmt.Errorf("failed to parse basic auth: %w", err)
-		}
-
-		return w.encryptBasicAuth(basicAuth.Auth)
-	case enums.V1IncomingWebhookAuthTypeAPIKEY:
-		apiKeyAuth, err := request.AsV1CreateOutboundWebhookRequestAPIKey()
-		if err != nil {
-			return v1.AuthConfig{}, fmt.Errorf("failed to parse api key auth: %w", err)
-		}
-
-		return w.encryptAPIKeyAuth(apiKeyAuth.Auth)
-	case enums.V1IncomingWebhookAuthTypeHMAC:
-		hmacAuth, err := request.AsV1CreateOutboundWebhookRequestHMAC()
-		if err != nil {
-			return v1.AuthConfig{}, fmt.Errorf("failed to parse hmac auth: %w", err)
-		}
-
-		return w.encryptHMACAuth(hmacAuth.Auth)
-	default:
-		return v1.AuthConfig{}, fmt.Errorf("unsupported auth type: %s", authType)
-	}
 }
 
 func (w *V1WebhooksService) V1OutboundWebhookDelete(ctx echo.Context, request gen.V1OutboundWebhookDeleteRequestObject) (gen.V1OutboundWebhookDeleteResponseObject, error) {

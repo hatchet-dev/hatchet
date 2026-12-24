@@ -21,7 +21,6 @@ from typing import Any, ClassVar, Dict, List
 from hatchet_sdk.clients.rest.models.v1_outbound_webhook_event_type import (
     V1OutboundWebhookEventType,
 )
-from hatchet_sdk.clients.rest.models.v1_webhook_auth_type import V1WebhookAuthType
 from typing import Optional, Set
 from typing_extensions import Self
 
@@ -44,16 +43,11 @@ class V1OutboundWebhook(BaseModel):
     destination_url: StrictStr = Field(
         description="The URL that requests are sent to", alias="destinationUrl"
     )
-    auth_type: V1WebhookAuthType = Field(
-        description="The type of authentication used for requests to the destination URL",
-        alias="authType",
-    )
     __properties: ClassVar[List[str]] = [
         "tenantId",
         "name",
         "subscriptions",
         "destinationUrl",
-        "authType",
     ]
 
     model_config = ConfigDict(
@@ -110,7 +104,6 @@ class V1OutboundWebhook(BaseModel):
                 "name": obj.get("name"),
                 "subscriptions": obj.get("subscriptions"),
                 "destinationUrl": obj.get("destinationUrl"),
-                "authType": obj.get("authType"),
             }
         )
         return _obj

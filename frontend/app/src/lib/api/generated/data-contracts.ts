@@ -1638,15 +1638,13 @@ export interface V1OutboundWebhook {
   subscriptions: V1OutboundWebhookEventType[];
   /** The URL that requests are sent to */
   destinationUrl: string;
-  /** The type of authentication used for requests to the destination URL */
-  authType: V1WebhookAuthType;
 }
 
 export interface V1OutboundWebhookList {
   rows: V1OutboundWebhook[];
 }
 
-export interface V1CreateOutboundWebhookRequestBase {
+export interface V1CreateOutboundWebhookRequest {
   /**
    * The name of the webhook. If an outbound webhook with this name already exists, it is overwritten.
    * @minLength 1
@@ -1662,33 +1660,12 @@ export interface V1CreateOutboundWebhookRequestBase {
    * @minLength 1
    */
   destinationUrl: string;
+  /**
+   * The secret used to HMAC-sign requests sent to the destination URL. At least 32 characters. Write-only: it is stored encrypted and never returned in responses.
+   * @minLength 32
+   */
+  signingSecret: string;
 }
-
-export type V1CreateOutboundWebhookRequestBasicAuth =
-  V1CreateOutboundWebhookRequestBase & {
-    /** The type of authentication to use for requests to the destination URL */
-    authType: "BASIC";
-    auth: V1WebhookBasicAuth;
-  };
-
-export type V1CreateOutboundWebhookRequestAPIKey =
-  V1CreateOutboundWebhookRequestBase & {
-    /** The type of authentication to use for requests to the destination URL */
-    authType: "API_KEY";
-    auth: V1WebhookAPIKeyAuth;
-  };
-
-export type V1CreateOutboundWebhookRequestHMAC =
-  V1CreateOutboundWebhookRequestBase & {
-    /** The type of authentication to use for requests to the destination URL */
-    authType: "HMAC";
-    auth: V1WebhookHMACAuth;
-  };
-
-export type V1CreateOutboundWebhookRequest =
-  | V1CreateOutboundWebhookRequestBasicAuth
-  | V1CreateOutboundWebhookRequestAPIKey
-  | V1CreateOutboundWebhookRequestHMAC;
 
 /** The health of the endpoint as last observed by the serverless operator. Written on state transitions only, so changedAt is the time the endpoint last flipped between healthy and unhealthy. */
 export interface V1ServerlessEndpointStatus {
