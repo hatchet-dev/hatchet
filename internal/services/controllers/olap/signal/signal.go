@@ -720,7 +720,7 @@ func (s *OLAPSignaler) SendInternalEvents(ctx context.Context, tenantId uuid.UUI
 	)
 }
 
-func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, eventType enums.V1OutboundWebhookEventType, events []v1.OutboundWebhookPayload) error {
+func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, events []v1.OutboundWebhookPayload) error {
 	// todo: this whole thing probably needs to run non-blocking, and also maybe just log on failure
 	// instead of erroring and blocking
 
@@ -743,34 +743,36 @@ func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.U
 	client := &http.Client{Timeout: 10 * time.Second}
 
 	for _, webhook := range webhooks {
-		if slices.Contains(webhook.Subscriptions, eventType) {
-			for _, event := range events {
-				eg.Go(func() error {
-					data, err := json.Marshal(event)
-
-					if err != nil {
-						return fmt.Errorf("failed to marshal outbound webhook payload: %w", err)
-					}
-
-					req, err := http.NewRequest(http.MethodPost, webhook.DestinationUrl, bytes.NewReader(data))
-
-					if err != nil {
-						return fmt.Errorf("failed to create http request for outbound webhook: %w", err)
-					}
-
-					req.Header.Set("Content-Type", "application/json")
-
-					resp, err := client.Do(req)
-
-					if err != nil {
-						return err
-					}
-
-					defer resp.Body.Close()
-
-					return nil
-				})
+		for _, event := range events {
+			if !slices.Contains(webhook.Subscriptions, event.EventType) {
+				continue
 			}
+
+			eg.Go(func() error {
+				data, err := json.Marshal(event)
+
+				if err != nil {
+					return fmt.Errorf("failed to marshal outbound webhook payload: %w", err)
+				}
+
+				req, err := http.NewRequest(http.MethodPost, webhook.DestinationUrl, bytes.NewReader(data))
+
+				if err != nil {
+					return fmt.Errorf("failed to create http request for outbound webhook: %w", err)
+				}
+
+				req.Header.Set("Content-Type", "application/json")
+
+				resp, err := client.Do(req)
+
+				if err != nil {
+					return err
+				}
+
+				defer resp.Body.Close()
+
+				return nil
+			})
 		}
 	}
 
