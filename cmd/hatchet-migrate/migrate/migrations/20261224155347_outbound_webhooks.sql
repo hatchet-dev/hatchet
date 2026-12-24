@@ -17,6 +17,8 @@ CREATE TABLE v1_outbound_webhook (
     CHECK (CARDINALITY(subscriptions) > 0),
     PRIMARY KEY (tenant_id, name)
 );
+
+ALTER TYPE v1_operator_kind ADD VALUE IF NOT EXISTS 'OUTBOUND_WEBHOOK';
 -- +goose StatementEnd
 
 -- +goose Down
