@@ -269,14 +269,23 @@ WITH input AS (
         SELECT task_id, task_inserted_at, retry_count
         FROM locked_runtimes
     )
-    RETURNING task_id, task_inserted_at, retry_count, worker_id, assigned_at, acked_at, timeout_at
+    RETURNING task_id, task_inserted_at, retry_count, worker_id, assigned_at, acked_at
 )
 
-SELECT t.external_id, t.workflow_id, a.worker_id, a.retry_count, a.assigned_at, a.acked_at, a.timeout_at
-FROM acks a
-JOIN v1_task t ON (t.id, t.inserted_at, t.retry_count) = (a.task_id, a.task_inserted_at, a.retry_count)
+-- A task that finishes quickly can have its runtime deleted before its ack is processed, so the tasks don't come from acks.
+SELECT
+    t.external_id,
+    t.workflow_id,
+    a.worker_id,
+    i.retry_count::integer AS retry_count,
+    a.assigned_at,
+    COALESCE(a.acked_at, NOW())::timestamptz AS acked_at
+FROM input i
+JOIN v1_task t ON (t.id, t.inserted_at) = (i.task_id, i.task_inserted_at)
+LEFT JOIN acks a ON (a.task_id, a.task_inserted_at, a.retry_count) = (i.task_id, i.task_inserted_at, i.retry_count)
 WHERE
-    t.inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
+    t.tenant_id = @tenantId::uuid
+    AND t.inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
     AND t.inserted_at <= @maxTaskInsertedAt::TIMESTAMPTZ
 ;
 
