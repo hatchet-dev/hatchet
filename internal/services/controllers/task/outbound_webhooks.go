@@ -96,7 +96,7 @@ func (tc *TasksControllerImpl) publishOutboundWebhookDeliveryTriggers(ctx contex
 	return nil
 }
 
-func taskStartedWebhookPayloads(tasks []*sqlcv1.MarkTaskRuntimesAckedRow, acks []*tasktypes.AckedTaskPayload) []v1.OutboundWebhookPayload {
+func buildTaskStartedWebhookPayloads(tasks []*sqlcv1.MarkTaskRuntimesAckedRow, acks []*tasktypes.AckedTaskPayload) []v1.OutboundWebhookPayload {
 	type attempt struct {
 		taskId     int64
 		retryCount int32
@@ -152,15 +152,15 @@ func taskStartedWebhookPayloads(tasks []*sqlcv1.MarkTaskRuntimesAckedRow, acks [
 	return payloads
 }
 
-func taskFinishedWebhookPayload(t *sqlcv1.ReleaseTasksRow, eventType enums.V1OutboundWebhookEventType) v1.OutboundWebhookPayload {
+func buildTaskFinishedWebhookPayload(t *sqlcv1.ReleaseTasksRow, eventType enums.V1OutboundWebhookEventType) v1.OutboundWebhookPayload {
 	return v1.OutboundWebhookPayload{
 		EventType:  eventType,
 		WorkflowID: t.WorkflowID,
-		Data:       releasedTaskWebhookData(t),
+		Data:       buildReleasedTaskWebhookData(t),
 	}
 }
 
-func releasedTaskWebhookData(t *sqlcv1.ReleaseTasksRow) v1.TaskOutboundWebhookData {
+func buildReleasedTaskWebhookData(t *sqlcv1.ReleaseTasksRow) v1.TaskOutboundWebhookData {
 	return v1.TaskOutboundWebhookData{
 		TaskExternalId: t.ExternalID,
 		RetryCount:     t.RetryCount,
@@ -170,12 +170,12 @@ func releasedTaskWebhookData(t *sqlcv1.ReleaseTasksRow) v1.TaskOutboundWebhookDa
 	}
 }
 
-func taskFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow, reason v1.OutboundWebhookTaskFailedReason) v1.OutboundWebhookPayload {
+func buildTaskFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow, reason v1.OutboundWebhookTaskFailedReason) v1.OutboundWebhookPayload {
 	return v1.OutboundWebhookPayload{
 		EventType:  enums.V1OutboundWebhookEventTypeTaskFailed,
 		WorkflowID: t.WorkflowID,
 		Data: v1.TaskFailedOutboundWebhookData{
-			TaskOutboundWebhookData: releasedTaskWebhookData(t),
+			TaskOutboundWebhookData: buildReleasedTaskWebhookData(t),
 			Reason:                  reason,
 		},
 	}
