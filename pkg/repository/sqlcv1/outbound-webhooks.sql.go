@@ -17,7 +17,7 @@ DELETE FROM v1_outbound_webhook
 WHERE
     tenant_id = $1::UUID
     AND name = $2::TEXT
-RETURNING tenant_id, name, subscriptions, destination_url, encrypted_signing_secret, inserted_at, updated_at
+RETURNING tenant_id, name, workflow_id, subscriptions, destination_url, encrypted_signing_secret, inserted_at, updated_at
 `
 
 type DeleteOutboundWebhookParams struct {
@@ -31,6 +31,7 @@ func (q *Queries) DeleteOutboundWebhook(ctx context.Context, db DBTX, arg Delete
 	err := row.Scan(
 		&i.TenantID,
 		&i.Name,
+		&i.WorkflowID,
 		&i.Subscriptions,
 		&i.DestinationUrl,
 		&i.EncryptedSigningSecret,
@@ -41,7 +42,7 @@ func (q *Queries) DeleteOutboundWebhook(ctx context.Context, db DBTX, arg Delete
 }
 
 const listOutboundWebhooksForTenant = `-- name: ListOutboundWebhooksForTenant :many
-SELECT tenant_id, name, subscriptions, destination_url, encrypted_signing_secret, inserted_at, updated_at
+SELECT tenant_id, name, workflow_id, subscriptions, destination_url, encrypted_signing_secret, inserted_at, updated_at
 FROM v1_outbound_webhook
 WHERE
     tenant_id = $1::UUID
@@ -59,6 +60,7 @@ func (q *Queries) ListOutboundWebhooksForTenant(ctx context.Context, db DBTX, te
 		if err := rows.Scan(
 			&i.TenantID,
 			&i.Name,
+			&i.WorkflowID,
 			&i.Subscriptions,
 			&i.DestinationUrl,
 			&i.EncryptedSigningSecret,
@@ -84,7 +86,7 @@ SET
     destination_url = EXCLUDED.destination_url,
     encrypted_signing_secret = EXCLUDED.encrypted_signing_secret,
     updated_at = CURRENT_TIMESTAMP
-RETURNING tenant_id, name, subscriptions, destination_url, encrypted_signing_secret, inserted_at, updated_at
+RETURNING tenant_id, name, workflow_id, subscriptions, destination_url, encrypted_signing_secret, inserted_at, updated_at
 `
 
 type UpsertOutboundWebhookParams struct {
@@ -107,6 +109,7 @@ func (q *Queries) UpsertOutboundWebhook(ctx context.Context, db DBTX, arg Upsert
 	err := row.Scan(
 		&i.TenantID,
 		&i.Name,
+		&i.WorkflowID,
 		&i.Subscriptions,
 		&i.DestinationUrl,
 		&i.EncryptedSigningSecret,

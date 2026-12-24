@@ -5,6 +5,7 @@ CREATE TYPE v1_outbound_webhook_event_type AS ENUM ('task-started', 'task-comple
 CREATE TABLE v1_outbound_webhook (
     tenant_id UUID NOT NULL,
     name TEXT NOT NULL,
+    workflow_id UUID NOT NULL,
     subscriptions v1_outbound_webhook_event_type[] NOT NULL,
     destination_url TEXT NOT NULL,
 
