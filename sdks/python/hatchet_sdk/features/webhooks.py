@@ -10,6 +10,15 @@ from pydantic import BaseModel, Field
 from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request import (
     V1CreateOutboundWebhookRequest,
 )
+from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_api_key import (
+    V1CreateOutboundWebhookRequestAPIKey,
+)
+from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_basic_auth import (
+    V1CreateOutboundWebhookRequestBasicAuth,
+)
+from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_hmac import (
+    V1CreateOutboundWebhookRequestHMAC,
+)
 from hatchet_sdk.clients.rest.models.v1_create_webhook_request import (
     V1CreateWebhookRequest,
 )
@@ -172,6 +181,47 @@ class CreateWebhookRequest(V1CreateWebhookRequestBase):
         if request_payload is None:
             raise ValueError("failed to build create webhook request from payload")
         return V1CreateWebhookRequest(request_payload)
+
+
+def _create_outbound_webhook_request(
+    name: str,
+    destination_url: str,
+    subscriptions: list[OutboundWebhookEventType],
+    auth: WebhookAuth,
+) -> V1CreateOutboundWebhookRequest:
+    events = [V1OutboundWebhookEventType(event) for event in subscriptions]
+
+    if isinstance(auth, WebhookBasicAuth):
+        return V1CreateOutboundWebhookRequest(
+            V1CreateOutboundWebhookRequestBasicAuth(
+                name=name,
+                destinationUrl=destination_url,
+                subscriptions=events,
+                authType="BASIC",
+                auth=auth._to_rest_model(),
+            )
+        )
+
+    if isinstance(auth, WebhookAPIKeyAuth):
+        return V1CreateOutboundWebhookRequest(
+            V1CreateOutboundWebhookRequestAPIKey(
+                name=name,
+                destinationUrl=destination_url,
+                subscriptions=events,
+                authType="API_KEY",
+                auth=auth._to_rest_model(),
+            )
+        )
+
+    return V1CreateOutboundWebhookRequest(
+        V1CreateOutboundWebhookRequestHMAC(
+            name=name,
+            destinationUrl=destination_url,
+            subscriptions=events,
+            authType="HMAC",
+            auth=auth._to_rest_model(),
+        )
+    )
 
 
 class WebhooksClient(BaseRestClient):
@@ -466,25 +516,26 @@ class WebhooksClient(BaseRestClient):
         *,
         destination_url: str,
         subscriptions: builtins.list[OutboundWebhookEventType],
+        auth: WebhookAuth,
     ) -> V1OutboundWebhook:
         """
         Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens. If an outbound webhook with this name already exists, it is overwritten.
 
         :param name: The name of the outbound webhook.
-        :param destination_url: The http or https URL to send requests to.
+        :param destination_url: The https URL to send requests to.
         :param subscriptions: The events to send requests for.
+        :param auth: The credentials to send with each request (basic auth, API key, or HMAC). For HMAC, the signature is computed over the raw request body.
 
         :return: The created outbound webhook.
         """
         with self.client() as client:
             return self._wa(client).v1_outbound_webhook_create(
                 tenant=self.tenant_id,
-                v1_create_outbound_webhook_request=V1CreateOutboundWebhookRequest(
+                v1_create_outbound_webhook_request=_create_outbound_webhook_request(
                     name=name,
-                    destinationUrl=destination_url,
-                    subscriptions=[
-                        V1OutboundWebhookEventType(event) for event in subscriptions
-                    ],
+                    destination_url=destination_url,
+                    subscriptions=subscriptions,
+                    auth=auth,
                 ),
             )
 
@@ -494,13 +545,15 @@ class WebhooksClient(BaseRestClient):
         *,
         destination_url: str,
         subscriptions: builtins.list[OutboundWebhookEventType],
+        auth: WebhookAuth,
     ) -> V1OutboundWebhook:
         """
         Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens. If an outbound webhook with this name already exists, it is overwritten.
 
         :param name: The name of the outbound webhook.
-        :param destination_url: The http or https URL to send requests to.
+        :param destination_url: The https URL to send requests to.
         :param subscriptions: The events to send requests for.
+        :param auth: The credentials to send with each request (basic auth, API key, or HMAC). For HMAC, the signature is computed over the raw request body.
 
         :return: The created outbound webhook.
         """
@@ -509,6 +562,7 @@ class WebhooksClient(BaseRestClient):
             name,
             destination_url=destination_url,
             subscriptions=subscriptions,
+            auth=auth,
         )
 
     def delete_outbound(self, webhook_name: str) -> V1OutboundWebhook:

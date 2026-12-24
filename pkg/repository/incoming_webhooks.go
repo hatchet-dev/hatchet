@@ -47,6 +47,13 @@ func (r *incomingWebhookRepository) notifyAllocatedResourceChange(tenantId uuid.
 	}
 }
 
+// The data ids are bound to the encrypted credentials, so changing one makes existing credentials undecryptable.
+const (
+	WebhookBasicAuthPasswordDataId = "v1_webhook_basic_auth_password" // #nosec G101 -- not a credential
+	WebhookAPIKeyDataId            = "v1_webhook_api_key"             // #nosec G101 -- not a credential
+	WebhookHMACSigningSecretDataId = "v1_webhook_hmac_signing_secret" // #nosec G101 -- not a credential
+)
+
 type BasicAuthCredentials struct {
 	Username          string `json:"username" validate:"required"`
 	EncryptedPassword []byte `json:"password" validate:"required"`

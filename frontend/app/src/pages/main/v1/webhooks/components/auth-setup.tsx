@@ -1,4 +1,4 @@
-import type { WebhookFormData } from '../hooks/use-webhooks';
+import type { WebhookAuthFormData } from '../hooks/use-webhooks';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import {
@@ -10,15 +10,15 @@ import {
 } from '@/components/v1/ui/select';
 import type { V1WebhookHMACAlgorithm, V1WebhookHMACEncoding } from '@/lib/api';
 import { V1WebhookAuthType, V1WebhookSourceName } from '@/lib/api';
-import type { useForm } from 'react-hook-form';
+import { useFormContext, type useForm } from 'react-hook-form';
 
 type BaseAuthMethodProps = {
-  register: ReturnType<typeof useForm<WebhookFormData>>['register'];
+  register: ReturnType<typeof useForm<WebhookAuthFormData>>['register'];
 };
 
 type HMACAuthProps = BaseAuthMethodProps & {
-  watch: ReturnType<typeof useForm<WebhookFormData>>['watch'];
-  setValue: ReturnType<typeof useForm<WebhookFormData>>['setValue'];
+  watch: ReturnType<typeof useForm<WebhookAuthFormData>>['watch'];
+  setValue: ReturnType<typeof useForm<WebhookAuthFormData>>['setValue'];
 };
 
 const BasicAuth = ({ register }: BaseAuthMethodProps) => (
@@ -221,13 +221,12 @@ const PreconfiguredHMACAuth = ({
 export const AuthSetup = ({
   authMethod,
   sourceName,
-  register,
-  watch,
-  setValue,
-}: HMACAuthProps & {
+}: {
   authMethod: V1WebhookAuthType;
   sourceName: V1WebhookSourceName;
 }) => {
+  const { register, watch, setValue } = useFormContext<WebhookAuthFormData>();
+
   switch (sourceName) {
     case V1WebhookSourceName.GENERIC:
       switch (authMethod) {

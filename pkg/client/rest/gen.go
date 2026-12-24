@@ -179,19 +179,34 @@ const (
 	V1ConcurrencyScopeWorkflow V1ConcurrencyScope = "WORKFLOW"
 )
 
+// Defines values for V1CreateOutboundWebhookRequestAPIKeyAuthType.
+const (
+	V1CreateOutboundWebhookRequestAPIKeyAuthTypeAPIKEY V1CreateOutboundWebhookRequestAPIKeyAuthType = "API_KEY"
+)
+
+// Defines values for V1CreateOutboundWebhookRequestBasicAuthAuthType.
+const (
+	V1CreateOutboundWebhookRequestBasicAuthAuthTypeBASIC V1CreateOutboundWebhookRequestBasicAuthAuthType = "BASIC"
+)
+
+// Defines values for V1CreateOutboundWebhookRequestHMACAuthType.
+const (
+	V1CreateOutboundWebhookRequestHMACAuthTypeHMAC V1CreateOutboundWebhookRequestHMACAuthType = "HMAC"
+)
+
 // Defines values for V1CreateWebhookRequestAPIKeyAuthType.
 const (
-	APIKEY V1CreateWebhookRequestAPIKeyAuthType = "API_KEY"
+	V1CreateWebhookRequestAPIKeyAuthTypeAPIKEY V1CreateWebhookRequestAPIKeyAuthType = "API_KEY"
 )
 
 // Defines values for V1CreateWebhookRequestBasicAuthAuthType.
 const (
-	BASIC V1CreateWebhookRequestBasicAuthAuthType = "BASIC"
+	V1CreateWebhookRequestBasicAuthAuthTypeBASIC V1CreateWebhookRequestBasicAuthAuthType = "BASIC"
 )
 
 // Defines values for V1CreateWebhookRequestHMACAuthType.
 const (
-	HMAC V1CreateWebhookRequestHMACAuthType = "HMAC"
+	V1CreateWebhookRequestHMACAuthTypeHMAC V1CreateWebhookRequestHMACAuthType = "HMAC"
 )
 
 // Defines values for V1DurableWaitConditionKind.
@@ -1697,7 +1712,17 @@ type V1CreateFilterRequest struct {
 
 // V1CreateOutboundWebhookRequest defines model for V1CreateOutboundWebhookRequest.
 type V1CreateOutboundWebhookRequest struct {
-	// DestinationUrl The http or https URL to send requests to
+	union json.RawMessage
+}
+
+// V1CreateOutboundWebhookRequestAPIKey defines model for V1CreateOutboundWebhookRequestAPIKey.
+type V1CreateOutboundWebhookRequestAPIKey struct {
+	Auth V1WebhookAPIKeyAuth `json:"auth"`
+
+	// AuthType The type of authentication to use for requests to the destination URL
+	AuthType V1CreateOutboundWebhookRequestAPIKeyAuthType `json:"authType"`
+
+	// DestinationUrl The https URL to send requests to
 	DestinationUrl string `json:"destinationUrl"`
 
 	// Name The name of the webhook. If an outbound webhook with this name already exists, it is overwritten.
@@ -1706,6 +1731,61 @@ type V1CreateOutboundWebhookRequest struct {
 	// Subscriptions The events that cause a request to be sent to the destination URL
 	Subscriptions []V1OutboundWebhookEventType `json:"subscriptions"`
 }
+
+// V1CreateOutboundWebhookRequestAPIKeyAuthType The type of authentication to use for requests to the destination URL
+type V1CreateOutboundWebhookRequestAPIKeyAuthType string
+
+// V1CreateOutboundWebhookRequestBase defines model for V1CreateOutboundWebhookRequestBase.
+type V1CreateOutboundWebhookRequestBase struct {
+	// DestinationUrl The https URL to send requests to
+	DestinationUrl string `json:"destinationUrl"`
+
+	// Name The name of the webhook. If an outbound webhook with this name already exists, it is overwritten.
+	Name string `json:"name"`
+
+	// Subscriptions The events that cause a request to be sent to the destination URL
+	Subscriptions []V1OutboundWebhookEventType `json:"subscriptions"`
+}
+
+// V1CreateOutboundWebhookRequestBasicAuth defines model for V1CreateOutboundWebhookRequestBasicAuth.
+type V1CreateOutboundWebhookRequestBasicAuth struct {
+	Auth V1WebhookBasicAuth `json:"auth"`
+
+	// AuthType The type of authentication to use for requests to the destination URL
+	AuthType V1CreateOutboundWebhookRequestBasicAuthAuthType `json:"authType"`
+
+	// DestinationUrl The https URL to send requests to
+	DestinationUrl string `json:"destinationUrl"`
+
+	// Name The name of the webhook. If an outbound webhook with this name already exists, it is overwritten.
+	Name string `json:"name"`
+
+	// Subscriptions The events that cause a request to be sent to the destination URL
+	Subscriptions []V1OutboundWebhookEventType `json:"subscriptions"`
+}
+
+// V1CreateOutboundWebhookRequestBasicAuthAuthType The type of authentication to use for requests to the destination URL
+type V1CreateOutboundWebhookRequestBasicAuthAuthType string
+
+// V1CreateOutboundWebhookRequestHMAC defines model for V1CreateOutboundWebhookRequestHMAC.
+type V1CreateOutboundWebhookRequestHMAC struct {
+	Auth V1WebhookHMACAuth `json:"auth"`
+
+	// AuthType The type of authentication to use for requests to the destination URL
+	AuthType V1CreateOutboundWebhookRequestHMACAuthType `json:"authType"`
+
+	// DestinationUrl The https URL to send requests to
+	DestinationUrl string `json:"destinationUrl"`
+
+	// Name The name of the webhook. If an outbound webhook with this name already exists, it is overwritten.
+	Name string `json:"name"`
+
+	// Subscriptions The events that cause a request to be sent to the destination URL
+	Subscriptions []V1OutboundWebhookEventType `json:"subscriptions"`
+}
+
+// V1CreateOutboundWebhookRequestHMACAuthType The type of authentication to use for requests to the destination URL
+type V1CreateOutboundWebhookRequestHMACAuthType string
 
 // V1CreateSandboxProviderRequest defines model for V1CreateSandboxProviderRequest.
 type V1CreateSandboxProviderRequest struct {
@@ -2142,6 +2222,8 @@ type V1LogsPointMetrics struct {
 
 // V1OutboundWebhook defines model for V1OutboundWebhook.
 type V1OutboundWebhook struct {
+	AuthType V1WebhookAuthType `json:"authType"`
+
 	// DestinationUrl The URL that requests are sent to
 	DestinationUrl string `json:"destinationUrl"`
 
@@ -4203,6 +4285,94 @@ func (t PauseWorkflowRequest) MarshalJSON() ([]byte, error) {
 }
 
 func (t *PauseWorkflowRequest) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsV1CreateOutboundWebhookRequestBasicAuth returns the union data inside the V1CreateOutboundWebhookRequest as a V1CreateOutboundWebhookRequestBasicAuth
+func (t V1CreateOutboundWebhookRequest) AsV1CreateOutboundWebhookRequestBasicAuth() (V1CreateOutboundWebhookRequestBasicAuth, error) {
+	var body V1CreateOutboundWebhookRequestBasicAuth
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromV1CreateOutboundWebhookRequestBasicAuth overwrites any union data inside the V1CreateOutboundWebhookRequest as the provided V1CreateOutboundWebhookRequestBasicAuth
+func (t *V1CreateOutboundWebhookRequest) FromV1CreateOutboundWebhookRequestBasicAuth(v V1CreateOutboundWebhookRequestBasicAuth) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeV1CreateOutboundWebhookRequestBasicAuth performs a merge with any union data inside the V1CreateOutboundWebhookRequest, using the provided V1CreateOutboundWebhookRequestBasicAuth
+func (t *V1CreateOutboundWebhookRequest) MergeV1CreateOutboundWebhookRequestBasicAuth(v V1CreateOutboundWebhookRequestBasicAuth) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JsonMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsV1CreateOutboundWebhookRequestAPIKey returns the union data inside the V1CreateOutboundWebhookRequest as a V1CreateOutboundWebhookRequestAPIKey
+func (t V1CreateOutboundWebhookRequest) AsV1CreateOutboundWebhookRequestAPIKey() (V1CreateOutboundWebhookRequestAPIKey, error) {
+	var body V1CreateOutboundWebhookRequestAPIKey
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromV1CreateOutboundWebhookRequestAPIKey overwrites any union data inside the V1CreateOutboundWebhookRequest as the provided V1CreateOutboundWebhookRequestAPIKey
+func (t *V1CreateOutboundWebhookRequest) FromV1CreateOutboundWebhookRequestAPIKey(v V1CreateOutboundWebhookRequestAPIKey) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeV1CreateOutboundWebhookRequestAPIKey performs a merge with any union data inside the V1CreateOutboundWebhookRequest, using the provided V1CreateOutboundWebhookRequestAPIKey
+func (t *V1CreateOutboundWebhookRequest) MergeV1CreateOutboundWebhookRequestAPIKey(v V1CreateOutboundWebhookRequestAPIKey) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JsonMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsV1CreateOutboundWebhookRequestHMAC returns the union data inside the V1CreateOutboundWebhookRequest as a V1CreateOutboundWebhookRequestHMAC
+func (t V1CreateOutboundWebhookRequest) AsV1CreateOutboundWebhookRequestHMAC() (V1CreateOutboundWebhookRequestHMAC, error) {
+	var body V1CreateOutboundWebhookRequestHMAC
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromV1CreateOutboundWebhookRequestHMAC overwrites any union data inside the V1CreateOutboundWebhookRequest as the provided V1CreateOutboundWebhookRequestHMAC
+func (t *V1CreateOutboundWebhookRequest) FromV1CreateOutboundWebhookRequestHMAC(v V1CreateOutboundWebhookRequestHMAC) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeV1CreateOutboundWebhookRequestHMAC performs a merge with any union data inside the V1CreateOutboundWebhookRequest, using the provided V1CreateOutboundWebhookRequestHMAC
+func (t *V1CreateOutboundWebhookRequest) MergeV1CreateOutboundWebhookRequestHMAC(v V1CreateOutboundWebhookRequestHMAC) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JsonMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t V1CreateOutboundWebhookRequest) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *V1CreateOutboundWebhookRequest) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }

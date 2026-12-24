@@ -11,6 +11,7 @@ func ToV1OutboundWebhook(webhook *sqlcv1.V1OutboundWebhook) gen.V1OutboundWebhoo
 		Name:           webhook.Name,
 		Subscriptions:  webhook.Subscriptions,
 		DestinationUrl: webhook.DestinationUrl,
+		AuthType:       webhook.AuthMethod,
 	}
 }
 

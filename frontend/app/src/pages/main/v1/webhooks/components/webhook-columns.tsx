@@ -217,13 +217,9 @@ export const webhookColumns: ColumnDef<WebhookRow>[] = [
       <NotApplicable />
     ),
   ),
-  webhookColumn('authMethod', (row) =>
-    row.type === 'incoming' ? (
-      <AuthMethod authMethod={row.webhook.authType} />
-    ) : (
-      <NotApplicable />
-    ),
-  ),
+  webhookColumn('authMethod', (row) => (
+    <AuthMethod authMethod={row.webhook.authType} />
+  )),
   webhookColumn('actions', (row) =>
     row.type === 'incoming' ? (
       <WebhookActionsCell webhook={row.webhook} />

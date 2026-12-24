@@ -1,18 +1,12 @@
 package webhooksv1
 
 import (
-	"crypto/fips140"
 	"crypto/hmac"
-	"crypto/md5"  // #nosec G501 -- only used as an HMAC primitive to support third-party webhook providers that mandate HMAC-MD5; HMAC remains sound even with MD5
-	"crypto/sha1" // #nosec G505 -- only used as an HMAC primitive to support third-party webhook providers that mandate HMAC-SHA1; HMAC remains sound even with SHA1
 	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"net/http"
 	"net/url"
@@ -356,58 +350,6 @@ func (w *V1WebhooksService) V1WebhookReceive(ctx echo.Context, request gen.V1Web
 	return gen.V1WebhookReceive200JSONResponse(*res), nil
 }
 
-func checkHMACAlgorithm(algorithm enums.V1IncomingWebhookHmacAlgorithm) error {
-	switch algorithm {
-	case enums.V1IncomingWebhookHmacAlgorithmMD5, enums.V1IncomingWebhookHmacAlgorithmSHA1:
-		if fips140.Enabled() {
-			return fmt.Errorf("HMAC algorithm %s is not permitted in FIPS mode; use SHA256 or SHA512", algorithm)
-		}
-	case enums.V1IncomingWebhookHmacAlgorithmSHA256, enums.V1IncomingWebhookHmacAlgorithmSHA512:
-	}
-
-	return nil
-}
-
-func computeHMACSignature(payload []byte, secret []byte, algorithm enums.V1IncomingWebhookHmacAlgorithm, encoding enums.V1IncomingWebhookHmacEncoding) (string, error) {
-	if err := checkHMACAlgorithm(algorithm); err != nil {
-		return "", err
-	}
-
-	var hashFunc func() hash.Hash
-	switch algorithm {
-	case enums.V1IncomingWebhookHmacAlgorithmSHA1:
-		hashFunc = sha1.New
-	case enums.V1IncomingWebhookHmacAlgorithmSHA256:
-		hashFunc = sha256.New
-	case enums.V1IncomingWebhookHmacAlgorithmSHA512:
-		hashFunc = sha512.New
-	case enums.V1IncomingWebhookHmacAlgorithmMD5:
-		hashFunc = md5.New
-	default:
-		return "", fmt.Errorf("unsupported HMAC algorithm: %s", algorithm)
-	}
-
-	h, err := encryption.NewHMAC(hashFunc, secret)
-
-	if err != nil {
-		return "", err
-	}
-
-	h.Write(payload)
-	signature := h.Sum(nil)
-
-	switch encoding {
-	case enums.V1IncomingWebhookHmacEncodingHEX:
-		return hex.EncodeToString(signature), nil
-	case enums.V1IncomingWebhookHmacEncodingBASE64:
-		return base64.StdEncoding.EncodeToString(signature), nil
-	case enums.V1IncomingWebhookHmacEncodingBASE64URL:
-		return base64.URLEncoding.EncodeToString(signature), nil
-	default:
-		return "", fmt.Errorf("unsupported HMAC encoding: %s", encoding)
-	}
-}
-
 type ValidationError struct {
 	Code      int
 	ErrorText string
@@ -519,7 +461,7 @@ func (w *V1WebhooksService) validateWebhook(webhookPayload []byte, webhook sqlcv
 				}
 			}
 
-			decryptedPassword, err := w.config.Encryption.Decrypt(webhook.AuthBasicPassword, "v1_webhook_basic_auth_password")
+			decryptedPassword, err := w.config.Encryption.Decrypt(webhook.AuthBasicPassword, repository.WebhookBasicAuthPasswordDataId)
 
 			if err != nil {
 				return false, w.internalValidationError(err, "failed to decrypt webhook credentials")
@@ -544,7 +486,7 @@ func (w *V1WebhooksService) validateWebhook(webhookPayload []byte, webhook sqlcv
 				}
 			}
 
-			decryptedApiKey, err := w.config.Encryption.Decrypt(webhook.AuthApiKeyKey, "v1_webhook_api_key")
+			decryptedApiKey, err := w.config.Encryption.Decrypt(webhook.AuthApiKeyKey, repository.WebhookAPIKeyDataId)
 
 			if err != nil {
 				return false, w.internalValidationError(err, "failed to decrypt webhook credentials")
@@ -566,13 +508,13 @@ func (w *V1WebhooksService) validateWebhook(webhookPayload []byte, webhook sqlcv
 				}
 			}
 
-			decryptedSigningSecret, err := w.config.Encryption.Decrypt(webhook.AuthHmacWebhookSigningSecret, "v1_webhook_hmac_signing_secret")
+			decryptedSigningSecret, err := w.config.Encryption.Decrypt(webhook.AuthHmacWebhookSigningSecret, repository.WebhookHMACSigningSecretDataId)
 
 			if err != nil {
 				return false, w.internalValidationError(err, "failed to decrypt webhook credentials")
 			}
 
-			expectedSignature, err := computeHMACSignature(webhookPayload, decryptedSigningSecret, *webhook.AuthHmacAlgorithm, *webhook.AuthHmacEncoding)
+			expectedSignature, err := encryption.ComputeHMACSignature(webhookPayload, decryptedSigningSecret, *webhook.AuthHmacAlgorithm, *webhook.AuthHmacEncoding)
 
 			if err != nil {
 				return false, w.internalValidationError(err, "failed to compute HMAC signature")
@@ -632,7 +574,7 @@ func (w *V1WebhooksService) validateSlackWebhook(webhookPayload []byte, webhook 
 
 	algorithm := *webhook.AuthHmacAlgorithm
 	encoding := *webhook.AuthHmacEncoding
-	decryptedSigningSecret, err := w.config.Encryption.Decrypt(webhook.AuthHmacWebhookSigningSecret, "v1_webhook_hmac_signing_secret")
+	decryptedSigningSecret, err := w.config.Encryption.Decrypt(webhook.AuthHmacWebhookSigningSecret, repository.WebhookHMACSigningSecretDataId)
 
 	if err != nil {
 		return false, w.internalValidationError(err, "failed to decrypt webhook credentials")
@@ -640,7 +582,7 @@ func (w *V1WebhooksService) validateSlackWebhook(webhookPayload []byte, webhook 
 
 	sigBaseString := fmt.Sprintf("v0:%d:%s", timestamp, webhookPayload)
 
-	hash, err := computeHMACSignature([]byte(sigBaseString), decryptedSigningSecret, algorithm, encoding)
+	hash, err := encryption.ComputeHMACSignature([]byte(sigBaseString), decryptedSigningSecret, algorithm, encoding)
 
 	if err != nil {
 		return false, w.internalValidationError(err, "failed to compute HMAC signature")
@@ -730,7 +672,7 @@ func (w *V1WebhooksService) validateStripeWebhook(webhookPayload []byte, webhook
 		}
 	}
 
-	decryptedSigningSecret, err := w.config.Encryption.Decrypt(webhook.AuthHmacWebhookSigningSecret, "v1_webhook_hmac_signing_secret")
+	decryptedSigningSecret, err := w.config.Encryption.Decrypt(webhook.AuthHmacWebhookSigningSecret, repository.WebhookHMACSigningSecretDataId)
 	if err != nil {
 		return false, w.internalValidationError(err, "failed to decrypt webhook credentials")
 	}
@@ -740,7 +682,7 @@ func (w *V1WebhooksService) validateStripeWebhook(webhookPayload []byte, webhook
 
 	signedPayload := fmt.Sprintf("%s.%s", timestamp, webhookPayload)
 
-	expectedSignature, err := computeHMACSignature([]byte(signedPayload), decryptedSigningSecret, algorithm, encoding)
+	expectedSignature, err := encryption.ComputeHMACSignature([]byte(signedPayload), decryptedSigningSecret, algorithm, encoding)
 
 	if err != nil {
 		return false, w.internalValidationError(err, "failed to compute HMAC signature")
@@ -760,7 +702,7 @@ func (w *V1WebhooksService) validateSvixWebhook(webhookPayload []byte, webhook s
 	IsValid,
 	*ValidationError,
 ) {
-	decryptedSigningSecret, err := w.config.Encryption.Decrypt(webhook.AuthHmacWebhookSigningSecret, "v1_webhook_hmac_signing_secret")
+	decryptedSigningSecret, err := w.config.Encryption.Decrypt(webhook.AuthHmacWebhookSigningSecret, repository.WebhookHMACSigningSecretDataId)
 
 	if err != nil {
 		return false, w.internalValidationError(err, "failed to decrypt webhook credentials")

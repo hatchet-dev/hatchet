@@ -17,6 +17,7 @@ import type {
   WebhookUpdateFormData,
 } from './hooks/use-webhooks';
 import {
+  buildWebhookAuth,
   useWebhooks,
   webhookFormSchema,
   webhookUpdateFormSchema,
@@ -69,7 +70,7 @@ import {
   Webhook,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { FormProvider, useForm } from 'react-hook-form';
 import { z } from 'zod';
 
 export default function WebhooksPage() {
@@ -236,73 +237,13 @@ const buildWebhookPayload = (data: WebhookFormData): V1CreateWebhookRequest => {
 
   switch (data.sourceName) {
     case V1WebhookSourceName.GENERIC:
-      switch (data.authType) {
-        case V1WebhookAuthType.BASIC:
-          if (!data.username || !data.password) {
-            throw new Error(
-              'Username and password are required for basic auth',
-            );
-          }
-
-          return {
-            ...basePayload,
-            sourceName: data.sourceName,
-            name: data.name,
-            eventKeyExpression: data.eventKeyExpression,
-            authType: data.authType,
-            auth: {
-              username: data.username,
-              password: data.password,
-            },
-          };
-        case V1WebhookAuthType.API_KEY:
-          if (!data.headerName || !data.apiKey) {
-            throw new Error(
-              'Header name and API key are required for API key auth',
-            );
-          }
-
-          return {
-            ...basePayload,
-            sourceName: data.sourceName,
-            name: data.name,
-            eventKeyExpression: data.eventKeyExpression,
-            authType: data.authType,
-            auth: {
-              headerName: data.headerName,
-              apiKey: data.apiKey,
-            },
-          };
-        case V1WebhookAuthType.HMAC:
-          if (
-            !data.algorithm ||
-            !data.encoding ||
-            !data.signatureHeaderName ||
-            !data.signingSecret
-          ) {
-            throw new Error(
-              'Algorithm, encoding, signature header name, and signing secret are required for HMAC auth',
-            );
-          }
-
-          return {
-            ...basePayload,
-            sourceName: data.sourceName,
-            name: data.name,
-            eventKeyExpression: data.eventKeyExpression,
-            authType: data.authType,
-            auth: {
-              algorithm: data.algorithm,
-              encoding: data.encoding,
-              signatureHeaderName: data.signatureHeaderName,
-              signingSecret: data.signingSecret,
-            },
-          };
-        default: {
-          const exhaustiveCheck: never = data.authType;
-          throw new Error(`Unhandled auth type: ${exhaustiveCheck}`);
-        }
-      }
+      return {
+        ...basePayload,
+        sourceName: data.sourceName,
+        name: data.name,
+        eventKeyExpression: data.eventKeyExpression,
+        ...buildWebhookAuth(data),
+      };
     case V1WebhookSourceName.GITHUB:
       if (!data.signingSecret) {
         throw new Error('Signing secret is required for GitHub webhooks');
@@ -552,14 +493,7 @@ const CreateIncomingWebhookModal = ({
   const { createWebhook, isCreatePending } = mutations;
   const [copied, setCopied] = useState(false);
 
-  const {
-    register,
-    handleSubmit,
-    watch,
-    setValue,
-    reset,
-    formState: { errors },
-  } = useForm<WebhookFormData>({
+  const form = useForm<WebhookFormData>({
     resolver: zodResolver(webhookFormSchema),
     defaultValues: {
       sourceName: V1WebhookSourceName.GENERIC,
@@ -571,6 +505,14 @@ const CreateIncomingWebhookModal = ({
       returnEventAsResponsePayload: true,
     },
   });
+  const {
+    register,
+    handleSubmit,
+    watch,
+    setValue,
+    reset,
+    formState: { errors },
+  } = form;
 
   const sourceName = watch('sourceName');
   const authType = watch('authType');
@@ -857,13 +799,9 @@ const CreateIncomingWebhookModal = ({
                 </div>
               )}
 
-              <AuthSetup
-                authMethod={authType}
-                sourceName={sourceName}
-                register={register}
-                watch={watch}
-                setValue={setValue}
-              />
+              <FormProvider {...form}>
+                <AuthSetup authMethod={authType} sourceName={sourceName} />
+              </FormProvider>
             </div>
           </div>
 

@@ -106,13 +106,7 @@ const optionalJsonString = z
     { message: 'Must be valid JSON' },
   );
 
-export const webhookFormSchema = z.object({
-  sourceName: z.nativeEnum(V1WebhookSourceName),
-  name: z.string().min(1, 'Name expression is required'),
-  eventKeyExpression: z.string().min(1, 'Event key expression is required'),
-  scopeExpression: z.string().optional(),
-  staticPayload: optionalJsonString,
-  returnEventAsResponsePayload: z.boolean().optional(),
+export const webhookAuthFormSchema = z.object({
   authType: z.nativeEnum(V1WebhookAuthType),
   username: z.string().optional(),
   password: z.string().optional(),
@@ -122,6 +116,17 @@ export const webhookFormSchema = z.object({
   algorithm: z.nativeEnum(V1WebhookHMACAlgorithm).optional(),
   encoding: z.nativeEnum(V1WebhookHMACEncoding).optional(),
   signatureHeaderName: z.string().optional(),
+});
+
+export type WebhookAuthFormData = z.infer<typeof webhookAuthFormSchema>;
+
+export const webhookFormSchema = webhookAuthFormSchema.extend({
+  sourceName: z.nativeEnum(V1WebhookSourceName),
+  name: z.string().min(1, 'Name expression is required'),
+  eventKeyExpression: z.string().min(1, 'Event key expression is required'),
+  scopeExpression: z.string().optional(),
+  staticPayload: optionalJsonString,
+  returnEventAsResponsePayload: z.boolean().optional(),
 });
 
 export type WebhookFormData = z.infer<typeof webhookFormSchema>;
@@ -134,3 +139,59 @@ export const webhookUpdateFormSchema = z.object({
 });
 
 export type WebhookUpdateFormData = z.infer<typeof webhookUpdateFormSchema>;
+
+export const buildWebhookAuth = (data: WebhookAuthFormData) => {
+  switch (data.authType) {
+    case V1WebhookAuthType.BASIC:
+      if (!data.username || !data.password) {
+        throw new Error('Username and password are required for basic auth');
+      }
+
+      return {
+        authType: data.authType,
+        auth: {
+          username: data.username,
+          password: data.password,
+        },
+      };
+    case V1WebhookAuthType.API_KEY:
+      if (!data.headerName || !data.apiKey) {
+        throw new Error(
+          'Header name and API key are required for API key auth',
+        );
+      }
+
+      return {
+        authType: data.authType,
+        auth: {
+          headerName: data.headerName,
+          apiKey: data.apiKey,
+        },
+      };
+    case V1WebhookAuthType.HMAC:
+      if (
+        !data.algorithm ||
+        !data.encoding ||
+        !data.signatureHeaderName ||
+        !data.signingSecret
+      ) {
+        throw new Error(
+          'Algorithm, encoding, signature header name, and signing secret are required for HMAC auth',
+        );
+      }
+
+      return {
+        authType: data.authType,
+        auth: {
+          algorithm: data.algorithm,
+          encoding: data.encoding,
+          signatureHeaderName: data.signatureHeaderName,
+          signingSecret: data.signingSecret,
+        },
+      };
+    default: {
+      const exhaustiveCheck: never = data.authType;
+      throw new Error(`Unhandled auth type: ${exhaustiveCheck}`);
+    }
+  }
+};

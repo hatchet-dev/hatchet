@@ -1,10 +1,12 @@
 import asyncio
+import hashlib
+import hmac
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
-from aiohttp import web
+from aiohttp import BasicAuth, web
 from pydantic import TypeAdapter
 
 from examples.idempotency.worker import (
@@ -23,7 +25,11 @@ from hatchet_sdk import (
     TaskCompletedWebhookPayload,
     TaskFailedWebhookPayload,
     TaskStartedWebhookPayload,
+    WebhookAPIKeyAuth,
+    WebhookBasicAuth,
+    WebhookHMACAuth,
 )
+from hatchet_sdk.features.webhooks import WebhookAuth
 
 FinishedPayload = (
     TaskCompletedWebhookPayload | TaskFailedWebhookPayload | TaskCancelledWebhookPayload
@@ -34,14 +40,39 @@ payload_adapter: TypeAdapter[OutboundWebhookPayload] = TypeAdapter(
 )
 
 
+BASIC_AUTH = WebhookBasicAuth(username="user", password="password")
+API_KEY_AUTH = WebhookAPIKeyAuth(header_name="X-API-Key", api_key="api-key")
+HMAC_AUTH = WebhookHMACAuth(
+    algorithm="SHA256",
+    encoding="HEX",
+    signature_header_name="X-Signature",
+    signing_secret="signing-secret",
+)
+
+
+def expected_auth_header(auth: WebhookAuth, body: bytes) -> tuple[str, str]:
+    if isinstance(auth, WebhookBasicAuth):
+        return "Authorization", BasicAuth(auth.username, auth.password).encode()
+
+    if isinstance(auth, WebhookAPIKeyAuth):
+        return auth.header_name, auth.api_key
+
+    signature = hmac.new(auth.signing_secret.encode(), body, hashlib.sha256)
+
+    return auth.signature_header_name, signature.hexdigest()
+
+
 @asynccontextmanager
-async def webhook_receiver() -> (
-    AsyncGenerator[tuple[str, asyncio.Queue[OutboundWebhookPayload]], None]
-):
+async def webhook_receiver(
+    auth: WebhookAuth, auth_matches: list[bool]
+) -> AsyncGenerator[tuple[str, asyncio.Queue[OutboundWebhookPayload]], None]:
     received: asyncio.Queue[OutboundWebhookPayload] = asyncio.Queue()
 
     async def handle(request: web.Request) -> web.Response:
-        await received.put(payload_adapter.validate_json(await request.read()))
+        body = await request.read()
+        header_name, expected = expected_auth_header(auth, body)
+        auth_matches.append(request.headers.get(header_name) == expected)
+        await received.put(payload_adapter.validate_json(body))
         return web.Response()
 
     app = web.Application()
@@ -123,11 +154,11 @@ async def run_until_events_received(
 
 
 @pytest.mark.parametrize(
-    ("run_task", "finished_event_type"),
+    ("run_task", "finished_event_type", "auth"),
     [
-        (run_completing_task, "task-completed"),
-        (run_failing_task, "task-failed"),
-        (run_cancelled_task, "task-cancelled"),
+        (run_completing_task, "task-completed", BASIC_AUTH),
+        (run_failing_task, "task-failed", API_KEY_AUTH),
+        (run_cancelled_task, "task-cancelled", HMAC_AUTH),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
@@ -135,14 +166,17 @@ async def test_outbound_webhook_create_send(
     hatchet: Hatchet,
     run_task: Callable[[], Awaitable[str]],
     finished_event_type: OutboundWebhookEventType,
+    auth: WebhookAuth,
 ) -> None:
     name = f"test-outbound-{uuid4()}"
+    auth_matches: list[bool] = []
 
-    async with webhook_receiver() as (url, received):
+    async with webhook_receiver(auth, auth_matches) as (url, received):
         await hatchet.webhooks.aio_create_outbound(
             name,
             destination_url=url,
             subscriptions=["task-started", finished_event_type],
+            auth=auth,
         )
 
         try:
@@ -152,6 +186,7 @@ async def test_outbound_webhook_create_send(
         finally:
             await hatchet.webhooks.aio_delete_outbound(name)
 
+    assert all(auth_matches)
     assert finished.event_type == finished_event_type
     assert started.data.workflow_id == finished.data.workflow_id
     assert started.data.retry_count == finished.data.retry_count == 0

@@ -69,6 +69,7 @@ jobs:
           export SERVER_PAYLOAD_STORE_WRAP_TASK_INPUT_IN_STEP_RUN_DATA=false
           export SERVER_PAYLOAD_STORE_ENABLE_PAYLOAD_CONSOLIDATION=true
           export SERVER_CHILD_RUN_DIRECT_SPAWN=true
+          export SERVER_OUTBOUND_WEBHOOK_INSECURE_DESTINATIONS=true
 
           hatchet-admin quickstart
 
