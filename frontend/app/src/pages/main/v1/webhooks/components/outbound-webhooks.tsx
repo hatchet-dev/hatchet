@@ -3,6 +3,9 @@ import {
   outboundWebhookFormSchema,
   useOutboundWebhooks,
 } from '../hooks/use-outbound-webhooks';
+import { buildWebhookAuth } from '../hooks/use-webhooks';
+import { AuthMethod } from './auth-method';
+import { AuthSetup } from './auth-setup';
 import { Button } from '@/components/v1/ui/button';
 import { Checkbox } from '@/components/v1/ui/checkbox';
 import {
@@ -15,12 +18,25 @@ import {
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { Spinner } from '@/components/v1/ui/loading';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/v1/ui/select';
 import useCanWrite from '@/hooks/use-can-write';
 import type { V1OutboundWebhook } from '@/lib/api';
-import { V1OutboundWebhookEventType } from '@/lib/api';
+import {
+  V1OutboundWebhookEventType,
+  V1WebhookAuthType,
+  V1WebhookHMACAlgorithm,
+  V1WebhookHMACEncoding,
+  V1WebhookSourceName,
+} from '@/lib/api';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Trash2 } from 'lucide-react';
-import { Controller, useForm } from 'react-hook-form';
+import { Controller, FormProvider, useForm } from 'react-hook-form';
 
 export const eventTypeLabels: Record<V1OutboundWebhookEventType, string> = {
   [V1OutboundWebhookEventType.TaskStarted]: 'Task started',
@@ -62,16 +78,27 @@ export const CreateOutboundWebhookModal = ({
   onClose: () => void;
 }) => {
   const { createOutboundWebhook, isCreatePending } = useOutboundWebhooks();
+  const form = useForm<OutboundWebhookFormData>({
+    resolver: zodResolver(outboundWebhookFormSchema),
+    defaultValues: {
+      name: '',
+      destinationUrl: '',
+      subscriptions: [],
+      authType: V1WebhookAuthType.BASIC,
+      algorithm: V1WebhookHMACAlgorithm.SHA256,
+      encoding: V1WebhookHMACEncoding.HEX,
+    },
+  });
   const {
     register,
     control,
     handleSubmit,
+    watch,
+    setValue,
     reset,
     formState: { errors },
-  } = useForm<OutboundWebhookFormData>({
-    resolver: zodResolver(outboundWebhookFormSchema),
-    defaultValues: { name: '', destinationUrl: '', subscriptions: [] },
-  });
+  } = form;
+  const authType = watch('authType');
 
   const close = () => {
     reset();
@@ -80,14 +107,22 @@ export const CreateOutboundWebhookModal = ({
 
   return (
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && close()}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Create an outbound webhook</DialogTitle>
         </DialogHeader>
 
         <form
           onSubmit={handleSubmit((data) =>
-            createOutboundWebhook(data, { onSuccess: close }),
+            createOutboundWebhook(
+              {
+                name: data.name,
+                destinationUrl: data.destinationUrl,
+                subscriptions: data.subscriptions,
+                ...buildWebhookAuth(data),
+              },
+              { onSuccess: close },
+            ),
           )}
           className="space-y-6"
         >
@@ -159,6 +194,38 @@ export const CreateOutboundWebhookModal = ({
               </div>
             )}
           />
+
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="outbound-auth-type">Authentication Type</Label>
+              <Select
+                value={authType}
+                onValueChange={(value: V1WebhookAuthType) =>
+                  setValue('authType', value)
+                }
+              >
+                <SelectTrigger id="outbound-auth-type">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.values(V1WebhookAuthType).map((method) => (
+                    <SelectItem key={method} value={method}>
+                      <AuthMethod authMethod={method} />
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <FormProvider {...form}>
+              <AuthSetup
+                authMethod={authType}
+                sourceName={V1WebhookSourceName.GENERIC}
+              />
+            </FormProvider>
+            {errors.authType && (
+              <p className="text-xs text-red-500">{errors.authType.message}</p>
+            )}
+          </div>
 
           <div className="flex justify-end gap-3">
             <DialogClose asChild>

@@ -74,7 +74,7 @@ func (w *V1WebhooksService) V1WebhookCreate(ctx echo.Context, request gen.V1Webh
 	return gen.V1WebhookCreate200JSONResponse(transformed), nil
 }
 
-func extractAuthType(request gen.V1CreateWebhookRequest) (enums.V1IncomingWebhookAuthType, error) {
+func extractAuthType(request json.Marshaler) (enums.V1IncomingWebhookAuthType, error) {
 	j, err := request.MarshalJSON()
 
 	if err != nil {
@@ -112,8 +112,6 @@ func (w *V1WebhooksService) constructCreateOpts(tenantId uuid.UUID, request gen.
 		return params, fmt.Errorf("failed to get discriminator: %w", err)
 	}
 
-	authConfig := v1.AuthConfig{}
-
 	switch discriminator {
 	case enums.V1IncomingWebhookAuthTypeBASIC:
 		basicAuth, err := request.AsV1CreateWebhookRequestBasicAuth()
@@ -121,17 +119,9 @@ func (w *V1WebhooksService) constructCreateOpts(tenantId uuid.UUID, request gen.
 			return params, fmt.Errorf("failed to parse basic auth: %w", err)
 		}
 
-		authConfig.Type = enums.V1IncomingWebhookAuthTypeBASIC
-
-		passwordEncrypted, err := w.config.Encryption.Encrypt([]byte(basicAuth.Auth.Password), "v1_webhook_basic_auth_password")
-
+		params.AuthConfig, err = w.encryptBasicAuth(basicAuth.Auth)
 		if err != nil {
-			return params, &webhookInternalError{err: fmt.Errorf("failed to encrypt basic auth password: %w", err)}
-		}
-
-		authConfig.BasicAuth = &v1.BasicAuthCredentials{
-			Username:          basicAuth.Auth.Username,
-			EncryptedPassword: passwordEncrypted,
+			return params, err
 		}
 
 		params.Sourcename = basicAuth.SourceName
@@ -146,28 +136,15 @@ func (w *V1WebhooksService) constructCreateOpts(tenantId uuid.UUID, request gen.
 			}
 			params.StaticPayload = payloadBytes
 		}
-		params.AuthConfig = authConfig
 	case enums.V1IncomingWebhookAuthTypeAPIKEY:
 		apiKeyAuth, err := request.AsV1CreateWebhookRequestAPIKey()
 		if err != nil {
 			return params, fmt.Errorf("failed to parse api key auth: %w", err)
 		}
 
-		authConfig.Type = enums.V1IncomingWebhookAuthTypeAPIKEY
-
-		authConfig := v1.AuthConfig{
-			Type: enums.V1IncomingWebhookAuthTypeAPIKEY,
-		}
-
-		apiKeyEncrypted, err := w.config.Encryption.Encrypt([]byte(apiKeyAuth.Auth.ApiKey), "v1_webhook_api_key")
-
+		params.AuthConfig, err = w.encryptAPIKeyAuth(apiKeyAuth.Auth)
 		if err != nil {
-			return params, &webhookInternalError{err: fmt.Errorf("failed to encrypt api key: %w", err)}
-		}
-
-		authConfig.APIKeyAuth = &v1.APIKeyAuthCredentials{
-			HeaderName:   apiKeyAuth.Auth.HeaderName,
-			EncryptedKey: apiKeyEncrypted,
+			return params, err
 		}
 
 		params.Sourcename = apiKeyAuth.SourceName
@@ -182,36 +159,15 @@ func (w *V1WebhooksService) constructCreateOpts(tenantId uuid.UUID, request gen.
 			}
 			params.StaticPayload = payloadBytes
 		}
-		params.AuthConfig = authConfig
 	case enums.V1IncomingWebhookAuthTypeHMAC:
 		hmacAuth, err := request.AsV1CreateWebhookRequestHMAC()
 		if err != nil {
 			return params, fmt.Errorf("failed to parse hmac auth: %w", err)
 		}
 
-		if err := checkHMACAlgorithm(hmacAuth.Auth.Algorithm); err != nil {
-			return params, err
-		}
-
-		if err := encryption.CheckHMACKey([]byte(hmacAuth.Auth.SigningSecret)); err != nil {
-			return params, err
-		}
-
-		authConfig := v1.AuthConfig{
-			Type: enums.V1IncomingWebhookAuthTypeHMAC,
-		}
-
-		signingSecretEncrypted, err := w.config.Encryption.Encrypt([]byte(hmacAuth.Auth.SigningSecret), "v1_webhook_hmac_signing_secret")
-
+		params.AuthConfig, err = w.encryptHMACAuth(hmacAuth.Auth)
 		if err != nil {
-			return params, &webhookInternalError{err: fmt.Errorf("failed to encrypt signing secret: %w", err)}
-		}
-
-		authConfig.HMACAuth = &v1.HMACAuthCredentials{
-			Algorithm:                     hmacAuth.Auth.Algorithm,
-			Encoding:                      hmacAuth.Auth.Encoding,
-			SignatureHeaderName:           hmacAuth.Auth.SignatureHeaderName,
-			EncryptedWebhookSigningSecret: signingSecretEncrypted,
+			return params, err
 		}
 
 		params.Sourcename = hmacAuth.SourceName
@@ -226,12 +182,69 @@ func (w *V1WebhooksService) constructCreateOpts(tenantId uuid.UUID, request gen.
 			}
 			params.StaticPayload = payloadBytes
 		}
-		params.AuthConfig = authConfig
 	default:
 		return params, fmt.Errorf("unsupported auth type: %s", discriminator)
 	}
 
 	return params, nil
+}
+
+func (w *V1WebhooksService) encryptBasicAuth(auth gen.V1WebhookBasicAuth) (v1.AuthConfig, error) {
+	encryptedPassword, err := w.config.Encryption.Encrypt([]byte(auth.Password), v1.WebhookBasicAuthPasswordDataId)
+
+	if err != nil {
+		return v1.AuthConfig{}, &webhookInternalError{err: fmt.Errorf("failed to encrypt basic auth password: %w", err)}
+	}
+
+	return v1.AuthConfig{
+		Type: enums.V1IncomingWebhookAuthTypeBASIC,
+		BasicAuth: &v1.BasicAuthCredentials{
+			Username:          auth.Username,
+			EncryptedPassword: encryptedPassword,
+		},
+	}, nil
+}
+
+func (w *V1WebhooksService) encryptAPIKeyAuth(auth gen.V1WebhookAPIKeyAuth) (v1.AuthConfig, error) {
+	encryptedKey, err := w.config.Encryption.Encrypt([]byte(auth.ApiKey), v1.WebhookAPIKeyDataId)
+
+	if err != nil {
+		return v1.AuthConfig{}, &webhookInternalError{err: fmt.Errorf("failed to encrypt api key: %w", err)}
+	}
+
+	return v1.AuthConfig{
+		Type: enums.V1IncomingWebhookAuthTypeAPIKEY,
+		APIKeyAuth: &v1.APIKeyAuthCredentials{
+			HeaderName:   auth.HeaderName,
+			EncryptedKey: encryptedKey,
+		},
+	}, nil
+}
+
+func (w *V1WebhooksService) encryptHMACAuth(auth gen.V1WebhookHMACAuth) (v1.AuthConfig, error) {
+	if err := encryption.CheckHMACAlgorithm(auth.Algorithm); err != nil {
+		return v1.AuthConfig{}, err
+	}
+
+	if err := encryption.CheckHMACKey([]byte(auth.SigningSecret)); err != nil {
+		return v1.AuthConfig{}, err
+	}
+
+	encryptedSigningSecret, err := w.config.Encryption.Encrypt([]byte(auth.SigningSecret), v1.WebhookHMACSigningSecretDataId)
+
+	if err != nil {
+		return v1.AuthConfig{}, &webhookInternalError{err: fmt.Errorf("failed to encrypt signing secret: %w", err)}
+	}
+
+	return v1.AuthConfig{
+		Type: enums.V1IncomingWebhookAuthTypeHMAC,
+		HMACAuth: &v1.HMACAuthCredentials{
+			Algorithm:                     auth.Algorithm,
+			Encoding:                      auth.Encoding,
+			SignatureHeaderName:           auth.SignatureHeaderName,
+			EncryptedWebhookSigningSecret: encryptedSigningSecret,
+		},
+	}, nil
 }
 
 // webhookInternalError is an encryption failure. Its text names key material handling, so the

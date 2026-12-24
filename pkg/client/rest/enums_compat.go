@@ -5,8 +5,10 @@ import "github.com/hatchet-dev/hatchet/pkg/enums"
 // Deprecated: these names predate the move of shared enum types to pkg/enums; use the enums constants instead.
 const (
 	ADMIN                                              = enums.TenantMemberRoleADMIN
+	APIKEY                                             = V1CreateWebhookRequestAPIKeyAuthTypeAPIKEY
 	BASE64                                             = enums.V1IncomingWebhookHmacEncodingBASE64
 	BASE64URL                                          = enums.V1IncomingWebhookHmacEncodingBASE64URL
+	BASIC                                              = V1CreateWebhookRequestBasicAuthAuthTypeBASIC
 	CATALOGREGISTERED                                  = enums.V1ServerlessEndpointEventKindCATALOGREGISTERED
 	CATALOGREJECTED                                    = enums.V1ServerlessEndpointEventKindCATALOGREJECTED
 	CLIENT                                             = enums.V1OtelSpanKindCLIENT
@@ -27,6 +29,7 @@ const (
 	HEALTHCHECKFAILED                                  = enums.V1ServerlessEndpointEventKindHEALTHCHECKFAILED
 	HEALTHY                                            = enums.V1ServerlessEndpointEventKindHEALTHY
 	HEX                                                = enums.V1IncomingWebhookHmacEncodingHEX
+	HMAC                                               = V1CreateWebhookRequestHMACAuthTypeHMAC
 	INCOMINGWEBHOOK                                    = enums.LimitResourceINCOMINGWEBHOOK
 	INTERNAL                                           = enums.V1OtelSpanKindINTERNAL
 	LINEAR                                             = enums.V1IncomingWebhookSourceNameLINEAR
@@ -70,7 +73,6 @@ const (
 	V1ConcurrencyLimitStrategyCancelQueuedExceptOldest = enums.V1ConcurrencyStrategyCANCELQUEUEDEXCEPTOLDEST
 	V1ConcurrencyLimitStrategyGroupRoundRobin          = enums.V1ConcurrencyStrategyGROUPROUNDROBIN
 	V1ConcurrencyLimitStrategyNone                     = enums.V1ConcurrencyStrategyNONE
-	V1CreateWebhookRequestAPIKeyAuthTypeAPIKEY         = APIKEY
 	V1LogLineLevelDEBUG                                = enums.V1LogLineLevelDEBUG
 	V1LogLineLevelERROR                                = enums.V1LogLineLevelERROR
 	V1LogLineLevelINFO                                 = enums.V1LogLineLevelINFO
