@@ -9,6 +9,7 @@ func ToV1OutboundWebhook(webhook *sqlcv1.V1OutboundWebhook) gen.V1OutboundWebhoo
 	return gen.V1OutboundWebhook{
 		TenantId:       webhook.TenantID.String(),
 		Name:           webhook.Name,
+		WorkflowId:     webhook.WorkflowID,
 		Subscriptions:  webhook.Subscriptions,
 		DestinationUrl: webhook.DestinationUrl,
 	}

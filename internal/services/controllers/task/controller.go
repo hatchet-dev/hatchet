@@ -699,13 +699,13 @@ func taskStartedWebhookPayload(t *sqlcv1.MarkTaskRuntimesAckedRow) v1.OutboundWe
 	}
 
 	return v1.OutboundWebhookPayload{
-		EventType: enums.V1OutboundWebhookEventTypeTaskStarted,
+		EventType:  enums.V1OutboundWebhookEventTypeTaskStarted,
+		WorkflowID: t.WorkflowID,
 		TaskStarted: &v1.TaskStartedOutboundWebhookPayload{
 			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
 				TaskExternalId: t.ExternalID,
+				RetryCount:     t.RetryCount,
 			},
-			WorkflowID: t.WorkflowID,
-			RetryCount: t.RetryCount,
 			WorkerID:   t.WorkerID,
 			AckedAt:    t.AckedAt.Time,
 			AssignedAt: assignedAt,
@@ -779,13 +779,13 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 
 func taskCompletedCancelledFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow, eventType enums.V1OutboundWebhookEventType) v1.OutboundWebhookPayload {
 	return v1.OutboundWebhookPayload{
-		EventType: eventType,
+		EventType:  eventType,
+		WorkflowID: t.WorkflowID,
 		TaskFinished: &v1.TaskFinishedOutboundWebhookPayload{
 			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
 				TaskExternalId: t.ExternalID,
+				RetryCount:     t.RetryCount,
 			},
-			WorkflowID: t.WorkflowID,
-			RetryCount: t.RetryCount,
 		},
 	}
 }

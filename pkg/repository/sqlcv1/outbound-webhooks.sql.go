@@ -78,10 +78,11 @@ func (q *Queries) ListOutboundWebhooksForTenant(ctx context.Context, db DBTX, te
 }
 
 const upsertOutboundWebhook = `-- name: UpsertOutboundWebhook :one
-INSERT INTO v1_outbound_webhook (tenant_id, name, subscriptions, destination_url, encrypted_signing_secret)
-VALUES ($1::UUID, $2::TEXT, $3::v1_outbound_webhook_event_type[], $4::TEXT, $5::BYTEA)
+INSERT INTO v1_outbound_webhook (tenant_id, name, workflow_id, subscriptions, destination_url, encrypted_signing_secret)
+VALUES ($1::UUID, $2::TEXT, $3::UUID, $4::v1_outbound_webhook_event_type[], $5::TEXT, $6::BYTEA)
 ON CONFLICT (tenant_id, name) DO UPDATE
 SET
+    workflow_id = EXCLUDED.workflow_id,
     subscriptions = EXCLUDED.subscriptions,
     destination_url = EXCLUDED.destination_url,
     encrypted_signing_secret = EXCLUDED.encrypted_signing_secret,
@@ -92,6 +93,7 @@ RETURNING tenant_id, name, workflow_id, subscriptions, destination_url, encrypte
 type UpsertOutboundWebhookParams struct {
 	Tenantid               uuid.UUID                          `json:"tenantid"`
 	Name                   string                             `json:"name"`
+	Workflowid             uuid.UUID                          `json:"workflowid"`
 	Subscriptions          []enums.V1OutboundWebhookEventType `json:"subscriptions"`
 	Destinationurl         string                             `json:"destinationurl"`
 	Encryptedsigningsecret []byte                             `json:"encryptedsigningsecret"`
@@ -101,6 +103,7 @@ func (q *Queries) UpsertOutboundWebhook(ctx context.Context, db DBTX, arg Upsert
 	row := db.QueryRow(ctx, upsertOutboundWebhook,
 		arg.Tenantid,
 		arg.Name,
+		arg.Workflowid,
 		arg.Subscriptions,
 		arg.Destinationurl,
 		arg.Encryptedsigningsecret,

@@ -18,6 +18,7 @@ import json
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from typing import Any, ClassVar, Dict, List
+from typing_extensions import Annotated
 from hatchet_sdk.clients.rest.models.v1_outbound_webhook_event_type import (
     V1OutboundWebhookEventType,
 )
@@ -37,6 +38,12 @@ class V1OutboundWebhook(BaseModel):
     name: StrictStr = Field(
         description="The name of the webhook, unique within the tenant"
     )
+    workflow_id: Annotated[str, Field(min_length=36, strict=True, max_length=36)] = (
+        Field(
+            description="The ID of the workflow whose task events are sent to the destination URL",
+            alias="workflowId",
+        )
+    )
     subscriptions: List[V1OutboundWebhookEventType] = Field(
         description="The events that cause a request to be sent to the destination URL"
     )
@@ -46,6 +53,7 @@ class V1OutboundWebhook(BaseModel):
     __properties: ClassVar[List[str]] = [
         "tenantId",
         "name",
+        "workflowId",
         "subscriptions",
         "destinationUrl",
     ]
@@ -102,6 +110,7 @@ class V1OutboundWebhook(BaseModel):
             {
                 "tenantId": obj.get("tenantId"),
                 "name": obj.get("name"),
+                "workflowId": obj.get("workflowId"),
                 "subscriptions": obj.get("subscriptions"),
                 "destinationUrl": obj.get("destinationUrl"),
             }

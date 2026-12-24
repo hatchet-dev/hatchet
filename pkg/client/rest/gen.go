@@ -1708,6 +1708,9 @@ type V1CreateOutboundWebhookRequest struct {
 
 	// Subscriptions The events that cause a request to be sent to the destination URL
 	Subscriptions []V1OutboundWebhookEventType `json:"subscriptions"`
+
+	// WorkflowId The ID of the workflow whose task events are sent to the destination URL
+	WorkflowId openapi_types.UUID `json:"workflowId"`
 }
 
 // V1CreateSandboxProviderRequest defines model for V1CreateSandboxProviderRequest.
@@ -2156,6 +2159,9 @@ type V1OutboundWebhook struct {
 
 	// TenantId The ID of the tenant associated with this webhook.
 	TenantId string `json:"tenantId"`
+
+	// WorkflowId The ID of the workflow whose task events are sent to the destination URL
+	WorkflowId openapi_types.UUID `json:"workflowId"`
 }
 
 // V1OutboundWebhookEventType defines model for V1OutboundWebhookEventType.

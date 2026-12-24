@@ -63,7 +63,6 @@ OutboundWebhookEventType = Literal[
 
 class TaskWebhookData(BaseModel):
     task_id: str
-    workflow_id: str
     retry_count: int
 
 
@@ -88,24 +87,28 @@ class TaskCancelledWebhookData(TaskWebhookData):
 class TaskStartedWebhookPayload(BaseModel):
     event_type: Literal["task-started"]
     timestamp_unix_seconds: int
+    workflow_id: str
     data: TaskStartedWebhookData
 
 
 class TaskCompletedWebhookPayload(BaseModel):
     event_type: Literal["task-completed"]
     timestamp_unix_seconds: int
+    workflow_id: str
     data: TaskCompletedWebhookData
 
 
 class TaskFailedWebhookPayload(BaseModel):
     event_type: Literal["task-failed"]
     timestamp_unix_seconds: int
+    workflow_id: str
     data: TaskFailedWebhookData
 
 
 class TaskCancelledWebhookPayload(BaseModel):
     event_type: Literal["task-cancelled"]
     timestamp_unix_seconds: int
+    workflow_id: str
     data: TaskCancelledWebhookData
 
 
@@ -468,14 +471,16 @@ class WebhooksClient(BaseRestClient):
         self,
         name: str,
         *,
+        workflow_id: str,
         destination_url: str,
         subscriptions: builtins.list[OutboundWebhookEventType],
         signing_secret: str,
     ) -> V1OutboundWebhook:
         """
-        Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens. If an outbound webhook with this name already exists, it is overwritten.
+        Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. If an outbound webhook with this name already exists, it is overwritten.
 
         :param name: The name of the outbound webhook.
+        :param workflow_id: The ID of the workflow to send task events for.
         :param destination_url: The https URL to send requests to.
         :param subscriptions: The events to send requests for.
         :param signing_secret: The secret used to sign requests, at least 32 characters. Each request has an `X-Hatchet-Signature` header with the hex-encoded HMAC-SHA256 of the raw request body, keyed with this secret.
@@ -487,6 +492,7 @@ class WebhooksClient(BaseRestClient):
                 tenant=self.tenant_id,
                 v1_create_outbound_webhook_request=V1CreateOutboundWebhookRequest(
                     name=name,
+                    workflowId=workflow_id,
                     destinationUrl=destination_url,
                     subscriptions=[
                         V1OutboundWebhookEventType(event) for event in subscriptions
@@ -499,14 +505,16 @@ class WebhooksClient(BaseRestClient):
         self,
         name: str,
         *,
+        workflow_id: str,
         destination_url: str,
         subscriptions: builtins.list[OutboundWebhookEventType],
         signing_secret: str,
     ) -> V1OutboundWebhook:
         """
-        Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens. If an outbound webhook with this name already exists, it is overwritten.
+        Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. If an outbound webhook with this name already exists, it is overwritten.
 
         :param name: The name of the outbound webhook.
+        :param workflow_id: The ID of the workflow to send task events for.
         :param destination_url: The https URL to send requests to.
         :param subscriptions: The events to send requests for.
         :param signing_secret: The secret used to sign requests, at least 32 characters. Each request has an `X-Hatchet-Signature` header with the hex-encoded HMAC-SHA256 of the raw request body, keyed with this secret.
@@ -516,6 +524,7 @@ class WebhooksClient(BaseRestClient):
         return await asyncio.to_thread(
             self.create_outbound,
             name,
+            workflow_id=workflow_id,
             destination_url=destination_url,
             subscriptions=subscriptions,
             signing_secret=signing_secret,

@@ -70,25 +70,23 @@ func newOutboundWebhookRepository(shared *sharedRepository, cacheDuration time.D
 
 type BaseOutboundWebhookPayload struct {
 	TaskExternalId uuid.UUID `json:"task_id"`
+	RetryCount     int32     `json:"retry_count"`
 }
 
 type TaskFinishedOutboundWebhookPayload struct {
 	*BaseOutboundWebhookPayload
-	WorkflowID uuid.UUID `json:"workflow_id"`
-	RetryCount int32     `json:"retry_count"`
 }
 
 type TaskStartedOutboundWebhookPayload struct {
 	*BaseOutboundWebhookPayload
-	WorkflowID uuid.UUID  `json:"workflow_id"`
-	RetryCount int32      `json:"retry_count"`
 	WorkerID   *uuid.UUID `json:"worker_id"`
 	AckedAt    time.Time  `json:"acked_at"`
 	AssignedAt *time.Time `json:"assigned_at"`
 }
 
 type OutboundWebhookPayload struct {
-	EventType enums.V1OutboundWebhookEventType
+	EventType  enums.V1OutboundWebhookEventType
+	WorkflowID uuid.UUID
 
 	TaskStarted  *TaskStartedOutboundWebhookPayload
 	TaskFinished *TaskFinishedOutboundWebhookPayload
@@ -109,12 +107,14 @@ func (p OutboundWebhookPayload) toRequestBody(sentAtUnixSeconds int64) ([]byte, 
 	return json.Marshal(struct {
 		EventType            enums.V1OutboundWebhookEventType `json:"event_type"`
 		TimestampUnixSeconds int64                            `json:"timestamp_unix_seconds"`
+		WorkflowID           uuid.UUID                        `json:"workflow_id"`
 		Data                 any                              `json:"data"`
-	}{p.EventType, sentAtUnixSeconds, data})
+	}{p.EventType, sentAtUnixSeconds, p.WorkflowID, data})
 }
 
 type CreateOutboundWebhookOpts struct {
 	Name                   string                             `validate:"required"`
+	WorkflowId             uuid.UUID                          `validate:"required"`
 	Subscriptions          []enums.V1OutboundWebhookEventType `validate:"required,min=1"`
 	DestinationUrl         string                             `validate:"required"`
 	EncryptedSigningSecret []byte                             `validate:"required"`
@@ -128,6 +128,7 @@ func (w *outboundWebhookRepository) CreateOutboundWebhook(ctx context.Context, t
 	webhook, err := w.queries.UpsertOutboundWebhook(ctx, w.pool.ForTenant(tenantId), sqlcv1.UpsertOutboundWebhookParams{
 		Tenantid:               tenantId,
 		Name:                   opts.Name,
+		Workflowid:             opts.WorkflowId,
 		Subscriptions:          opts.Subscriptions,
 		Destinationurl:         opts.DestinationUrl,
 		Encryptedsigningsecret: opts.EncryptedSigningSecret,
@@ -226,7 +227,7 @@ func (s *outboundWebhookRepository) SendOutboundWebhooks(ctx context.Context, te
 
 	for _, webhook := range webhooks {
 		for _, event := range events {
-			if !slices.Contains(webhook.Subscriptions, event.EventType) {
+			if webhook.WorkflowID != event.WorkflowID || !slices.Contains(webhook.Subscriptions, event.EventType) {
 				continue
 			}
 

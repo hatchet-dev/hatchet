@@ -2,6 +2,7 @@ import type { OutboundWebhookFormData } from '../hooks/use-outbound-webhooks';
 import {
   outboundWebhookFormSchema,
   useOutboundWebhooks,
+  useWorkflowsForOutboundWebhooks,
 } from '../hooks/use-outbound-webhooks';
 import { Button } from '@/components/v1/ui/button';
 import { Checkbox } from '@/components/v1/ui/checkbox';
@@ -15,6 +16,13 @@ import {
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { Spinner } from '@/components/v1/ui/loading';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/v1/ui/select';
 import useCanWrite from '@/hooks/use-can-write';
 import type { V1OutboundWebhook } from '@/lib/api';
 import { V1OutboundWebhookEventType } from '@/lib/api';
@@ -27,6 +35,17 @@ export const eventTypeLabels: Record<V1OutboundWebhookEventType, string> = {
   [V1OutboundWebhookEventType.TaskCompleted]: 'Task completed',
   [V1OutboundWebhookEventType.TaskFailed]: 'Task failed',
   [V1OutboundWebhookEventType.TaskCancelled]: 'Task cancelled',
+};
+
+export const OutboundWebhookWorkflowName = ({
+  workflowId,
+}: {
+  workflowId: string;
+}) => {
+  const workflows = useWorkflowsForOutboundWebhooks();
+  const workflow = workflows.find((w) => w.metadata.id === workflowId);
+
+  return <span>{workflow?.name ?? workflowId}</span>;
 };
 
 export const DeleteOutboundWebhookButton = ({
@@ -62,6 +81,7 @@ export const CreateOutboundWebhookModal = ({
   onClose: () => void;
 }) => {
   const { createOutboundWebhook, isCreatePending } = useOutboundWebhooks();
+  const workflows = useWorkflowsForOutboundWebhooks();
   const {
     register,
     control,
@@ -72,6 +92,7 @@ export const CreateOutboundWebhookModal = ({
     resolver: zodResolver(outboundWebhookFormSchema),
     defaultValues: {
       name: '',
+      workflowId: '',
       destinationUrl: '',
       subscriptions: [],
       signingSecret: '',
@@ -113,6 +134,38 @@ export const CreateOutboundWebhookModal = ({
               Using the name of an existing outbound webhook overwrites it.
             </p>
           </div>
+
+          <Controller
+            control={control}
+            name="workflowId"
+            render={({ field }) => (
+              <div className="space-y-2">
+                <Label htmlFor="outbound-workflow">
+                  Workflow <span className="text-red-500">*</span>
+                </Label>
+                <Select value={field.value} onValueChange={field.onChange}>
+                  <SelectTrigger id="outbound-workflow">
+                    <SelectValue placeholder="Select a workflow" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {workflows.map((workflow) => (
+                      <SelectItem
+                        key={workflow.metadata.id}
+                        value={workflow.metadata.id}
+                      >
+                        {workflow.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {errors.workflowId && (
+                  <p className="text-xs text-red-500">
+                    {errors.workflowId.message}
+                  </p>
+                )}
+              </div>
+            )}
+          />
 
           <div className="space-y-2">
             <Label htmlFor="destinationUrl">

@@ -34,6 +34,12 @@ class V1CreateOutboundWebhookRequest(BaseModel):
     name: Annotated[str, Field(min_length=1, strict=True)] = Field(
         description="The name of the webhook. If an outbound webhook with this name already exists, it is overwritten."
     )
+    workflow_id: Annotated[str, Field(min_length=36, strict=True, max_length=36)] = (
+        Field(
+            description="The ID of the workflow whose task events are sent to the destination URL",
+            alias="workflowId",
+        )
+    )
     subscriptions: Annotated[List[V1OutboundWebhookEventType], Field(min_length=1)] = (
         Field(
             description="The events that cause a request to be sent to the destination URL"
@@ -48,6 +54,7 @@ class V1CreateOutboundWebhookRequest(BaseModel):
     )
     __properties: ClassVar[List[str]] = [
         "name",
+        "workflowId",
         "subscriptions",
         "destinationUrl",
         "signingSecret",
@@ -104,6 +111,7 @@ class V1CreateOutboundWebhookRequest(BaseModel):
         _obj = cls.model_validate(
             {
                 "name": obj.get("name"),
+                "workflowId": obj.get("workflowId"),
                 "subscriptions": obj.get("subscriptions"),
                 "destinationUrl": obj.get("destinationUrl"),
                 "signingSecret": obj.get("signingSecret"),
