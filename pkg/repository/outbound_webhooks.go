@@ -36,7 +36,7 @@ func newOutboundWebhookRepository(shared *sharedRepository, cacheDuration time.D
 }
 
 type BaseOutboundWebhookPayload struct {
-	TaskExternalId uuid.UUID `json:"id"`
+	TaskExternalId uuid.UUID `json:"task_id"`
 }
 
 type TaskCompletedOutboundWebhookPayload struct {
