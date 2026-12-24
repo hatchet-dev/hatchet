@@ -718,12 +718,24 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 
 	// instrumentation
 	tenantMetricsEnabled := tc.promGate.Enabled(ctx, tenantId)
+	webhookPayloads := make([]v1.OutboundWebhookPayload, 0)
 
-	for range res.ReleasedTasks {
+	for _, t := range res.ReleasedTasks {
 		prometheus.SucceededTasks.Inc()
 		if tenantMetricsEnabled {
 			prometheus.TenantSucceededTasks.WithLabelValues(tenantId.String()).Inc()
 		}
+
+		webhookPayloads = append(webhookPayloads, v1.OutboundWebhookPayload{
+			EventType: enums.V1OutboundWebhookEventTypeTaskCompleted,
+			TaskCompleted: &v1.TaskCompletedOutboundWebhookPayload{
+				BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
+					TaskExternalId: t.ExternalID,
+				},
+				WorkflowID: t.WorkflowID,
+				WorkerID:   t.WorkerID,
+				RetryCount: t.RetryCount,
+			}})
 	}
 
 	tc.notifyQueuesOnCompletion(ctx, tenantId, res.ReleasedTasks)
@@ -740,7 +752,7 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
-	if err := tc.signaler.SendOutboundWebhooks(ctx, tenantId, enums.V1OutboundWebhookEventTypeTaskCompleted, res.InternalEvents); err != nil {
+	if err := tc.signaler.SendOutboundWebhooks(ctx, tenantId, enums.V1OutboundWebhookEventTypeTaskCompleted, webhookPayloads); err != nil {
 		return err
 	}
 

@@ -720,7 +720,7 @@ func (s *OLAPSignaler) SendInternalEvents(ctx context.Context, tenantId uuid.UUI
 	)
 }
 
-func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, eventName enums.V1OutboundWebhookEventType, events []v1.InternalTaskEvent) error {
+func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, eventType enums.V1OutboundWebhookEventType, events []v1.OutboundWebhookPayload) error {
 	// todo: this whole thing probably needs to run non-blocking, and also maybe just log on failure
 	// instead of erroring and blocking
 
@@ -739,22 +739,27 @@ func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.U
 		return fmt.Errorf("failed to look up outbound webhooks: %w", err)
 	}
 
-	for _, event := range events {
-		fmt.Println(event.EventType, event.EventKey)
-	}
-
 	eg := &errgroup.Group{}
+	client := &http.Client{Timeout: 10 * time.Second}
 
 	for _, webhook := range webhooks {
-		if slices.Contains(webhook.Subscriptions, eventName) {
+		if slices.Contains(webhook.Subscriptions, eventType) {
 			for _, event := range events {
-				fmt.Println("sending webhook for event", string(event.Data))
-
 				eg.Go(func() error {
-					data, _ := json.Marshal(map[string]string{"task": "completed"})
-					req, _ := http.NewRequest(http.MethodPost, webhook.DestinationUrl, bytes.NewReader(data))
+					data, err := json.Marshal(event)
+
+					if err != nil {
+						return fmt.Errorf("failed to marshal outbound webhook payload: %w", err)
+					}
+
+					req, err := http.NewRequest(http.MethodPost, webhook.DestinationUrl, bytes.NewReader(data))
+
+					if err != nil {
+						return fmt.Errorf("failed to create http request for outbound webhook: %w", err)
+					}
+
 					req.Header.Set("Content-Type", "application/json")
-					client := &http.Client{Timeout: 10 * time.Second}
+
 					resp, err := client.Do(req)
 
 					if err != nil {
