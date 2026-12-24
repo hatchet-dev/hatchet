@@ -133,26 +133,29 @@ async def run_until_events_received(
 
 
 @pytest.mark.parametrize(
-    ("run_task", "finished_event_type"),
+    ("get_workflow_id", "run_task", "finished_event_type"),
     [
-        (run_completing_task, "task-completed"),
-        (run_failing_task, "task-failed"),
-        (run_cancelled_task, "task-cancelled"),
+        (simple.aio_get_id, run_completing_task, "task-completed"),
+        (return_exceptions_task.aio_get_id, run_failing_task, "task-failed"),
+        (idempotent_status_based_task.aio_get_id, run_cancelled_task, "task-cancelled"),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
 async def test_outbound_webhook_create_send(
     hatchet: Hatchet,
+    get_workflow_id: Callable[[], Awaitable[str]],
     run_task: Callable[[], Awaitable[str]],
     finished_event_type: OutboundWebhookEventType,
 ) -> None:
     name = f"test-outbound-{uuid4()}"
 
+    workflow_id = await get_workflow_id()
     signature_matches: list[bool] = []
 
     async with webhook_receiver(signature_matches) as (url, received):
         await hatchet.webhooks.aio_create_outbound(
             name,
+            workflow_id=workflow_id,
             destination_url=url,
             subscriptions=["task-started", finished_event_type],
             signing_secret=SIGNING_SECRET,
@@ -167,6 +170,6 @@ async def test_outbound_webhook_create_send(
 
     assert all(signature_matches)
     assert finished.event_type == finished_event_type
-    assert started.data.workflow_id == finished.data.workflow_id
+    assert started.workflow_id == finished.workflow_id == workflow_id
     assert started.data.retry_count == finished.data.retry_count == 0
     assert started.data.acked_at.year > 1

@@ -4,6 +4,7 @@ import { AuthMethod } from './auth-method';
 import {
   DeleteOutboundWebhookButton,
   eventTypeLabels,
+  OutboundWebhookWorkflowName,
 } from './outbound-webhooks';
 import { SourceName } from './source-name';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
@@ -132,6 +133,7 @@ export const WebhookColumn = {
   name: 'Name',
   type: 'Type',
   source: 'Source',
+  workflow: 'Workflow',
   destinationUrl: 'Destination URL',
   events: 'Events',
   scope: 'Scope',
@@ -184,6 +186,13 @@ export const webhookColumns: ColumnDef<WebhookRow>[] = [
   webhookColumn('source', (row) =>
     row.type === 'incoming' ? (
       <SourceName sourceName={row.webhook.sourceName} />
+    ) : (
+      <NotApplicable />
+    ),
+  ),
+  webhookColumn('workflow', (row) =>
+    row.type === 'outgoing' ? (
+      <OutboundWebhookWorkflowName workflowId={row.webhook.workflowId} />
     ) : (
       <NotApplicable />
     ),

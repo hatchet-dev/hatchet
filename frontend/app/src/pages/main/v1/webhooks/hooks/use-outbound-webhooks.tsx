@@ -38,8 +38,16 @@ export const useOutboundWebhooks = () => {
   };
 };
 
+export const useWorkflowsForOutboundWebhooks = () => {
+  const { tenantId } = useCurrentTenantId();
+  const { data } = useQuery(queries.workflows.list(tenantId, { limit: 200 }));
+
+  return data?.rows ?? [];
+};
+
 export const outboundWebhookFormSchema = z.object({
   name: z.string().min(1, 'Name is required'),
+  workflowId: z.string().min(1, 'Workflow is required'),
   destinationUrl: z
     .string()
     .url('Must be a valid URL')

@@ -42,6 +42,17 @@ func (w *V1WebhooksService) V1OutboundWebhookCreate(ctx echo.Context, request ge
 		return gen.V1OutboundWebhookCreate400JSONResponse(apierrors.NewAPIErrors(fmt.Sprintf("signingSecret must be at least %d characters", minOutboundSigningSecretLength))), nil
 	}
 
+	workflow, err := w.config.V1.Workflows().GetWorkflowById(ctx.Request().Context(), request.Body.WorkflowId)
+
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("failed to get workflow: %w", err)
+	}
+
+	// GetWorkflowById looks up workflows across all tenants
+	if err != nil || workflow.Workflow.TenantId != tenant.ID {
+		return gen.V1OutboundWebhookCreate400JSONResponse(apierrors.NewAPIErrors("workflow not found")), nil
+	}
+
 	encryptedSigningSecret, err := w.config.Encryption.Encrypt([]byte(request.Body.SigningSecret), v1.OutboundWebhookSigningSecretDataId)
 
 	if err != nil {
@@ -50,6 +61,7 @@ func (w *V1WebhooksService) V1OutboundWebhookCreate(ctx echo.Context, request ge
 
 	webhook, err := w.config.V1.OutboundWebhooks().CreateOutboundWebhook(ctx.Request().Context(), tenant.ID, v1.CreateOutboundWebhookOpts{
 		Name:                   request.Body.Name,
+		WorkflowId:             request.Body.WorkflowId,
 		Subscriptions:          request.Body.Subscriptions,
 		DestinationUrl:         request.Body.DestinationUrl,
 		EncryptedSigningSecret: encryptedSigningSecret,

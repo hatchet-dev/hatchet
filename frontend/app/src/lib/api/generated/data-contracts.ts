@@ -1634,6 +1634,13 @@ export interface V1OutboundWebhook {
   tenantId: string;
   /** The name of the webhook, unique within the tenant */
   name: string;
+  /**
+   * The ID of the workflow whose task events are sent to the destination URL
+   * @format uuid
+   * @minLength 36
+   * @maxLength 36
+   */
+  workflowId: string;
   /** The events that cause a request to be sent to the destination URL */
   subscriptions: V1OutboundWebhookEventType[];
   /** The URL that requests are sent to */
@@ -1650,6 +1657,13 @@ export interface V1CreateOutboundWebhookRequest {
    * @minLength 1
    */
   name: string;
+  /**
+   * The ID of the workflow whose task events are sent to the destination URL
+   * @format uuid
+   * @minLength 36
+   * @maxLength 36
+   */
+  workflowId: string;
   /**
    * The events that cause a request to be sent to the destination URL
    * @minItems 1
