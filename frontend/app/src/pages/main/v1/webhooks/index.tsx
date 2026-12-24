@@ -102,10 +102,13 @@ function Webhooks() {
   const {
     data: incomingWebhooks,
     isLoading: isIncomingLoading,
-    error,
+    error: incomingError,
   } = useWebhooks();
-  const { data: outboundWebhooks, isLoading: isOutboundLoading } =
-    useOutboundWebhooks();
+  const {
+    data: outboundWebhooks,
+    isLoading: isOutboundLoading,
+    error: outboundError,
+  } = useOutboundWebhooks();
 
   const paramKey = 'webhooks-table';
   const {
@@ -154,7 +157,7 @@ function Webhooks() {
     <DataTable
       columns={webhookColumns}
       data={matchingRows.slice(offset, offset + limit)}
-      error={error}
+      error={incomingError ?? outboundError}
       isLoading={isIncomingLoading || isOutboundLoading}
       getRowId={(row) => row.metadata.id}
       filters={[

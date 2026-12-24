@@ -1,15 +1,17 @@
 import { useCurrentTenantId } from '@/hooks/use-tenant';
 import type { V1CreateOutboundWebhookRequest } from '@/lib/api';
 import api, { queries, V1OutboundWebhookEventType } from '@/lib/api';
+import { useApiError } from '@/lib/hooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
 export const useOutboundWebhooks = () => {
   const queryClient = useQueryClient();
   const { tenantId } = useCurrentTenantId();
+  const { handleApiError } = useApiError();
   const listQuery = queries.v1OutboundWebhooks.list(tenantId);
 
-  const { data, isLoading } = useQuery(listQuery);
+  const { data, isLoading, error } = useQuery(listQuery);
 
   const invalidateList = () =>
     queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
@@ -19,18 +21,21 @@ export const useOutboundWebhooks = () => {
       mutationFn: async (webhook: V1CreateOutboundWebhookRequest) =>
         api.v1OutboundWebhookCreate(tenantId, webhook),
       onSuccess: invalidateList,
+      onError: handleApiError,
     });
 
   const { mutate: deleteOutboundWebhook, isPending: isDeletePending } =
     useMutation({
       mutationFn: async (webhookName: string) =>
-        api.v1OutboundWebhookDelete(tenantId, webhookName),
+        api.v1OutboundWebhookDelete(tenantId, encodeURIComponent(webhookName)),
       onSuccess: invalidateList,
+      onError: handleApiError,
     });
 
   return {
     data: data?.rows ?? [],
     isLoading,
+    error,
     createOutboundWebhook,
     isCreatePending,
     deleteOutboundWebhook,

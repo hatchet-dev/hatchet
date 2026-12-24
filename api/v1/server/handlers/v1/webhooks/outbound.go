@@ -12,6 +12,7 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v1"
+	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator/safeclient"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
@@ -95,6 +96,13 @@ func (w *V1WebhooksService) V1OutboundWebhookCreate(ctx echo.Context, request ge
 		return nil, err
 	}
 
+	w.config.Analytics.Enqueue(
+		ctx.Request().Context(),
+		analytics.OutboundWebhook, analytics.Create,
+		webhook.Name,
+		nil,
+	)
+
 	return gen.V1OutboundWebhookCreate200JSONResponse(transformers.ToV1OutboundWebhook(webhook)), nil
 }
 
@@ -129,6 +137,13 @@ func (w *V1WebhooksService) V1OutboundWebhookDelete(ctx echo.Context, request ge
 	if err != nil {
 		return nil, err
 	}
+
+	w.config.Analytics.Enqueue(
+		ctx.Request().Context(),
+		analytics.OutboundWebhook, analytics.Delete,
+		webhook.Name,
+		nil,
+	)
 
 	return gen.V1OutboundWebhookDelete200JSONResponse(transformers.ToV1OutboundWebhook(webhook)), nil
 }

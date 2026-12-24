@@ -105,6 +105,7 @@ const (
 	OutboundWebhookTaskFailedReasonError             OutboundWebhookTaskFailedReason = "error"
 	OutboundWebhookTaskFailedReasonExecutionTimeout  OutboundWebhookTaskFailedReason = "execution-timed-out"
 	OutboundWebhookTaskFailedReasonSchedulingTimeout OutboundWebhookTaskFailedReason = "scheduling-timed-out"
+	OutboundWebhookTaskFailedReasonMaxReassignments  OutboundWebhookTaskFailedReason = "max-reassignments-reached"
 )
 
 type TaskFailedOutboundWebhookData struct {

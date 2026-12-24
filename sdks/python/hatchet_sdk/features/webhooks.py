@@ -80,7 +80,12 @@ class TaskCompletedWebhookData(TaskWebhookData):
 
 
 class TaskFailedWebhookData(TaskWebhookData):
-    reason: Literal["error", "execution-timed-out", "scheduling-timed-out"]
+    reason: Literal[
+        "error",
+        "execution-timed-out",
+        "scheduling-timed-out",
+        "max-reassignments-reached",
+    ]
 
 
 class TaskCancelledWebhookData(TaskWebhookData):

@@ -12,8 +12,8 @@ Outbound webhooks let Hatchet send an HTTP request to a URL you choose when some
 
 <Callout type="info">
   If you're looking for the opposite direction (an external system sending a
-  request to Hatchet to trigger a workflow), see the [webhooks
-  documentation](/v1/webhooks).
+  request to Hatchet to trigger a workflow), see the{" "}
+  <a href="/v1/webhooks">webhooks documentation</a>.
 </Callout>
 
 ## Creating an outbound webhook
@@ -150,11 +150,12 @@ In addition to the common fields, `data` has:
 
 In addition to the common fields, `data` has a `reason`, which is one of:
 
-| Reason                 | Meaning                                                          |
-| ---------------------- | ---------------------------------------------------------------- |
-| `error`                | The task raised an error                                         |
-| `execution-timed-out`  | The task ran for longer than its execution timeout               |
-| `scheduling-timed-out` | The task wasn't assigned to a worker before its schedule timeout |
+| Reason                      | Meaning                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------- |
+| `error`                     | The task raised an error                                                                    |
+| `execution-timed-out`       | The task ran for longer than its execution timeout                                          |
+| `scheduling-timed-out`      | The task wasn't assigned to a worker before its schedule timeout                            |
+| `max-reassignments-reached` | The task was reassigned too many times, for instance because its workers kept disconnecting |
 
 ```json
 {
