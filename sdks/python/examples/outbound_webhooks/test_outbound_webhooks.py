@@ -7,7 +7,6 @@ from uuid import uuid4
 
 import pytest
 from aiohttp import web
-from pydantic import TypeAdapter
 
 from examples.idempotency.worker import (
     IdempotencyInput,
@@ -25,14 +24,11 @@ from hatchet_sdk import (
     TaskCompletedWebhookPayload,
     TaskFailedWebhookPayload,
     TaskStartedWebhookPayload,
+    outbound_webhook_payload_adapter,
 )
 
 FinishedPayload = (
     TaskCompletedWebhookPayload | TaskFailedWebhookPayload | TaskCancelledWebhookPayload
-)
-
-payload_adapter: TypeAdapter[OutboundWebhookPayload] = TypeAdapter(
-    OutboundWebhookPayload
 )
 
 
@@ -51,7 +47,7 @@ async def webhook_receiver(
         signature_matches.append(
             request.headers.get("X-Hatchet-Signature") == signature
         )
-        await received.put(payload_adapter.validate_json(body))
+        await received.put(outbound_webhook_payload_adapter.validate_json(body))
         return web.Response()
 
     app = web.Application()
@@ -104,7 +100,7 @@ async def receive_started_and_finished(
     while started is None or finished is None:
         payload = await received.get()
 
-        if payload.data.task_id != task_id:
+        if payload.data.task_external_id != task_id:
             continue
 
         if payload.event_type == "task-started":

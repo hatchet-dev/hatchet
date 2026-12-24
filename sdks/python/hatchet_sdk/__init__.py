@@ -72,6 +72,7 @@ from hatchet_sdk.features.webhooks import (
     WebhookHMACAuth,
     WebhookHMACEncoding,
     WebhookSourceName,
+    outbound_webhook_payload_adapter,
 )
 from hatchet_sdk.hatchet import Hatchet
 from hatchet_sdk.runnables.dynamic_dag import DynamicDag, DynamicDagTask
@@ -195,5 +196,6 @@ __all__ = [
     "WorkflowRunTriggerConfig",
     "is_in_hatchet_serialization_context",
     "or_",
+    "outbound_webhook_payload_adapter",
     "remove_null_unicode_character",
 ]
