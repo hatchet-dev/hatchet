@@ -62,11 +62,28 @@ type TaskStartedOutboundWebhookPayload struct {
 }
 
 type OutboundWebhookPayload struct {
-	EventType enums.V1OutboundWebhookEventType `json:"event_type"`
+	EventType enums.V1OutboundWebhookEventType
 
-	// todo: fix linter here
-	TaskCompleted *TaskCompletedOutboundWebhookPayload `json:"data",omitnil,omitempty`
-	TaskStarted   *TaskStartedOutboundWebhookPayload   `json:"data",omitnil,omitempty`
+	TaskCompleted *TaskCompletedOutboundWebhookPayload
+	TaskStarted   *TaskStartedOutboundWebhookPayload
+}
+
+func (p OutboundWebhookPayload) MarshalJSON() ([]byte, error) {
+	var data any
+
+	switch p.EventType {
+	case enums.V1OutboundWebhookEventTypeTaskCompleted:
+		data = p.TaskCompleted
+	case enums.V1OutboundWebhookEventTypeTaskStarted:
+		data = p.TaskStarted
+	default:
+		return nil, fmt.Errorf("unsupported outbound webhook event type: %s", p.EventType)
+	}
+
+	return json.Marshal(struct {
+		EventType enums.V1OutboundWebhookEventType `json:"event_type"`
+		Data      any                              `json:"data"`
+	}{p.EventType, data})
 }
 
 type CreateOutboundWebhookOpts struct {
@@ -168,7 +185,7 @@ func (s *outboundWebhookRepository) SendOutboundWebhooks(ctx context.Context, te
 			}
 
 			eg.Go(func() error {
-				data, err := json.Marshal(event)
+				data, err := event.MarshalJSON()
 
 				if err != nil {
 					return fmt.Errorf("failed to marshal outbound webhook payload: %w", err)
