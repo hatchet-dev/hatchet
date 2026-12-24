@@ -89,7 +89,7 @@ func (p *channelPool) Close() {
 	}
 }
 
-func newChannelPool(ctx context.Context, l *zerolog.Logger, url string, maxChannels int32, queue, role string) (*channelPool, error) {
+func newChannelPool(ctx context.Context, l *zerolog.Logger, url string, maxChannels int32, queue, role string, publisherConfirms bool) (*channelPool, error) {
 	p := &channelPool{
 		l:   l,
 		url: url,
@@ -109,6 +109,14 @@ func newChannelPool(ctx context.Context, l *zerolog.Logger, url string, maxChann
 		if err != nil {
 			l.Error().Msgf("cannot create channel: %v", err)
 			return nil, err
+		}
+
+		if publisherConfirms {
+			if err := ch.Confirm(false); err != nil {
+				_ = ch.Close()
+				l.Error().Msgf("cannot enable publisher confirms on channel: %v", err)
+				return nil, err
+			}
 		}
 
 		return ch, nil

@@ -644,6 +644,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 					cf.MessageQueue.RabbitMQ.CompressionThreshold,
 				),
 				rabbitmq.WithMessageRejection(cf.MessageQueue.RabbitMQ.EnableMessageRejection, cf.MessageQueue.RabbitMQ.MaxDeathCount),
+				rabbitmq.WithPublisherConfirms(cf.MessageQueue.RabbitMQ.PublisherConfirms),
 			)
 
 			if err != nil {

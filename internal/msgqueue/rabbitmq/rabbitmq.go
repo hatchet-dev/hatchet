@@ -33,6 +33,65 @@ const RETRY_RESET_INTERVAL = 30 * time.Second
 // broker requeues a delivery if it isn't acked within this window.
 const consumerTimeout = 5 * time.Minute
 
+// ErrPublishNotConfirmed is returned when publisher confirms are enabled and
+// the broker nacks a publish or closes the channel before confirming it.
+var ErrPublishNotConfirmed = errors.New("message publish not confirmed by broker")
+
+type publisherChannel interface {
+	publish(ctx context.Context, exchange, key string, mandatory, immediate bool, msg amqp.Publishing) error
+	publishConfirm(ctx context.Context, exchange, key string, mandatory, immediate bool, msg amqp.Publishing) (func(context.Context) (bool, error), error)
+}
+
+type amqpChannelPublisher struct {
+	ch *amqp.Channel
+}
+
+func (p amqpChannelPublisher) publish(ctx context.Context, exchange, key string, mandatory, immediate bool, msg amqp.Publishing) error {
+	return p.ch.PublishWithContext(ctx, exchange, key, mandatory, immediate, msg)
+}
+
+func (p amqpChannelPublisher) publishConfirm(ctx context.Context, exchange, key string, mandatory, immediate bool, msg amqp.Publishing) (func(context.Context) (bool, error), error) {
+	dc, err := p.ch.PublishWithDeferredConfirmWithContext(ctx, exchange, key, mandatory, immediate, msg)
+	if err != nil {
+		return nil, err
+	}
+	if dc == nil {
+		return nil, nil
+	}
+	return dc.WaitContext, nil
+}
+
+func publishToChannel(ctx context.Context, ch publisherChannel, queueName string, msg amqp.Publishing, confirm bool) (err error, destroyChannel bool) {
+	if !confirm {
+		// no timeout here on purpose: amqp091-go takes the context as `_` and
+		// clears socket deadlines after the handshake, so a publish is bounded
+		// only by TCP flow control. confirms are off, so a nil error means the
+		// frames were written, not that the broker accepted them
+		if err := ch.publish(ctx, "", queueName, false, false, msg); err != nil {
+			return err, true
+		}
+		return nil, false
+	}
+
+	waitConfirm, err := ch.publishConfirm(ctx, "", queueName, false, false, msg)
+	if err != nil {
+		return err, true
+	}
+	if waitConfirm == nil {
+		return ErrPublishNotConfirmed, true
+	}
+
+	acked, err := waitConfirm(ctx)
+	if err != nil {
+		return fmt.Errorf("failed waiting for publisher confirm: %w", err), true
+	}
+	if !acked {
+		return ErrPublishNotConfirmed, true
+	}
+
+	return nil, false
+}
+
 // MessageQueueImpl implements MessageQueue interface using AMQP.
 type MessageQueueImpl struct {
 	ctx      context.Context
@@ -52,6 +111,7 @@ type MessageQueueImpl struct {
 
 	enableMessageRejection bool
 	maxDeathCount          int
+	publisherConfirms      bool
 }
 
 func (t *MessageQueueImpl) IsReady() bool {
@@ -71,6 +131,7 @@ type MessageQueueImplOpts struct {
 	compressionThreshold   int
 	enableMessageRejection bool
 	maxDeathCount          int
+	publisherConfirms      bool
 }
 
 func defaultMessageQueueImplOpts() *MessageQueueImplOpts {
@@ -144,6 +205,12 @@ func WithMessageRejection(enabled bool, maxDeathCount int) MessageQueueImplOpt {
 	}
 }
 
+func WithPublisherConfirms(enabled bool) MessageQueueImplOpt {
+	return func(opts *MessageQueueImplOpts) {
+		opts.publisherConfirms = enabled
+	}
+}
+
 // New creates a new MessageQueueImpl.
 func New(fs ...MessageQueueImplOpt) (func() error, *MessageQueueImpl, error) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -163,7 +230,7 @@ func New(fs ...MessageQueueImplOpt) (func() error, *MessageQueueImpl, error) {
 		pubMaxChans = 20
 	}
 
-	pubChannelPool, err := newChannelPool(ctx, opts.l, opts.url, pubMaxChans, channelPoolQueueDurable, channelPoolRolePub)
+	pubChannelPool, err := newChannelPool(ctx, opts.l, opts.url, pubMaxChans, channelPoolQueueDurable, channelPoolRolePub, opts.publisherConfirms)
 
 	if err != nil {
 		cancel()
@@ -176,7 +243,7 @@ func New(fs ...MessageQueueImplOpt) (func() error, *MessageQueueImpl, error) {
 		subMaxChans = 100
 	}
 
-	subChannelPool, err := newChannelPool(ctx, opts.l, opts.url, subMaxChans, channelPoolQueueDurable, channelPoolRoleSub)
+	subChannelPool, err := newChannelPool(ctx, opts.l, opts.url, subMaxChans, channelPoolQueueDurable, channelPoolRoleSub, false)
 
 	if err != nil {
 		pubChannelPool.Close()
@@ -199,6 +266,7 @@ func New(fs ...MessageQueueImplOpt) (func() error, *MessageQueueImpl, error) {
 		},
 		enableMessageRejection: opts.enableMessageRejection,
 		maxDeathCount:          opts.maxDeathCount,
+		publisherConfirms:      opts.publisherConfirms,
 	}
 
 	// init the queues in a blocking fashion
@@ -349,6 +417,7 @@ func (t *MessageQueueImpl) pubMessage(ctx context.Context, q msgqueue.Queue, msg
 
 	var pub *amqp.Channel
 	var acquireErr error
+	var destroyChannel bool
 
 	for range PUB_ACQUIRE_CHANNEL_RETRIES {
 		acquireCtx, acquireSpan := telemetry.NewSpan(ctx, "acquire_publish_channel")
@@ -378,7 +447,13 @@ func (t *MessageQueueImpl) pubMessage(ctx context.Context, q msgqueue.Queue, msg
 			continue
 		}
 
-		defer poolCh.Release()
+		defer func() {
+			if destroyChannel || pub.IsClosed() {
+				poolCh.Destroy()
+			} else {
+				poolCh.Release()
+			}
+		}()
 		break
 	}
 
@@ -477,11 +552,7 @@ func (t *MessageQueueImpl) pubMessage(ctx context.Context, q msgqueue.Queue, msg
 
 	pubSpan.SetAttributes(spanAttrs...)
 
-	// no timeout here on purpose: amqp091-go takes the context as `_` and
-	// clears socket deadlines after the handshake, so a publish is bounded
-	// only by TCP flow control. confirms are off, so a nil error means the
-	// frames were written, not that the broker accepted them
-	err = pub.PublishWithContext(ctx, "", q.Name(), false, false, pubMsg)
+	err, destroyChannel = publishToChannel(ctx, amqpChannelPublisher{ch: pub}, q.Name(), pubMsg, t.publisherConfirms)
 
 	// retry failed delivery on the next session
 	if err != nil {

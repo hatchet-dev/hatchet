@@ -396,6 +396,55 @@ func TestRetiredQueueDeletedOnceUnused(t *testing.T) {
 	}
 }
 
+func TestPublisherConfirmsIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	wg := &sync.WaitGroup{}
+	wg.Add(1)
+
+	url := "amqp://user:password@localhost:5672/"
+
+	cleanup, tq, err := New(
+		WithURL(url),
+		WithQos(100),
+		WithDeadLetterBackoff(5*time.Second),
+		WithPublisherConfirms(true),
+	)
+	require.NoError(t, err)
+	require.NotNil(t, tq)
+
+	id, _ := random.Generate(8) // nolint: errcheck
+	staticQueue := msgqueue.NewRandomStaticQueue()
+
+	defer func() {
+		if err := tq.deleteQueue(staticQueue); err != nil {
+			t.Fatalf("error deleting queue: %v", err)
+		}
+
+		if err := cleanup(); err != nil {
+			t.Fatalf("error cleaning up queue: %v", err)
+		}
+	}()
+
+	task, err := msgqueue.NewTenantMessage(testTenantUUID, id, false, true, map[string]interface{}{"key": "confirmed"})
+	require.NoError(t, err)
+
+	preAck := func(receivedMessage *msgqueue.Message) error {
+		defer wg.Done()
+		assert.Equal(t, task.ID, receivedMessage.ID)
+		return nil
+	}
+
+	cleanupQueue, err := tq.Subscribe(staticQueue, preAck, msgqueue.NoOpHook)
+	require.NoError(t, err)
+
+	require.NoError(t, tq.SendMessage(ctx, staticQueue, task))
+
+	wg.Wait()
+	require.NoError(t, cleanupQueue())
+}
+
 // deleteQueue is a helper function for removing durable queues which are used for tests.
 func (t *MessageQueueImpl) deleteQueue(q msgqueue.Queue) error {
 	ctx := context.Background()
