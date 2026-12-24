@@ -36,19 +36,19 @@ func newOutboundWebhookRepository(shared *sharedRepository, cacheDuration time.D
 }
 
 type BaseOutboundWebhookPayload struct {
-	TaskExternalId uuid.UUID
+	TaskExternalId uuid.UUID `json:"id"`
 }
 
 type TaskCompletedOutboundWebhookPayload struct {
 	*BaseOutboundWebhookPayload
-	WorkflowID uuid.UUID
-	WorkerID   uuid.UUID
-	RetryCount int32
+	WorkflowID uuid.UUID `json:"workflow_id"`
+	WorkerID   uuid.UUID `json:"worker_id"`
+	RetryCount int32     `json:"retry_count"`
 }
 
 type OutboundWebhookPayload struct {
-	EventType     enums.V1OutboundWebhookEventType
-	TaskCompleted *TaskCompletedOutboundWebhookPayload
+	EventType     enums.V1OutboundWebhookEventType     `json:"event_type"`
+	TaskCompleted *TaskCompletedOutboundWebhookPayload `json:"data"`
 }
 
 type CreateOutboundWebhookOpts struct {
