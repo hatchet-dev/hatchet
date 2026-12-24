@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import datetime
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request import (
     V1CreateOutboundWebhookRequest,
@@ -57,6 +58,38 @@ WebhookHMACAlgorithm = Literal["SHA1", "SHA256", "SHA512", "MD5"]
 WebhookHMACEncoding = Literal["HEX", "BASE64", "BASE64URL"]
 OutboundWebhookEventType = Literal[
     "task-started", "task-completed", "task-failed", "task-cancelled"
+]
+
+
+class TaskWebhookData(BaseModel):
+    task_id: str
+    workflow_id: str
+    retry_count: int
+
+
+class TaskStartedWebhookData(TaskWebhookData):
+    worker_id: str
+    assigned_at: datetime
+    acked_at: datetime
+
+
+class TaskCompletedWebhookData(TaskWebhookData):
+    pass
+
+
+class TaskStartedWebhookPayload(BaseModel):
+    event_type: Literal["task-started"]
+    data: TaskStartedWebhookData
+
+
+class TaskCompletedWebhookPayload(BaseModel):
+    event_type: Literal["task-completed"]
+    data: TaskCompletedWebhookData
+
+
+OutboundWebhookPayload = Annotated[
+    TaskStartedWebhookPayload | TaskCompletedWebhookPayload,
+    Field(discriminator="event_type"),
 ]
 
 
