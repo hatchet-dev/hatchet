@@ -672,8 +672,10 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
 
-	msgs := msgqueue.JSONConvert[v1.TaskIdInsertedAtRetryCount](payloads)
-	ackedTasks := enumerables.Map(msgs, func(msg *v1.TaskIdInsertedAtRetryCount) v1.TaskIdInsertedAtRetryCount { return *msg })
+	msgs := msgqueue.JSONConvert[tasktypes.AckedTaskPayload](payloads)
+	ackedTasks := enumerables.Map(msgs, func(msg *tasktypes.AckedTaskPayload) v1.TaskIdInsertedAtRetryCount {
+		return msg.TaskIdInsertedAtRetryCount
+	})
 
 	acks, err := tc.repov1.Tasks().MarkTaskRuntimesAcked(ctx, tenantId, ackedTasks)
 
@@ -685,7 +687,7 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 	}
 
 	tc.triggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
-		return enumerables.Map(acks, taskStartedWebhookPayload)
+		return taskStartedWebhookPayloads(acks, msgs)
 	})
 
 	return nil

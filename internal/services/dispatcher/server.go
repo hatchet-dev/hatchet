@@ -1603,7 +1603,11 @@ func (s *DispatcherImpl) handleTaskStarted(inputCtx context.Context, task *sqlcv
 	tenant := inputCtx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
-	ackedMsg, err := tasktypes.AckedTaskMessage(tenantId, task.ID, task.InsertedAt, retryCount)
+	ackedMsg, err := tasktypes.AckedTaskMessage(tenantId, tasktypes.NewAckedTaskPayload(
+		v1.TaskIdInsertedAtRetryCount{Id: task.ID, InsertedAt: task.InsertedAt, RetryCount: retryCount},
+		request.WorkerId,
+		request.EventTimestamp,
+	))
 
 	if err != nil {
 		return nil, err
@@ -1888,7 +1892,7 @@ func (s *DispatcherImpl) handleBatchTaskStarted(
 	}
 
 	payloads := make([]tasktypes.CreateMonitoringEventPayload, 0, len(tasks))
-	ackedTasks := make([]v1.TaskIdInsertedAtRetryCount, 0, len(tasks))
+	ackedTasks := make([]tasktypes.AckedTaskPayload, 0, len(tasks))
 
 	for _, task := range tasks {
 		item, ok := itemsByExternalId[task.ExternalID]
@@ -1909,11 +1913,11 @@ func (s *DispatcherImpl) handleBatchTaskStarted(
 			durableInvocationCount = *count
 		}
 
-		ackedTasks = append(ackedTasks, v1.TaskIdInsertedAtRetryCount{
-			Id:         task.ID,
-			InsertedAt: task.InsertedAt,
-			RetryCount: retryCount,
-		})
+		ackedTasks = append(ackedTasks, tasktypes.NewAckedTaskPayload(
+			v1.TaskIdInsertedAtRetryCount{Id: task.ID, InsertedAt: task.InsertedAt, RetryCount: retryCount},
+			request.WorkerId,
+			request.EventTimestamp,
+		))
 
 		payloads = append(payloads, tasktypes.CreateMonitoringEventPayload{
 			TaskId:                 task.ID,
@@ -1931,13 +1935,7 @@ func (s *DispatcherImpl) handleBatchTaskStarted(
 		return resp, nil
 	}
 
-	ackedMsg, err := msgqueue.NewTenantMessage(
-		tenantId,
-		msgqueue.MsgIDTaskAcked,
-		false,
-		true,
-		ackedTasks...,
-	)
+	ackedMsg, err := tasktypes.AckedTaskMessage(tenantId, ackedTasks...)
 
 	if err != nil {
 		return nil, err

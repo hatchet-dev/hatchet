@@ -96,29 +96,60 @@ func (tc *TasksControllerImpl) publishOutboundWebhookDeliveryTriggers(ctx contex
 	return nil
 }
 
-func taskStartedWebhookPayload(t *sqlcv1.MarkTaskRuntimesAckedRow) v1.OutboundWebhookPayload {
-	var assignedAt *time.Time
-
-	if t.AssignedAt.Valid {
-		assignedAt = &t.AssignedAt.Time
+func taskStartedWebhookPayloads(tasks []*sqlcv1.MarkTaskRuntimesAckedRow, acks []*tasktypes.AckedTaskPayload) []v1.OutboundWebhookPayload {
+	type attempt struct {
+		taskId     int64
+		retryCount int32
 	}
 
-	return v1.OutboundWebhookPayload{
-		EventType:  enums.V1OutboundWebhookEventTypeTaskStarted,
-		WorkflowID: t.WorkflowID,
-		Data: v1.TaskStartedOutboundWebhookData{
-			TaskOutboundWebhookData: v1.TaskOutboundWebhookData{
-				TaskExternalId: t.ExternalID,
-				RetryCount:     t.RetryCount,
-				TaskName:       t.StepReadableID,
-				StepID:         t.StepID,
-				WorkflowRunID:  t.WorkflowRunID,
+	ackByAttempt := make(map[attempt]*tasktypes.AckedTaskPayload, len(acks))
+
+	for _, ack := range acks {
+		ackByAttempt[attempt{taskId: ack.Id, retryCount: ack.RetryCount}] = ack
+	}
+
+	payloads := make([]v1.OutboundWebhookPayload, len(tasks))
+
+	for i, t := range tasks {
+		workerId := t.WorkerID
+		ackedAt := t.AckedAt.Time
+
+		if ack, ok := ackByAttempt[attempt{taskId: t.ID, retryCount: t.RetryCount}]; ok {
+			if ack.WorkerId != nil {
+				workerId = ack.WorkerId
+			}
+
+			if ack.StartedAt != nil {
+				ackedAt = *ack.StartedAt
+			}
+		}
+
+		var assignedAt *time.Time
+
+		if t.AssignedAt.Valid {
+			assignedAtUTC := t.AssignedAt.Time.UTC()
+			assignedAt = &assignedAtUTC
+		}
+
+		payloads[i] = v1.OutboundWebhookPayload{
+			EventType:  enums.V1OutboundWebhookEventTypeTaskStarted,
+			WorkflowID: t.WorkflowID,
+			Data: v1.TaskStartedOutboundWebhookData{
+				TaskOutboundWebhookData: v1.TaskOutboundWebhookData{
+					TaskExternalId: t.ExternalID,
+					RetryCount:     t.RetryCount,
+					TaskName:       t.StepReadableID,
+					StepID:         t.StepID,
+					WorkflowRunID:  t.WorkflowRunID,
+				},
+				WorkerID:   workerId,
+				AckedAt:    ackedAt.UTC(),
+				AssignedAt: assignedAt,
 			},
-			WorkerID:   t.WorkerID,
-			AckedAt:    t.AckedAt.Time,
-			AssignedAt: assignedAt,
-		},
+		}
 	}
+
+	return payloads
 }
 
 func taskFinishedWebhookPayload(t *sqlcv1.ReleaseTasksRow, eventType enums.V1OutboundWebhookEventType) v1.OutboundWebhookPayload {

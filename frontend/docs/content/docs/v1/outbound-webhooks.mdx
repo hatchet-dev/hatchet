@@ -101,13 +101,13 @@ The `data` object always has these fields, regardless of the event type:
 
 In addition to the common fields, `data` has:
 
-| Field         | Type           | Description                                                        |
-| ------------- | -------------- | ------------------------------------------------------------------ |
-| `worker_id`   | string or null | The id of the worker running the task                              |
-| `assigned_at` | string or null | When the task was assigned to the worker, as an RFC 3339 timestamp |
-| `acked_at`    | string         | When the worker acknowledged the task, as an RFC 3339 timestamp    |
+| Field         | Type           | Description                                                               |
+| ------------- | -------------- | ------------------------------------------------------------------------- |
+| `worker_id`   | string or null | The id of the worker running the task                                     |
+| `assigned_at` | string or null | When the task was assigned to the worker, as an RFC 3339 timestamp in UTC |
+| `acked_at`    | string         | When the worker started running the task, as an RFC 3339 timestamp in UTC |
 
-`worker_id` and `assigned_at` can be `null` if the task finishes very quickly, before Hatchet has processed the worker's acknowledgement.
+`assigned_at` can be `null`, for instance if the task finishes very quickly, before Hatchet has processed the worker's acknowledgement.
 
 ```json
 {

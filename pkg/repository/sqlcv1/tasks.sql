@@ -274,6 +274,7 @@ WITH input AS (
 
 -- A task that finishes quickly can have its runtime deleted before its ack is processed, so the tasks don't come from acks.
 SELECT
+    t.id,
     t.external_id,
     t.workflow_id,
     t.workflow_run_id,

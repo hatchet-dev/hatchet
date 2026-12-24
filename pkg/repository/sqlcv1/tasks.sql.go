@@ -3291,6 +3291,7 @@ WITH input AS (
 )
 
 SELECT
+    t.id,
     t.external_id,
     t.workflow_id,
     t.workflow_run_id,
@@ -3319,6 +3320,7 @@ type MarkTaskRuntimesAckedParams struct {
 }
 
 type MarkTaskRuntimesAckedRow struct {
+	ID             int64              `json:"id"`
 	ExternalID     uuid.UUID          `json:"external_id"`
 	WorkflowID     uuid.UUID          `json:"workflow_id"`
 	WorkflowRunID  uuid.UUID          `json:"workflow_run_id"`
@@ -3348,6 +3350,7 @@ func (q *Queries) MarkTaskRuntimesAcked(ctx context.Context, db DBTX, arg MarkTa
 	for rows.Next() {
 		var i MarkTaskRuntimesAckedRow
 		if err := rows.Scan(
+			&i.ID,
 			&i.ExternalID,
 			&i.WorkflowID,
 			&i.WorkflowRunID,
