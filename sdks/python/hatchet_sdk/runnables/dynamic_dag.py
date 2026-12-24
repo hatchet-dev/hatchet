@@ -201,6 +201,13 @@ def dynamic_dag_from_tasks(
     if len(set(task_names)) != len(task_names):
         raise ValueError("a task can only appear once in a dynamic dag")
 
+    for t in tasks:
+        for parent in t.parents:
+            if parent._task.name not in task_names:
+                raise ValueError(
+                    f"task {t.task._task.name!r} has parent {parent._task.name!r}, which is not in the dynamic dag"
+                )
+
     input_validator = tasks[0].task._config.input_validator
 
     request = CreateWorkflowVersionRequest(
