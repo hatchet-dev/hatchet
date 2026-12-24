@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/hashicorp/golang-lru/v2/expirable"
@@ -23,7 +24,8 @@ type outboundWebhookRepository struct {
 
 func newOutboundWebhookRepository(shared *sharedRepository) OutboundWebhookRepository {
 	return &outboundWebhookRepository{
-		sharedRepository: shared,
+		sharedRepository:           shared,
+		tenantIdToOutboundWebhooks: expirable.NewLRU[uuid.UUID, map[string]sqlcv1.V1OutboundWebhook](1000, nil, time.Minute),
 	}
 }
 
