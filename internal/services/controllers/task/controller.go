@@ -768,7 +768,7 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
-	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedWebhookPayload)); err != nil {
+	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedCancelledWebhookPayload)); err != nil {
 		return err
 	}
 
@@ -777,10 +777,10 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 	return nil
 }
 
-func taskCompletedWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+func taskCompletedCancelledWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
 	return v1.OutboundWebhookPayload{
 		EventType: enums.V1OutboundWebhookEventTypeTaskCompleted,
-		TaskCompleted: &v1.TaskCompletedOutboundWebhookPayload{
+		TaskCompleted: &v1.TaskCompletedCancelledOutboundWebhookPayload{
 			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
 				TaskExternalId: t.ExternalID,
 			},
@@ -1133,6 +1133,10 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 		if tenantMetricsEnabled {
 			prometheus.TenantCancelledTasks.WithLabelValues(tenantId.String()).Inc()
 		}
+	}
+
+	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedCancelledWebhookPayload)); err != nil {
+		return err
 	}
 
 	// outerErr accumulates every per-task publish failure above (including the orchestrator
