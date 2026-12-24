@@ -19,6 +19,7 @@ CREATE TABLE v1_outbound_webhook (
 );
 
 ALTER TYPE v1_operator_kind ADD VALUE IF NOT EXISTS 'OUTBOUND_WEBHOOK';
+ALTER TYPE "LimitResource" ADD VALUE IF NOT EXISTS 'OUTBOUND_WEBHOOK';
 -- +goose StatementEnd
 
 -- +goose Down

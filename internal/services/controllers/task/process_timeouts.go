@@ -97,13 +97,9 @@ func (tc *TasksControllerImpl) processTaskTimeouts(ctx context.Context, tenantId
 		}
 	}
 
-	webhookPayloads := enumerables.Map(res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
 		return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonExecutionTimeout)
 	})
-
-	if err := tc.triggerOutboundWebhookDeliveries(ctx, tenantIdUUID, webhookPayloads); err != nil {
-		tc.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId).Msg("could not trigger outbound webhook deliveries for timed out tasks")
-	}
 
 	return shouldContinue, nil
 }

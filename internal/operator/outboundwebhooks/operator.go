@@ -91,10 +91,10 @@ func (o *Operator) deliver(ctx context.Context, action *contracts.AssignedAction
 
 	err := o.webhooks.DeliverOutboundWebhook(ctx, o.TenantId(), payload.Input)
 
-	var destinationErr *repository.OutboundWebhookToSendError
+	var deliveryErr *repository.OutboundWebhookDeliveryError
 
-	if errors.As(err, &destinationErr) {
-		return &operator.TaskError{Message: destinationErr.Message, ShouldNotRetry: !destinationErr.IsRetryable}
+	if errors.As(err, &deliveryErr) {
+		return &operator.TaskError{Message: deliveryErr.Message, ShouldNotRetry: !deliveryErr.IsRetryable}
 	}
 
 	return err

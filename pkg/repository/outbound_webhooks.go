@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,12 +32,12 @@ const (
 	maxConcurrentDeliveriesPerOutboundWebhook = 10
 )
 
-type OutboundWebhookToSendError struct {
+type OutboundWebhookDeliveryError struct {
 	Message     string
 	IsRetryable bool
 }
 
-func (e *OutboundWebhookToSendError) Error() string {
+func (e *OutboundWebhookDeliveryError) Error() string {
 	return e.Message
 }
 
@@ -45,6 +46,7 @@ type OutboundWebhookRepository interface {
 	ListOutboundWebhooks(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.V1OutboundWebhook, error)
 	DeleteOutboundWebhook(ctx context.Context, tenantId uuid.UUID, name string) (*sqlcv1.V1OutboundWebhook, error)
 
+	TenantHasOutboundWebhooks(ctx context.Context, tenantId uuid.UUID) (bool, error)
 	MatchEventsToOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, events []OutboundWebhookPayload) ([]OutboundWebhookToSend, error)
 	DeliverOutboundWebhook(ctx context.Context, tenantId uuid.UUID, delivery OutboundWebhookToSend) error
 
@@ -59,13 +61,13 @@ type outboundWebhookRepository struct {
 	enc    encryption.EncryptionService
 	sender *safeclient.Sender
 
-	tenantIdToOutboundWebhooks *expirable.LRU[uuid.UUID, []outboundWebhookWithSecret]
+	tenantIdToOutboundWebhooks *expirable.LRU[uuid.UUID, []cachedOutboundWebhook]
 }
 
-type outboundWebhookWithSecret struct {
+type cachedOutboundWebhook struct {
 	*sqlcv1.V1OutboundWebhook
 
-	decryptedSigningSecret string
+	decryptSigningSecret func() (string, error)
 }
 
 // ConfigureOutboundWebhookSending installs the service that decrypts signing secrets and the client that sends
@@ -85,17 +87,13 @@ func newOutboundWebhookRepository(shared *sharedRepository, workflows WorkflowRe
 	return &outboundWebhookRepository{
 		sharedRepository:           shared,
 		workflows:                  workflows,
-		tenantIdToOutboundWebhooks: expirable.NewLRU[uuid.UUID, []outboundWebhookWithSecret](1000, nil, cacheDuration),
+		tenantIdToOutboundWebhooks: expirable.NewLRU[uuid.UUID, []cachedOutboundWebhook](1000, nil, cacheDuration),
 	}
 }
 
-type BaseOutboundWebhookPayload struct {
+type TaskOutboundWebhookData struct {
 	TaskExternalId uuid.UUID `json:"task_id"`
 	RetryCount     int32     `json:"retry_count"`
-}
-
-type TaskFinishedOutboundWebhookPayload struct {
-	*BaseOutboundWebhookPayload
 }
 
 type OutboundWebhookTaskFailedReason string
@@ -106,13 +104,13 @@ const (
 	OutboundWebhookTaskFailedReasonSchedulingTimeout OutboundWebhookTaskFailedReason = "scheduling-timed-out"
 )
 
-type TaskFailedOutboundWebhookPayload struct {
-	*BaseOutboundWebhookPayload
+type TaskFailedOutboundWebhookData struct {
+	TaskOutboundWebhookData
 	Reason OutboundWebhookTaskFailedReason `json:"reason"`
 }
 
-type TaskStartedOutboundWebhookPayload struct {
-	*BaseOutboundWebhookPayload
+type TaskStartedOutboundWebhookData struct {
+	TaskOutboundWebhookData
 	WorkerID   *uuid.UUID `json:"worker_id"`
 	AckedAt    time.Time  `json:"acked_at"`
 	AssignedAt *time.Time `json:"assigned_at"`
@@ -121,10 +119,7 @@ type TaskStartedOutboundWebhookPayload struct {
 type OutboundWebhookPayload struct {
 	EventType  enums.V1OutboundWebhookEventType `json:"event_type"`
 	WorkflowID uuid.UUID                        `json:"workflow_id"`
-
-	TaskStarted  *TaskStartedOutboundWebhookPayload  `json:"task_started,omitempty"`
-	TaskFinished *TaskFinishedOutboundWebhookPayload `json:"task_finished,omitempty"`
-	TaskFailed   *TaskFailedOutboundWebhookPayload   `json:"task_failed,omitempty"`
+	Data       any                              `json:"data"`
 }
 
 type OutboundWebhookToSend struct {
@@ -133,25 +128,10 @@ type OutboundWebhookToSend struct {
 }
 
 func (p OutboundWebhookPayload) toRequestBody(sentAtUnixSeconds int64) ([]byte, error) {
-	var data any
-
-	switch p.EventType {
-	case enums.V1OutboundWebhookEventTypeTaskCompleted, enums.V1OutboundWebhookEventTypeTaskCancelled:
-		data = p.TaskFinished
-	case enums.V1OutboundWebhookEventTypeTaskFailed:
-		data = p.TaskFailed
-	case enums.V1OutboundWebhookEventTypeTaskStarted:
-		data = p.TaskStarted
-	default:
-		return nil, fmt.Errorf("unsupported outbound webhook event type: %s", p.EventType)
-	}
-
 	return json.Marshal(struct {
-		EventType            enums.V1OutboundWebhookEventType `json:"event_type"`
-		TimestampUnixSeconds int64                            `json:"timestamp_unix_seconds"`
-		WorkflowID           uuid.UUID                        `json:"workflow_id"`
-		Data                 any                              `json:"data"`
-	}{p.EventType, sentAtUnixSeconds, p.WorkflowID, data})
+		OutboundWebhookPayload
+		TimestampUnixSeconds int64 `json:"timestamp_unix_seconds"`
+	}{p, sentAtUnixSeconds})
 }
 
 type CreateOutboundWebhookOpts struct {
@@ -164,10 +144,6 @@ type CreateOutboundWebhookOpts struct {
 
 func (w *outboundWebhookRepository) CreateOutboundWebhook(ctx context.Context, tenantId uuid.UUID, opts CreateOutboundWebhookOpts) (*sqlcv1.V1OutboundWebhook, error) {
 	if err := w.v.Validate(opts); err != nil {
-		return nil, err
-	}
-
-	if err := w.PutOutboundWebhookWorkflow(ctx, tenantId); err != nil {
 		return nil, err
 	}
 
@@ -265,18 +241,11 @@ func (w *outboundWebhookRepository) DeleteOutboundWebhook(ctx context.Context, t
 	return webhook, nil
 }
 
-// getOutboundWebhooksWithSecrets caches the decrypted secrets because decrypting with Cloud KMS is a network call,
-// which is too expensive to make for every event. Webhooks created or deleted through another process are not seen
-// until the cache entry expires.
-func (w *outboundWebhookRepository) getOutboundWebhooksWithSecrets(ctx context.Context, tenantId uuid.UUID) ([]outboundWebhookWithSecret, error) {
+func (w *outboundWebhookRepository) getCachedOutboundWebhooks(ctx context.Context, tenantId uuid.UUID) ([]cachedOutboundWebhook, error) {
 	cached, ok := w.tenantIdToOutboundWebhooks.Get(tenantId)
 
 	if ok {
 		return cached, nil
-	}
-
-	if w.enc == nil {
-		return nil, fmt.Errorf("outbound webhook sending is not configured")
 	}
 
 	webhooks, err := w.ListOutboundWebhooks(ctx, tenantId)
@@ -285,26 +254,28 @@ func (w *outboundWebhookRepository) getOutboundWebhooksWithSecrets(ctx context.C
 		return nil, fmt.Errorf("failed to list outbound webhooks: %w", err)
 	}
 
-	webhooksWithSecrets := make([]outboundWebhookWithSecret, 0, len(webhooks))
+	cached = make([]cachedOutboundWebhook, len(webhooks))
 
-	for _, webhook := range webhooks {
-		secret, err := w.enc.Decrypt(webhook.EncryptedSigningSecret, OutboundWebhookSigningSecretDataId)
+	for i, webhook := range webhooks {
+		cached[i] = cachedOutboundWebhook{
+			V1OutboundWebhook: webhook,
+			decryptSigningSecret: sync.OnceValues(func() (string, error) {
+				secret, err := w.enc.Decrypt(webhook.EncryptedSigningSecret, OutboundWebhookSigningSecretDataId)
 
-		if err != nil {
-			// returning an error would redeliver the task message, which can't fix a secret that doesn't decrypt
-			w.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId.String()).Str("webhook", webhook.Name).Msg("skipping outbound webhook because its signing secret could not be decrypted")
-			continue
+				return string(secret), err
+			}),
 		}
-
-		webhooksWithSecrets = append(webhooksWithSecrets, outboundWebhookWithSecret{
-			V1OutboundWebhook:      webhook,
-			decryptedSigningSecret: string(secret),
-		})
 	}
 
-	w.tenantIdToOutboundWebhooks.Add(tenantId, webhooksWithSecrets)
+	w.tenantIdToOutboundWebhooks.Add(tenantId, cached)
 
-	return webhooksWithSecrets, nil
+	return cached, nil
+}
+
+func (w *outboundWebhookRepository) TenantHasOutboundWebhooks(ctx context.Context, tenantId uuid.UUID) (bool, error) {
+	webhooks, err := w.getCachedOutboundWebhooks(ctx, tenantId)
+
+	return len(webhooks) > 0, err
 }
 
 func (w *outboundWebhookRepository) MatchEventsToOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, events []OutboundWebhookPayload) ([]OutboundWebhookToSend, error) {
@@ -312,7 +283,7 @@ func (w *outboundWebhookRepository) MatchEventsToOutboundWebhooks(ctx context.Co
 		return nil, nil
 	}
 
-	webhooks, err := w.getOutboundWebhooksWithSecrets(ctx, tenantId)
+	webhooks, err := w.getCachedOutboundWebhooks(ctx, tenantId)
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up outbound webhooks: %w", err)
@@ -333,10 +304,10 @@ func (w *outboundWebhookRepository) MatchEventsToOutboundWebhooks(ctx context.Co
 	return toSend, nil
 }
 
-func (w *outboundWebhookRepository) getOutboundWebhookWithSecret(ctx context.Context, tenantId uuid.UUID, name string) (*outboundWebhookWithSecret, error) {
-	hasName := func(webhook outboundWebhookWithSecret) bool { return webhook.Name == name }
+func (w *outboundWebhookRepository) getCachedOutboundWebhook(ctx context.Context, tenantId uuid.UUID, name string) (*cachedOutboundWebhook, error) {
+	hasName := func(webhook cachedOutboundWebhook) bool { return webhook.Name == name }
 
-	webhooks, err := w.getOutboundWebhooksWithSecrets(ctx, tenantId)
+	webhooks, err := w.getCachedOutboundWebhooks(ctx, tenantId)
 
 	if err != nil {
 		return nil, err
@@ -348,7 +319,7 @@ func (w *outboundWebhookRepository) getOutboundWebhookWithSecret(ctx context.Con
 
 	w.tenantIdToOutboundWebhooks.Remove(tenantId)
 
-	webhooks, err = w.getOutboundWebhooksWithSecrets(ctx, tenantId)
+	webhooks, err = w.getCachedOutboundWebhooks(ctx, tenantId)
 
 	if err != nil {
 		return nil, err
@@ -367,7 +338,11 @@ func (w *outboundWebhookRepository) DeliverOutboundWebhook(ctx context.Context, 
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
 
-	webhook, err := w.getOutboundWebhookWithSecret(ctx, tenantId, delivery.WebhookName)
+	if w.enc == nil || w.sender == nil {
+		return fmt.Errorf("outbound webhook sending is not configured")
+	}
+
+	webhook, err := w.getCachedOutboundWebhook(ctx, tenantId, delivery.WebhookName)
 
 	if err != nil {
 		return fmt.Errorf("failed to look up outbound webhook: %w", err)
@@ -384,7 +359,15 @@ func (w *outboundWebhookRepository) DeliverOutboundWebhook(ctx context.Context, 
 		return fmt.Errorf("failed to marshal outbound webhook payload: %w", err)
 	}
 
-	signature, err := contract.Sign(string(body), webhook.decryptedSigningSecret)
+	signingSecret, err := webhook.decryptSigningSecret()
+
+	if err != nil {
+		w.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId.String()).Str("webhook", webhook.Name).Msg("could not decrypt outbound webhook signing secret")
+
+		return &OutboundWebhookDeliveryError{Message: "the signing secret could not be decrypted"}
+	}
+
+	signature, err := contract.Sign(string(body), signingSecret)
 
 	if err != nil {
 		return fmt.Errorf("failed to sign outbound webhook payload: %w", err)
@@ -407,14 +390,14 @@ func (w *outboundWebhookRepository) DeliverOutboundWebhook(ctx context.Context, 
 	case errors.Is(err, safeclient.ErrResponseTooLarge):
 		return nil
 	case errors.Is(err, safeclient.ErrBlockedDestination), errors.Is(err, safeclient.ErrBadScheme), errors.Is(err, safeclient.ErrBadPort):
-		return &OutboundWebhookToSendError{Message: "sending requests to this destination is not allowed"}
+		return &OutboundWebhookDeliveryError{Message: "sending requests to this destination is not allowed"}
 	case ctx.Err() == nil && deliverCtx.Err() != nil:
-		return &OutboundWebhookToSendError{
+		return &OutboundWebhookDeliveryError{
 			Message:     fmt.Sprintf("destination did not respond within %s", outboundWebhookRequestTimeout),
 			IsRetryable: true,
 		}
 	case errors.As(err, &endpointErr):
-		return &OutboundWebhookToSendError{Message: endpointErr.Error(), IsRetryable: true}
+		return &OutboundWebhookDeliveryError{Message: endpointErr.Error(), IsRetryable: true}
 	default:
 		return err
 	}
@@ -425,7 +408,7 @@ func deliveryErrorForStatusCode(statusCode int) error {
 		return nil
 	}
 
-	return &OutboundWebhookToSendError{
+	return &OutboundWebhookDeliveryError{
 		Message:     fmt.Sprintf("destination responded with status code %d", statusCode),
 		IsRetryable: statusCode >= 500 || statusCode == http.StatusRequestTimeout || statusCode == http.StatusTooManyRequests,
 	}

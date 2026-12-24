@@ -1206,6 +1206,9 @@ func BindAllEnv(v *viper.Viper) {
 
 	_ = v.BindEnv("runtime.limits.defaultIncomingWebhookLimit", "SERVER_LIMITS_DEFAULT_INCOMING_WEBHOOK_LIMIT")
 
+	_ = v.BindEnv("runtime.limits.defaultOutboundWebhookLimit", "SERVER_LIMITS_DEFAULT_OUTBOUND_WEBHOOK_LIMIT")
+	_ = v.BindEnv("runtime.limits.defaultOutboundWebhookAlarmLimit", "SERVER_LIMITS_DEFAULT_OUTBOUND_WEBHOOK_ALARM_LIMIT")
+
 	_ = v.BindEnv("runtime.limits.defaultStreamTopicLimit", "SERVER_LIMITS_DEFAULT_STREAM_TOPIC_LIMIT")
 	_ = v.BindEnv("runtime.limits.defaultStreamTopicAlarmLimit", "SERVER_LIMITS_DEFAULT_STREAM_TOPIC_ALARM_LIMIT")
 

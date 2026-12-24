@@ -190,6 +190,7 @@ export const CreateOutboundWebhookModal = ({
             <Input
               data-1p-ignore
               id="outbound-signing-secret"
+              type="password"
               placeholder="At least 32 characters"
               {...register('signingSecret')}
             />
