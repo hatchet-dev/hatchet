@@ -51,15 +51,13 @@ async def test_otel_spans_created_on_task_run(
     message = "Hello, OpenTelemetry!"
     HatchetInstrumentor().instrument()
 
-    ref = await otel_simple_task.aio_run(
+    _, workflow_run_id = await otel_simple_task.aio_run(
         input=SimpleOtelTaskInput(message=message),
         additional_metadata={"test_run_id": test_run_id},
-        wait_for_result=False,
+        return_workflow_run_id=True,
     )
 
-    await ref.aio_result()
-
-    spans = await poll_for_trace(hatchet, ref.workflow_run_id)
+    spans = await poll_for_trace(hatchet, workflow_run_id)
 
     assert (
         len({s.trace_id for s in spans}) == 1
@@ -97,8 +95,8 @@ async def test_otel_spans_created_on_task_run(
     assert attrs
 
     assert attrs.get("hatchet.tenant_id") == hatchet.config.tenant_id
-    assert attrs.get("hatchet.workflow_run_id") == ref.workflow_run_id
-    assert attrs.get("hatchet.step_run_id") == ref.workflow_run_id
+    assert attrs.get("hatchet.workflow_run_id") == workflow_run_id
+    assert attrs.get("hatchet.step_run_id") == workflow_run_id
     assert (
         hatchet.config.apply_namespace(attrs.get("hatchet.step_name"))
         == otel_simple_task.name
@@ -229,10 +227,9 @@ async def test_otel_spans_on_event_triggered_run(
 async def test_otel_spans_on_dag_run(hatchet: Hatchet) -> None:
     HatchetInstrumentor().instrument()
 
-    ref = await otel_workflow.aio_run(wait_for_result=False)
-    await ref.aio_result()
+    _, workflow_run_id = await otel_workflow.aio_run(return_workflow_run_id=True)
 
-    spans = await poll_for_trace(hatchet, ref.workflow_run_id, min_spans=4)
+    spans = await poll_for_trace(hatchet, workflow_run_id, min_spans=4)
 
     assert (
         len({s.trace_id for s in spans}) == 1
@@ -299,9 +296,7 @@ async def test_otel_spans_on_dag_run(hatchet: Hatchet) -> None:
 
     for span in sdk_spans:
         assert span.span_attributes is not None
-        assert (
-            span.span_attributes.get("hatchet.workflow_run_id") == ref.workflow_run_id
-        )
+        assert span.span_attributes.get("hatchet.workflow_run_id") == workflow_run_id
 
     user_span_names = {s.span_name for s in spans}
     assert "http.request" in user_span_names
@@ -339,15 +334,13 @@ async def test_otel_spans_on_child_spawn(hatchet: Hatchet, test_run_id: str) -> 
     HatchetInstrumentor().instrument()
     message = "spawn-test"
 
-    ref = await otel_spawn_parent.aio_run(
+    _, workflow_run_id = await otel_spawn_parent.aio_run(
         input=SimpleOtelTaskInput(message=message),
         additional_metadata={"test_run_id": test_run_id},
-        wait_for_result=False,
+        return_workflow_run_id=True,
     )
 
-    await ref.aio_result()
-
-    spans = await poll_for_trace(hatchet, ref.workflow_run_id)
+    spans = await poll_for_trace(hatchet, workflow_run_id)
 
     assert len(spans) == 12, """
         12 spans:

@@ -76,12 +76,11 @@ async def test_idempotency_status_based(
         time() - start < 10
     ), "The task should have completed within the TTL window so we can test that the status-based idempotency is working."
 
-    ref2 = await idempotent_status_based_task.aio_run(
+    res2, run_id_2 = await idempotent_status_based_task.aio_run(
         input=IdempotencyInput(id=test_run_id),
-        wait_for_result=False,
+        return_workflow_run_id=True,
         additional_metadata={"test_run_id": test_run_id},
     )
-    res2 = await ref2.aio_result()
 
     assert (
         res1 == res2
@@ -98,7 +97,7 @@ async def test_idempotency_status_based(
     assert len(runs) == 2
     assert {r.id for r in runs} == {
         ref1.workflow_run_id,
-        ref2.workflow_run_id,
+        run_id_2,
     }
 
     result1 = await ref1.aio_result()
@@ -452,14 +451,13 @@ async def test_idempotency_status_based_key_released_immediately_on_success_afte
     details = await hatchet.runs.aio_get_details(ref1.workflow_run_id)
     assert details.status == "COMPLETED"
 
-    ref2 = await idempotent_status_based_task_with_retries.aio_run(
+    result2, run_id_2 = await idempotent_status_based_task_with_retries.aio_run(
         input=IdempotencyInput(id=test_run_id, desired_status="success"),
-        wait_for_result=False,
+        return_workflow_run_id=True,
         additional_metadata={"test_run_id": test_run_id},
     )
-    assert ref2.workflow_run_id != ref1.workflow_run_id
+    assert run_id_2 != ref1.workflow_run_id
 
-    result2 = await ref2.aio_result()
     assert "hello" in result2["result"].lower()
 
 

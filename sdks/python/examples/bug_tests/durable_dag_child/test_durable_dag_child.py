@@ -25,10 +25,9 @@ def spawned_run_ids(details: WorkflowRunDetail) -> set[str]:
 async def run_dag_to_completion(
     hatchet: Hatchet, workflow: Workflow[None], expected_steps: set[str]
 ) -> WorkflowRunDetail:
-    ref = await workflow.aio_run(wait_for_result=False)
-    await ref.aio_result()
+    _, workflow_run_id = await workflow.aio_run(return_workflow_run_id=True)
 
-    details = await wait_for_run_done(hatchet, ref.workflow_run_id)
+    details = await wait_for_run_done(hatchet, workflow_run_id)
 
     assert details.status == "COMPLETED"
     assert set(details.task_runs.keys()) == expected_steps

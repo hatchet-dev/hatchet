@@ -7,12 +7,7 @@ from hatchet_sdk import Hatchet
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_run(hatchet: Hatchet) -> None:
-    ref = await parent_wf.aio_run(
-        ParentInput(n=2),
-        wait_for_result=False,
-    )
-
-    result = await ref.aio_result()
+    result = await parent_wf.aio_run(ParentInput(n=2))
 
     assert len(result["spawn"]["results"]) == 2
 
@@ -21,17 +16,15 @@ async def test_run(hatchet: Hatchet) -> None:
 async def test_additional_metadata_propagation(
     hatchet: Hatchet, test_run_id: str
 ) -> None:
-    ref = await parent_wf.aio_run(
+    _, workflow_run_id = await parent_wf.aio_run(
         ParentInput(n=2),
         additional_metadata={"test_run_id": test_run_id},
-        wait_for_result=False,
+        return_workflow_run_id=True,
     )
-
-    await ref.aio_result()
 
     runs = await wait_for_child_runs(
         hatchet,
-        ref.workflow_run_id,
+        workflow_run_id,
         additional_metadata={"test_run_id": test_run_id},
     )
 

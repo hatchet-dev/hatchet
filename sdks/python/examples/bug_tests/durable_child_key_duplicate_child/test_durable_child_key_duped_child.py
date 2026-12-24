@@ -10,13 +10,11 @@ from hatchet_sdk import Hatchet
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_child_key_duplicate_bug_all_duped(hatchet: Hatchet) -> None:
-    res = await durable_parent_child_key_bug.aio_run(
-        input=Input(scenario="all_duped"), wait_for_result=False
+    _, workflow_run_id = await durable_parent_child_key_bug.aio_run(
+        input=Input(scenario="all_duped"), return_workflow_run_id=True
     )
 
-    await res.aio_result()
-
-    runs = await wait_for_child_runs(hatchet, res.workflow_run_id)
+    runs = await wait_for_child_runs(hatchet, workflow_run_id)
 
     assert len(runs) == 1, "should only have one child since the `child_key` is set"
 
@@ -27,13 +25,11 @@ async def test_durable_child_key_duplicate_bug_all_duped(hatchet: Hatchet) -> No
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_child_key_duplicate_bug_second_unique(hatchet: Hatchet) -> None:
-    res = await durable_parent_child_key_bug.aio_run(
-        input=Input(scenario="second_unique"), wait_for_result=False
+    _, workflow_run_id = await durable_parent_child_key_bug.aio_run(
+        input=Input(scenario="second_unique"), return_workflow_run_id=True
     )
 
-    await res.aio_result()
-
-    runs = await wait_for_child_runs(hatchet, res.workflow_run_id, min_count=2)
+    runs = await wait_for_child_runs(hatchet, workflow_run_id, min_count=2)
 
     assert (
         len(runs) == 2
@@ -51,13 +47,11 @@ async def test_durable_child_key_duplicate_bug_second_unique(hatchet: Hatchet) -
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_child_key_duplicate_bug_third_unique(hatchet: Hatchet) -> None:
-    res = await durable_parent_child_key_bug.aio_run(
-        input=Input(scenario="third_unique"), wait_for_result=False
+    _, workflow_run_id = await durable_parent_child_key_bug.aio_run(
+        input=Input(scenario="third_unique"), return_workflow_run_id=True
     )
 
-    await res.aio_result()
-
-    runs = await wait_for_child_runs(hatchet, res.workflow_run_id, min_count=2)
+    runs = await wait_for_child_runs(hatchet, workflow_run_id, min_count=2)
 
     assert (
         len(runs) == 2

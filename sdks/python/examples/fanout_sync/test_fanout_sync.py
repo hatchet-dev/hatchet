@@ -17,18 +17,16 @@ def test_run() -> None:
 async def test_additional_metadata_propagation_sync(
     hatchet: Hatchet, test_run_id: str
 ) -> None:
-    ref = await sync_fanout_parent.aio_run(
+    _, workflow_run_id = await sync_fanout_parent.aio_run(
         ParentInput(n=2),
         additional_metadata={"test_run_id": test_run_id},
-        wait_for_result=False,
+        return_workflow_run_id=True,
     )
-
-    await ref.aio_result()
 
     runs = await poll_for_runs(
         hatchet,
         expected_count=1,
-        parent_task_run_id=ref.workflow_run_id,
+        parent_task_run_id=workflow_run_id,
         additional_metadata={"test_run_id": test_run_id},
     )
 

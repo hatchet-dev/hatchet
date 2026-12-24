@@ -975,12 +975,27 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         input: TWorkflowInput = ...,
         *,
         wait_for_result: Literal[True] = True,
+        return_workflow_run_id: Literal[False] = False,
         child_key: str | None = None,
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         sticky: bool = False,
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
     ) -> dict[str, Any]: ...
+
+    @overload
+    def run(
+        self,
+        input: TWorkflowInput = ...,
+        *,
+        wait_for_result: Literal[True] = True,
+        return_workflow_run_id: Literal[True],
+        child_key: str | None = None,
+        additional_metadata: JSONSerializableMapping | None = None,
+        priority: Priority | None = None,
+        sticky: bool = False,
+        desired_worker_labels: list[DesiredWorkerLabel] | None = None,
+    ) -> tuple[dict[str, Any], str]: ...
 
     @overload
     def run(
@@ -1000,12 +1015,13 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         input: TWorkflowInput = cast("TWorkflowInput", None),
         *,
         wait_for_result: bool = True,
+        return_workflow_run_id: bool = False,
         child_key: str | None = None,
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         sticky: bool = False,
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
-    ) -> WorkflowRunRef | dict[str, Any]:
+    ) -> WorkflowRunRef | dict[str, Any] | tuple[dict[str, Any], str]:
         """
         Run the workflow synchronously and wait for it to complete.
 
@@ -1013,13 +1029,14 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
 
         :param input: The input data for the workflow, must match the workflow's input type.
         :param wait_for_result: If True, block until completion and return the result. If False, return a WorkflowRunRef immediately.
+        :param return_workflow_run_id: If True, return a tuple of the result and the workflow run's ID. Can't be combined with `wait_for_result=False`, since the returned ref already has the ID.
         :param child_key: An optional key for deduplicating child workflow runs.
         :param additional_metadata: Additional metadata to attach to the workflow run.
         :param priority: The priority of the workflow run.
         :param sticky: Whether to run the workflow on the same worker as the task that triggers it.
         :param desired_worker_labels: A list of desired worker labels for worker affinity.
 
-        :returns: The result of the workflow execution as a dictionary, or a WorkflowRunRef if wait_for_result is False.
+        :returns: The result of the workflow execution as a dictionary, a tuple of that result and the workflow run ID if return_workflow_run_id is True, or a WorkflowRunRef if wait_for_result is False.
         """
 
         ref = self._client._admin_client.run_workflow(
@@ -1037,7 +1054,9 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         if not wait_for_result:
             return ref
 
-        return ref.result()
+        result = ref.result()
+
+        return (result, ref.workflow_run_id) if return_workflow_run_id else result
 
     @overload
     async def aio_run(
@@ -1045,12 +1064,27 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         input: TWorkflowInput = ...,
         *,
         wait_for_result: Literal[True] = True,
+        return_workflow_run_id: Literal[False] = False,
         child_key: str | None = None,
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         sticky: bool = False,
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
     ) -> dict[str, Any]: ...
+
+    @overload
+    async def aio_run(
+        self,
+        input: TWorkflowInput = ...,
+        *,
+        wait_for_result: Literal[True] = True,
+        return_workflow_run_id: Literal[True],
+        child_key: str | None = None,
+        additional_metadata: JSONSerializableMapping | None = None,
+        priority: Priority | None = None,
+        sticky: bool = False,
+        desired_worker_labels: list[DesiredWorkerLabel] | None = None,
+    ) -> tuple[dict[str, Any], str]: ...
 
     @overload
     async def aio_run(
@@ -1070,12 +1104,13 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         input: TWorkflowInput = cast("TWorkflowInput", None),
         *,
         wait_for_result: bool = True,
+        return_workflow_run_id: bool = False,
         child_key: str | None = None,
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         sticky: bool = False,
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
-    ) -> WorkflowRunRef | dict[str, Any]:
+    ) -> WorkflowRunRef | dict[str, Any] | tuple[dict[str, Any], str]:
         """
         Run the workflow asynchronously and wait for it to complete.
 
@@ -1083,13 +1118,14 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
 
         :param input: The input data for the workflow, must match the workflow's input type.
         :param wait_for_result: If True, await completion and return the result. If False, return a WorkflowRunRef immediately.
+        :param return_workflow_run_id: If True, return a tuple of the result and the workflow run's ID. Can't be combined with `wait_for_result=False`, since the returned ref already has the ID.
         :param child_key: An optional key for deduplicating child workflow runs.
         :param additional_metadata: Additional metadata to attach to the workflow run.
         :param priority: The priority of the workflow run.
         :param sticky: Whether to run the workflow on the same worker as the task that triggers it.
         :param desired_worker_labels: A list of desired worker labels for worker affinity.
 
-        :returns: The result of the workflow execution as a dictionary, or a WorkflowRunRef if wait_for_result is False.
+        :returns: The result of the workflow execution as a dictionary, a tuple of that result and the workflow run ID if return_workflow_run_id is True, or a WorkflowRunRef if wait_for_result is False.
 
         :raises RuntimeError: If the workflow is triggered within a durable context that supports durable eviction but fails to spawn a durable child workflow.
         """
@@ -1122,10 +1158,16 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
                     durable_spawn_result.workflow_run_external_id
                 )
 
-            return await durable_ctx._aio_result_for_spawned_child(
+            result = await durable_ctx._aio_result_for_spawned_child(
                 node_id=durable_spawn_result.node_id,
                 branch_id=durable_spawn_result.branch_id,
                 workflow_name=durable_spawn_result.workflow_name,
+            )
+
+            return (
+                (result, durable_spawn_result.workflow_run_external_id)
+                if return_workflow_run_id
+                else result
             )
 
         ref = await self._client._admin_client.aio_run_workflow(
@@ -1137,7 +1179,9 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         if not wait_for_result:
             return ref
 
-        return await ref.aio_result()
+        result = await ref.aio_result()
+
+        return (result, ref.workflow_run_id) if return_workflow_run_id else result
 
     def _get_result(
         self, ref: WorkflowRunRef, return_exceptions: bool
@@ -2020,12 +2064,27 @@ class Standalone(BaseWorkflow[TWorkflowInput], Generic[TWorkflowInput, R]):
         input: TWorkflowInput = ...,
         *,
         wait_for_result: Literal[True] = True,
+        return_workflow_run_id: Literal[False] = False,
         child_key: str | None = None,
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         sticky: bool = False,
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
     ) -> R: ...
+
+    @overload
+    def run(
+        self,
+        input: TWorkflowInput = ...,
+        *,
+        wait_for_result: Literal[True] = True,
+        return_workflow_run_id: Literal[True],
+        child_key: str | None = None,
+        additional_metadata: JSONSerializableMapping | None = None,
+        priority: Priority | None = None,
+        sticky: bool = False,
+        desired_worker_labels: list[DesiredWorkerLabel] | None = None,
+    ) -> tuple[R, str]: ...
 
     @overload
     def run(
@@ -2045,12 +2104,13 @@ class Standalone(BaseWorkflow[TWorkflowInput], Generic[TWorkflowInput, R]):
         input: TWorkflowInput = cast("TWorkflowInput", None),
         *,
         wait_for_result: bool = True,
+        return_workflow_run_id: bool = False,
         child_key: str | None = None,
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         sticky: bool = False,
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
-    ) -> TaskRunRef[TWorkflowInput, R] | R:
+    ) -> TaskRunRef[TWorkflowInput, R] | R | tuple[R, str]:
         """
         Run the workflow synchronously and wait for it to complete.
 
@@ -2058,13 +2118,14 @@ class Standalone(BaseWorkflow[TWorkflowInput], Generic[TWorkflowInput, R]):
 
         :param input: The input data for the workflow.
         :param wait_for_result: If True, block until completion and return the result. If False, return a TaskRunRef immediately.
+        :param return_workflow_run_id: If True, return a tuple of the result and the workflow run's ID. Can't be combined with `wait_for_result=False`, since the returned ref already has the ID.
         :param child_key: An optional key for deduplicating child workflow runs.
         :param additional_metadata: Additional metadata to attach to the workflow run.
         :param priority: The priority of the workflow run.
         :param sticky: Whether to run the workflow on the same worker as the task that triggers it.
         :param desired_worker_labels: A list of desired worker labels for worker affinity.
 
-        :returns: The extracted result of the workflow execution, or a TaskRunRef if wait_for_result is False.
+        :returns: The extracted result of the workflow execution, a tuple of that result and the workflow run ID if return_workflow_run_id is True, or a TaskRunRef if wait_for_result is False.
         """
         if not wait_for_result:
             ref = self._workflow.run(
@@ -2078,17 +2139,19 @@ class Standalone(BaseWorkflow[TWorkflowInput], Generic[TWorkflowInput, R]):
             )
             return TaskRunRef[TWorkflowInput, R](self, ref)
 
-        return self._extract_result(
-            self._workflow.run(
-                input,
-                wait_for_result=True,
-                child_key=child_key,
-                additional_metadata=additional_metadata,
-                priority=priority,
-                sticky=sticky,
-                desired_worker_labels=desired_worker_labels,
-            )
+        raw_result, workflow_run_id = self._workflow.run(
+            input,
+            wait_for_result=True,
+            return_workflow_run_id=True,
+            child_key=child_key,
+            additional_metadata=additional_metadata,
+            priority=priority,
+            sticky=sticky,
+            desired_worker_labels=desired_worker_labels,
         )
+        result = self._extract_result(raw_result)
+
+        return (result, workflow_run_id) if return_workflow_run_id else result
 
     @overload
     async def aio_run(
@@ -2096,12 +2159,27 @@ class Standalone(BaseWorkflow[TWorkflowInput], Generic[TWorkflowInput, R]):
         input: TWorkflowInput = ...,
         *,
         wait_for_result: Literal[True] = True,
+        return_workflow_run_id: Literal[False] = False,
         child_key: str | None = None,
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         sticky: bool = False,
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
     ) -> R: ...
+
+    @overload
+    async def aio_run(
+        self,
+        input: TWorkflowInput = ...,
+        *,
+        wait_for_result: Literal[True] = True,
+        return_workflow_run_id: Literal[True],
+        child_key: str | None = None,
+        additional_metadata: JSONSerializableMapping | None = None,
+        priority: Priority | None = None,
+        sticky: bool = False,
+        desired_worker_labels: list[DesiredWorkerLabel] | None = None,
+    ) -> tuple[R, str]: ...
 
     @overload
     async def aio_run(
@@ -2121,12 +2199,13 @@ class Standalone(BaseWorkflow[TWorkflowInput], Generic[TWorkflowInput, R]):
         input: TWorkflowInput = cast("TWorkflowInput", None),
         *,
         wait_for_result: bool = True,
+        return_workflow_run_id: bool = False,
         child_key: str | None = None,
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         sticky: bool = False,
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
-    ) -> TaskRunRef[TWorkflowInput, R] | R:
+    ) -> TaskRunRef[TWorkflowInput, R] | R | tuple[R, str]:
         """
         Run the workflow asynchronously and wait for it to complete.
 
@@ -2134,13 +2213,14 @@ class Standalone(BaseWorkflow[TWorkflowInput], Generic[TWorkflowInput, R]):
 
         :param input: The input data for the workflow, must match the workflow's input type.
         :param wait_for_result: If True, await completion and return the result. If False, return a TaskRunRef immediately.
+        :param return_workflow_run_id: If True, return a tuple of the result and the workflow run's ID. Can't be combined with `wait_for_result=False`, since the returned ref already has the ID.
         :param child_key: An optional key for deduplicating child workflow runs.
         :param additional_metadata: Additional metadata to attach to the workflow run.
         :param priority: The priority of the workflow run.
         :param sticky: Whether to run the workflow on the same worker as the task that triggers it.
         :param desired_worker_labels: A list of desired worker labels for worker affinity.
 
-        :returns: The extracted result of the workflow execution, or a TaskRunRef if wait_for_result is False.
+        :returns: The extracted result of the workflow execution, a tuple of that result and the workflow run ID if return_workflow_run_id is True, or a TaskRunRef if wait_for_result is False.
         """
 
         if not wait_for_result:
@@ -2156,16 +2236,19 @@ class Standalone(BaseWorkflow[TWorkflowInput], Generic[TWorkflowInput, R]):
 
             return TaskRunRef[TWorkflowInput, R](self, ref)
 
-        res = await self._workflow.aio_run(
+        raw_result, workflow_run_id = await self._workflow.aio_run(
             input,
             wait_for_result=True,
+            return_workflow_run_id=True,
             child_key=child_key,
             additional_metadata=additional_metadata,
             priority=priority,
             sticky=sticky,
             desired_worker_labels=desired_worker_labels,
         )
-        return self._extract_result(res)
+        result = self._extract_result(raw_result)
+
+        return (result, workflow_run_id) if return_workflow_run_id else result
 
     @overload
     def run_many(

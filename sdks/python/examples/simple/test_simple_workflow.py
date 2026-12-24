@@ -41,7 +41,11 @@ async def test_simple_workflow_running_options(
         )
     )
 
+    x13, run_id_13 = task.run(return_workflow_run_id=True)
+    x14, run_id_14 = await task.aio_run(return_workflow_run_id=True)
+
+    assert run_id_13 != run_id_14
     assert all(
         x == {"result": "Hello, world!"}
-        for x in [x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12]
+        for x in [x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14]
     )
