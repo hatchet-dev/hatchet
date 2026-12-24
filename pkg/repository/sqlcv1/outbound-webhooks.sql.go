@@ -11,21 +11,15 @@ import (
 	"github.com/google/uuid"
 )
 
-const listOutboundWebhooks = `-- name: ListOutboundWebhooks :many
+const listOutboundWebhooksForTenant = `-- name: ListOutboundWebhooksForTenant :many
 SELECT tenant_id, name, subscriptions, destination_url
 FROM v1_outbound_webhook
 WHERE
     tenant_id = $1::UUID
-    AND subscriptions & $2::v1_outbound_webhook_event_type[]
 `
 
-type ListOutboundWebhooksParams struct {
-	Tenantid      uuid.UUID                    `json:"tenantid"`
-	Subscriptions []V1OutboundWebhookEventType `json:"subscriptions"`
-}
-
-func (q *Queries) ListOutboundWebhooks(ctx context.Context, db DBTX, arg ListOutboundWebhooksParams) ([]*V1OutboundWebhook, error) {
-	rows, err := db.Query(ctx, listOutboundWebhooks, arg.Tenantid, arg.Subscriptions)
+func (q *Queries) ListOutboundWebhooksForTenant(ctx context.Context, db DBTX, tenantid uuid.UUID) ([]*V1OutboundWebhook, error) {
+	rows, err := db.Query(ctx, listOutboundWebhooksForTenant, tenantid)
 	if err != nil {
 		return nil, err
 	}
