@@ -187,7 +187,8 @@ func (w *V1WebhooksService) V1WebhookReceive(ctx echo.Context, request gen.V1Web
 				}, nil
 			}
 		} else {
-			err := json.Unmarshal(rawBody, &payloadMap)
+			var parsedBody interface{}
+			err := json.Unmarshal(rawBody, &parsedBody)
 			if err != nil {
 				errorMsg := "Failed to unmarshal request body as JSON"
 				w.config.Logger.Info().Err(err).Str("webhook", webhookName).Str("tenant", tenantId.String()).Str("content_type", contentType).Int("body_length", len(rawBody)).Msg(errorMsg)
@@ -198,6 +199,15 @@ func (w *V1WebhooksService) V1WebhookReceive(ctx echo.Context, request gen.V1Web
 						},
 					},
 				}, nil
+			}
+
+			switch body := parsedBody.(type) {
+			case map[string]interface{}:
+				payloadMap = body
+			case []interface{}:
+				payloadMap["items"] = body
+			default:
+				payloadMap["value"] = body
 			}
 		}
 

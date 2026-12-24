@@ -116,12 +116,13 @@ async def basic_auth_webhook(
     username: str = TEST_BASIC_USERNAME,
     password: str = TEST_BASIC_PASSWORD,
     source_name: WebhookSourceName = "GENERIC",
+    event_key_suffix_expression: str = "input.type",
 ) -> AsyncGenerator[V1Webhook, None]:
 
     incoming_webhook = hatchet.webhooks.create(
         source_name=source_name,
         name=f"test-webhook-basic-{test_run_id}",
-        event_key_expression=f"'{hatchet.config.apply_namespace('webhook')}:' + input.type",
+        event_key_expression=f"'{hatchet.config.apply_namespace('webhook')}:' + {event_key_suffix_expression}",
         auth=WebhookBasicAuth(username=username, password=password),
     )
 
@@ -519,3 +520,56 @@ async def test_different_source_types(
             webhook_body,
             incoming_webhook,
         )
+
+
+@pytest.mark.parametrize(
+    ("body", "event_key_suffix_expression", "expected_event_key_suffix", "payload"),
+    [
+        (
+            [{"type": "order", "id": 1}, {"type": "refund", "id": 2}],
+            "input.items[1].type",
+            "refund",
+            {"items": [{"type": "order", "id": 1}, {"type": "refund", "id": 2}]},
+        ),
+        ([], "string(size(input.items))", "0", {"items": []}),
+        ("hello", "input.value", "hello", {"value": "hello"}),
+        (3, "string(input.value)", "3", {"value": 3}),
+        (True, "string(input.value)", "true", {"value": True}),
+        (None, "string(input.value == null)", "true", {"value": None}),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_non_object_json_bodies_are_wrapped_in_an_object(
+    hatchet: Hatchet,
+    test_run_id: str,
+    body: Any,
+    event_key_suffix_expression: str,
+    expected_event_key_suffix: str,
+    payload: dict[str, Any],
+) -> None:
+    async with (
+        basic_auth_webhook(
+            hatchet,
+            test_run_id,
+            event_key_suffix_expression=event_key_suffix_expression,
+        ) as incoming_webhook,
+        aiohttp.ClientSession() as session,
+        session.post(
+            url(hatchet, incoming_webhook.name),
+            data=json.dumps(body),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": aiohttp.encode_basic_auth(
+                    TEST_BASIC_USERNAME, TEST_BASIC_PASSWORD
+                ),
+            },
+        ) as response,
+    ):
+        assert response.status == 200
+        event = (await response.json())["event"]
+
+    assert (
+        event["key"]
+        == f"{hatchet.config.apply_namespace('webhook')}:{expected_event_key_suffix}"
+    )
+    assert event["payload"] == payload
