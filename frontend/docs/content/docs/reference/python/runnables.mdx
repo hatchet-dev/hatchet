@@ -225,21 +225,22 @@ This method triggers a workflow run, blocks until completion, and returns the fi
 
 Parameters:
 
-| Name                    | Type                                       | Description                                                                                           | Default                        |
-| ----------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `input`                 | `TWorkflowInput`                           | The input data for the workflow, must match the workflow's input type.                                | `cast('TWorkflowInput', None)` |
-| `wait_for_result`       | `bool`                                     | If True, block until completion and return the result. If False, return a WorkflowRunRef immediately. | `True`                         |
-| `child_key`             | `str \| None`                              | An optional key for deduplicating child workflow runs.                                                | `None`                         |
-| `additional_metadata`   | `JSONSerializableMapping \| None`          | Additional metadata to attach to the workflow run.                                                    | `None`                         |
-| `priority`              | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority of the workflow run.                                                                     | `None`                         |
-| `sticky`                | `bool`                                     | Whether to run the workflow on the same worker as the task that triggers it.                          | `False`                        |
-| `desired_worker_labels` | `list[DesiredWorkerLabel] \| None`         | A list of desired worker labels for worker affinity.                                                  | `None`                         |
+| Name                     | Type                                       | Description                                                                                                                                                 | Default                        |
+| ------------------------ | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `input`                  | `TWorkflowInput`                           | The input data for the workflow, must match the workflow's input type.                                                                                      | `cast('TWorkflowInput', None)` |
+| `wait_for_result`        | `bool`                                     | If True, block until completion and return the result. If False, return a WorkflowRunRef immediately.                                                       | `True`                         |
+| `return_workflow_run_id` | `bool`                                     | If True, return a tuple of the result and the workflow run's ID. Can't be combined with `wait_for_result=False`, since the returned ref already has the ID. | `False`                        |
+| `child_key`              | `str \| None`                              | An optional key for deduplicating child workflow runs.                                                                                                      | `None`                         |
+| `additional_metadata`    | `JSONSerializableMapping \| None`          | Additional metadata to attach to the workflow run.                                                                                                          | `None`                         |
+| `priority`               | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority of the workflow run.                                                                                                                           | `None`                         |
+| `sticky`                 | `bool`                                     | Whether to run the workflow on the same worker as the task that triggers it.                                                                                | `False`                        |
+| `desired_worker_labels`  | `list[DesiredWorkerLabel] \| None`         | A list of desired worker labels for worker affinity.                                                                                                        | `None`                         |
 
 Returns:
 
-| Type                               | Description                                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `WorkflowRunRef \| dict[str, Any]` | The result of the workflow execution as a dictionary, or a WorkflowRunRef if wait_for_result is False. |
+| Type                                                             | Description                                                                                                                                                                              |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WorkflowRunRef \| dict[str, Any] \| tuple[dict[str, Any], str]` | The result of the workflow execution as a dictionary, a tuple of that result and the workflow run ID if return_workflow_run_id is True, or a WorkflowRunRef if wait_for_result is False. |
 
 #### `aio_run`
 
@@ -249,21 +250,22 @@ This method triggers a workflow run, awaits until completion, and returns the fi
 
 Parameters:
 
-| Name                    | Type                                       | Description                                                                                     | Default                        |
-| ----------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------- | ------------------------------ |
-| `input`                 | `TWorkflowInput`                           | The input data for the workflow, must match the workflow's input type.                          | `cast('TWorkflowInput', None)` |
-| `wait_for_result`       | `bool`                                     | If True, await completion and return the result. If False, return a WorkflowRunRef immediately. | `True`                         |
-| `child_key`             | `str \| None`                              | An optional key for deduplicating child workflow runs.                                          | `None`                         |
-| `additional_metadata`   | `JSONSerializableMapping \| None`          | Additional metadata to attach to the workflow run.                                              | `None`                         |
-| `priority`              | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority of the workflow run.                                                               | `None`                         |
-| `sticky`                | `bool`                                     | Whether to run the workflow on the same worker as the task that triggers it.                    | `False`                        |
-| `desired_worker_labels` | `list[DesiredWorkerLabel] \| None`         | A list of desired worker labels for worker affinity.                                            | `None`                         |
+| Name                     | Type                                       | Description                                                                                                                                                 | Default                        |
+| ------------------------ | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `input`                  | `TWorkflowInput`                           | The input data for the workflow, must match the workflow's input type.                                                                                      | `cast('TWorkflowInput', None)` |
+| `wait_for_result`        | `bool`                                     | If True, await completion and return the result. If False, return a WorkflowRunRef immediately.                                                             | `True`                         |
+| `return_workflow_run_id` | `bool`                                     | If True, return a tuple of the result and the workflow run's ID. Can't be combined with `wait_for_result=False`, since the returned ref already has the ID. | `False`                        |
+| `child_key`              | `str \| None`                              | An optional key for deduplicating child workflow runs.                                                                                                      | `None`                         |
+| `additional_metadata`    | `JSONSerializableMapping \| None`          | Additional metadata to attach to the workflow run.                                                                                                          | `None`                         |
+| `priority`               | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority of the workflow run.                                                                                                                           | `None`                         |
+| `sticky`                 | `bool`                                     | Whether to run the workflow on the same worker as the task that triggers it.                                                                                | `False`                        |
+| `desired_worker_labels`  | `list[DesiredWorkerLabel] \| None`         | A list of desired worker labels for worker affinity.                                                                                                        | `None`                         |
 
 Returns:
 
-| Type                               | Description                                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `WorkflowRunRef \| dict[str, Any]` | The result of the workflow execution as a dictionary, or a WorkflowRunRef if wait_for_result is False. |
+| Type                                                             | Description                                                                                                                                                                              |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WorkflowRunRef \| dict[str, Any] \| tuple[dict[str, Any], str]` | The result of the workflow execution as a dictionary, a tuple of that result and the workflow run ID if return_workflow_run_id is True, or a WorkflowRunRef if wait_for_result is False. |
 
 Raises:
 
@@ -612,21 +614,22 @@ This method triggers a workflow run, blocks until completion, and returns the ex
 
 Parameters:
 
-| Name                    | Type                                       | Description                                                                                       | Default                        |
-| ----------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `input`                 | `TWorkflowInput`                           | The input data for the workflow.                                                                  | `cast('TWorkflowInput', None)` |
-| `wait_for_result`       | `bool`                                     | If True, block until completion and return the result. If False, return a TaskRunRef immediately. | `True`                         |
-| `child_key`             | `str \| None`                              | An optional key for deduplicating child workflow runs.                                            | `None`                         |
-| `additional_metadata`   | `JSONSerializableMapping \| None`          | Additional metadata to attach to the workflow run.                                                | `None`                         |
-| `priority`              | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority of the workflow run.                                                                 | `None`                         |
-| `sticky`                | `bool`                                     | Whether to run the workflow on the same worker as the task that triggers it.                      | `False`                        |
-| `desired_worker_labels` | `list[DesiredWorkerLabel] \| None`         | A list of desired worker labels for worker affinity.                                              | `None`                         |
+| Name                     | Type                                       | Description                                                                                                                                                 | Default                        |
+| ------------------------ | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `input`                  | `TWorkflowInput`                           | The input data for the workflow.                                                                                                                            | `cast('TWorkflowInput', None)` |
+| `wait_for_result`        | `bool`                                     | If True, block until completion and return the result. If False, return a TaskRunRef immediately.                                                           | `True`                         |
+| `return_workflow_run_id` | `bool`                                     | If True, return a tuple of the result and the workflow run's ID. Can't be combined with `wait_for_result=False`, since the returned ref already has the ID. | `False`                        |
+| `child_key`              | `str \| None`                              | An optional key for deduplicating child workflow runs.                                                                                                      | `None`                         |
+| `additional_metadata`    | `JSONSerializableMapping \| None`          | Additional metadata to attach to the workflow run.                                                                                                          | `None`                         |
+| `priority`               | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority of the workflow run.                                                                                                                           | `None`                         |
+| `sticky`                 | `bool`                                     | Whether to run the workflow on the same worker as the task that triggers it.                                                                                | `False`                        |
+| `desired_worker_labels`  | `list[DesiredWorkerLabel] \| None`         | A list of desired worker labels for worker affinity.                                                                                                        | `None`                         |
 
 Returns:
 
-| Type                                 | Description                                                                                  |
-| ------------------------------------ | -------------------------------------------------------------------------------------------- |
-| `TaskRunRef[TWorkflowInput, R] \| R` | The extracted result of the workflow execution, or a TaskRunRef if wait_for_result is False. |
+| Type                                                  | Description                                                                                                                                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TaskRunRef[TWorkflowInput, R] \| R \| tuple[R, str]` | The extracted result of the workflow execution, a tuple of that result and the workflow run ID if return_workflow_run_id is True, or a TaskRunRef if wait_for_result is False. |
 
 #### `aio_run`
 
@@ -636,21 +639,22 @@ This method triggers a workflow run, awaits until completion, and returns the ex
 
 Parameters:
 
-| Name                    | Type                                       | Description                                                                                 | Default                        |
-| ----------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------- | ------------------------------ |
-| `input`                 | `TWorkflowInput`                           | The input data for the workflow, must match the workflow's input type.                      | `cast('TWorkflowInput', None)` |
-| `wait_for_result`       | `bool`                                     | If True, await completion and return the result. If False, return a TaskRunRef immediately. | `True`                         |
-| `child_key`             | `str \| None`                              | An optional key for deduplicating child workflow runs.                                      | `None`                         |
-| `additional_metadata`   | `JSONSerializableMapping \| None`          | Additional metadata to attach to the workflow run.                                          | `None`                         |
-| `priority`              | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority of the workflow run.                                                           | `None`                         |
-| `sticky`                | `bool`                                     | Whether to run the workflow on the same worker as the task that triggers it.                | `False`                        |
-| `desired_worker_labels` | `list[DesiredWorkerLabel] \| None`         | A list of desired worker labels for worker affinity.                                        | `None`                         |
+| Name                     | Type                                       | Description                                                                                                                                                 | Default                        |
+| ------------------------ | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `input`                  | `TWorkflowInput`                           | The input data for the workflow, must match the workflow's input type.                                                                                      | `cast('TWorkflowInput', None)` |
+| `wait_for_result`        | `bool`                                     | If True, await completion and return the result. If False, return a TaskRunRef immediately.                                                                 | `True`                         |
+| `return_workflow_run_id` | `bool`                                     | If True, return a tuple of the result and the workflow run's ID. Can't be combined with `wait_for_result=False`, since the returned ref already has the ID. | `False`                        |
+| `child_key`              | `str \| None`                              | An optional key for deduplicating child workflow runs.                                                                                                      | `None`                         |
+| `additional_metadata`    | `JSONSerializableMapping \| None`          | Additional metadata to attach to the workflow run.                                                                                                          | `None`                         |
+| `priority`               | `Literal['LOW', 'MEDIUM', 'HIGH'] \| None` | The priority of the workflow run.                                                                                                                           | `None`                         |
+| `sticky`                 | `bool`                                     | Whether to run the workflow on the same worker as the task that triggers it.                                                                                | `False`                        |
+| `desired_worker_labels`  | `list[DesiredWorkerLabel] \| None`         | A list of desired worker labels for worker affinity.                                                                                                        | `None`                         |
 
 Returns:
 
-| Type                                 | Description                                                                                  |
-| ------------------------------------ | -------------------------------------------------------------------------------------------- |
-| `TaskRunRef[TWorkflowInput, R] \| R` | The extracted result of the workflow execution, or a TaskRunRef if wait_for_result is False. |
+| Type                                                  | Description                                                                                                                                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TaskRunRef[TWorkflowInput, R] \| R \| tuple[R, str]` | The extracted result of the workflow execution, a tuple of that result and the workflow run ID if return_workflow_run_id is True, or a TaskRunRef if wait_for_result is False. |
 
 #### `run_many`
 
