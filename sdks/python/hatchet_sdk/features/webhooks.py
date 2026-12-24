@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import datetime
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, TypeAdapter
 
+from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request import (
+    V1CreateOutboundWebhookRequest,
+)
 from hatchet_sdk.clients.rest.models.v1_create_webhook_request import (
     V1CreateWebhookRequest,
 )
@@ -20,6 +24,9 @@ from hatchet_sdk.clients.rest.models.v1_create_webhook_request_basic_auth import
 )
 from hatchet_sdk.clients.rest.models.v1_create_webhook_request_hmac import (
     V1CreateWebhookRequestHMAC,
+)
+from hatchet_sdk.clients.rest.models.v1_outbound_webhook_event_type import (
+    V1OutboundWebhookEventType,
 )
 from hatchet_sdk.clients.rest.models.v1_update_webhook_request import (
     V1UpdateWebhookRequest,
@@ -43,11 +50,87 @@ from hatchet_sdk.clients.v1.api_client import BaseRestClient
 if TYPE_CHECKING:
     from hatchet_sdk.clients.rest.api.webhook_api import WebhookApi
     from hatchet_sdk.clients.rest.api_client import ApiClient
+    from hatchet_sdk.clients.rest.models.v1_outbound_webhook import V1OutboundWebhook
     from hatchet_sdk.clients.rest.models.v1_webhook import V1Webhook
 
 WebhookSourceName = Literal["GENERIC", "GITHUB", "STRIPE", "SLACK", "LINEAR", "SVIX"]
 WebhookHMACAlgorithm = Literal["SHA1", "SHA256", "SHA512", "MD5"]
 WebhookHMACEncoding = Literal["HEX", "BASE64", "BASE64URL"]
+OutboundWebhookEventType = Literal[
+    "task-started", "task-completed", "task-failed", "task-cancelled"
+]
+
+
+class TaskWebhookData(BaseModel):
+    task_external_id: str
+    retry_count: int
+    task_name: str
+    step_id: str
+    workflow_run_id: str
+
+
+class TaskStartedWebhookData(TaskWebhookData):
+    worker_id: str | None
+    assigned_at: datetime | None
+    acked_at: datetime
+
+
+class TaskCompletedWebhookData(TaskWebhookData):
+    pass
+
+
+class TaskFailedWebhookData(TaskWebhookData):
+    reason: Literal[
+        "error",
+        "execution-timed-out",
+        "scheduling-timed-out",
+        "max-reassignments-reached",
+    ]
+
+
+class TaskCancelledWebhookData(TaskWebhookData):
+    pass
+
+
+class TaskStartedWebhookPayload(BaseModel):
+    event_type: Literal["task-started"]
+    timestamp_unix_seconds: int
+    workflow_id: str
+    data: TaskStartedWebhookData
+
+
+class TaskCompletedWebhookPayload(BaseModel):
+    event_type: Literal["task-completed"]
+    timestamp_unix_seconds: int
+    workflow_id: str
+    data: TaskCompletedWebhookData
+
+
+class TaskFailedWebhookPayload(BaseModel):
+    event_type: Literal["task-failed"]
+    timestamp_unix_seconds: int
+    workflow_id: str
+    data: TaskFailedWebhookData
+
+
+class TaskCancelledWebhookPayload(BaseModel):
+    event_type: Literal["task-cancelled"]
+    timestamp_unix_seconds: int
+    workflow_id: str
+    data: TaskCancelledWebhookData
+
+
+OutboundWebhookPayload = Annotated[
+    TaskStartedWebhookPayload
+    | TaskCompletedWebhookPayload
+    | TaskFailedWebhookPayload
+    | TaskCancelledWebhookPayload,
+    Field(discriminator="event_type"),
+]
+
+outbound_webhook_payload_adapter: TypeAdapter[OutboundWebhookPayload] = TypeAdapter(
+    OutboundWebhookPayload
+)
 
 
 class WebhookBasicAuth(BaseModel):
@@ -112,12 +195,15 @@ class CreateWebhookRequest(V1CreateWebhookRequestBase):
 
 class WebhooksClient(BaseRestClient):
     """
-    The webhooks client provides methods for managing incoming webhooks in Hatchet.
+    The webhooks client provides methods for managing incoming and outbound webhooks in Hatchet.
 
-    Webhooks allow external systems to trigger Hatchet workflows by sending HTTP
+    Incoming webhooks allow external systems to trigger Hatchet workflows by sending HTTP
     requests to dedicated endpoints. This enables real-time integration with
     third-party services like GitHub, Stripe, Slack, or any system that can send
     webhook events.
+
+    Outbound webhooks send HTTP requests from Hatchet to a URL you choose when tasks
+    change state. They are managed with the methods ending in `_outbound`.
     """
 
     def _wa(self, client: ApiClient) -> WebhookApi:
@@ -372,3 +458,110 @@ class WebhooksClient(BaseRestClient):
         :return: The deleted webhook.
         """
         return await asyncio.to_thread(self.delete, webhook_name)
+
+    def list_outbound(self) -> builtins.list[V1OutboundWebhook]:
+        """
+        List all outbound webhooks for the tenant.
+
+        :return: A list of outbound webhooks.
+        """
+        with self.client() as client:
+            v1_outbound_webhook_list = tenacity_retry(
+                self._wa(client).v1_outbound_webhook_list, self.client_config.tenacity
+            )
+            return v1_outbound_webhook_list(tenant=self.tenant_id).rows
+
+    async def aio_list_outbound(self) -> builtins.list[V1OutboundWebhook]:
+        """
+        List all outbound webhooks for the tenant.
+
+        :return: A list of outbound webhooks.
+        """
+        return await asyncio.to_thread(self.list_outbound)
+
+    def create_outbound(
+        self,
+        name: str,
+        *,
+        workflow_id: str,
+        destination_url: str,
+        subscriptions: builtins.list[OutboundWebhookEventType],
+        signing_secret: str,
+    ) -> V1OutboundWebhook:
+        """
+        Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. If an outbound webhook with this name already exists, it is overwritten.
+
+        :param name: The name of the outbound webhook.
+        :param workflow_id: The ID of the workflow to send task events for.
+        :param destination_url: The https URL to send requests to.
+        :param subscriptions: The events to send requests for.
+        :param signing_secret: The secret used to sign requests, at least 32 characters. Each request has an `X-Hatchet-Signature` header with the hex-encoded HMAC-SHA256 of the raw request body, keyed with this secret.
+
+        :return: The created outbound webhook.
+        """
+        with self.client() as client:
+            return self._wa(client).v1_outbound_webhook_create(
+                tenant=self.tenant_id,
+                v1_create_outbound_webhook_request=V1CreateOutboundWebhookRequest(
+                    name=name,
+                    workflowId=workflow_id,
+                    destinationUrl=destination_url,
+                    subscriptions=[
+                        V1OutboundWebhookEventType(event) for event in subscriptions
+                    ],
+                    signingSecret=signing_secret,
+                ),
+            )
+
+    async def aio_create_outbound(
+        self,
+        name: str,
+        *,
+        workflow_id: str,
+        destination_url: str,
+        subscriptions: builtins.list[OutboundWebhookEventType],
+        signing_secret: str,
+    ) -> V1OutboundWebhook:
+        """
+        Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. If an outbound webhook with this name already exists, it is overwritten.
+
+        :param name: The name of the outbound webhook.
+        :param workflow_id: The ID of the workflow to send task events for.
+        :param destination_url: The https URL to send requests to.
+        :param subscriptions: The events to send requests for.
+        :param signing_secret: The secret used to sign requests, at least 32 characters. Each request has an `X-Hatchet-Signature` header with the hex-encoded HMAC-SHA256 of the raw request body, keyed with this secret.
+
+        :return: The created outbound webhook.
+        """
+        return await asyncio.to_thread(
+            self.create_outbound,
+            name,
+            workflow_id=workflow_id,
+            destination_url=destination_url,
+            subscriptions=subscriptions,
+            signing_secret=signing_secret,
+        )
+
+    def delete_outbound(self, webhook_name: str) -> V1OutboundWebhook:
+        """
+        Delete an outbound webhook by its name.
+
+        :param webhook_name: The name of the outbound webhook to delete.
+
+        :return: The deleted outbound webhook.
+        """
+        with self.client() as client:
+            return self._wa(client).v1_outbound_webhook_delete(
+                tenant=self.tenant_id,
+                outbound_webhook=webhook_name,
+            )
+
+    async def aio_delete_outbound(self, webhook_name: str) -> V1OutboundWebhook:
+        """
+        Delete an outbound webhook by its name.
+
+        :param webhook_name: The name of the outbound webhook to delete.
+
+        :return: The deleted outbound webhook.
+        """
+        return await asyncio.to_thread(self.delete_outbound, webhook_name)

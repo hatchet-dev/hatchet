@@ -12,7 +12,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
-type WebhookRepository interface {
+type IncomingWebhookRepository interface {
 	CreateWebhook(ctx context.Context, tenantId uuid.UUID, params CreateWebhookOpts) (*sqlcv1.V1IncomingWebhook, error)
 	ListWebhooks(ctx context.Context, tenantId uuid.UUID, params ListWebhooksOpts) ([]*sqlcv1.V1IncomingWebhook, error)
 	DeleteWebhook(ctx context.Context, tenantId uuid.UUID, webhookId string) (*sqlcv1.V1IncomingWebhook, error)
@@ -25,23 +25,23 @@ type WebhookRepository interface {
 	RegisterAllocatedResourceChangeCallback(callback TenantScopedCallback[struct{}])
 }
 
-type webhookRepository struct {
+type incomingWebhookRepository struct {
 	*sharedRepository
 
 	allocatedChangeCallbacks []TenantScopedCallback[struct{}]
 }
 
-func newWebhookRepository(shared *sharedRepository) WebhookRepository {
-	return &webhookRepository{
+func newIncomingWebhookRepository(shared *sharedRepository) IncomingWebhookRepository {
+	return &incomingWebhookRepository{
 		sharedRepository: shared,
 	}
 }
 
-func (r *webhookRepository) RegisterAllocatedResourceChangeCallback(callback TenantScopedCallback[struct{}]) {
+func (r *incomingWebhookRepository) RegisterAllocatedResourceChangeCallback(callback TenantScopedCallback[struct{}]) {
 	r.allocatedChangeCallbacks = append(r.allocatedChangeCallbacks, callback)
 }
 
-func (r *webhookRepository) notifyAllocatedResourceChange(tenantId uuid.UUID) {
+func (r *incomingWebhookRepository) notifyAllocatedResourceChange(tenantId uuid.UUID) {
 	for _, cb := range r.allocatedChangeCallbacks {
 		cb.Do(r.l, tenantId, struct{}{})
 	}
@@ -119,7 +119,7 @@ type CreateWebhookOpts struct {
 	AuthConfig                   AuthConfig                        `json:"auth_config,omitempty"`
 }
 
-func (r *webhookRepository) CreateWebhook(ctx context.Context, tenantId uuid.UUID, opts CreateWebhookOpts) (*sqlcv1.V1IncomingWebhook, error) {
+func (r *incomingWebhookRepository) CreateWebhook(ctx context.Context, tenantId uuid.UUID, opts CreateWebhookOpts) (*sqlcv1.V1IncomingWebhook, error) {
 	db := r.pool.ForTenant(tenantId)
 
 	if err := r.v.Validate(opts); err != nil {
@@ -206,7 +206,7 @@ type ListWebhooksOpts struct {
 	Offset             *int64                              `json:"offset" validate:"omitnil,min=0"`
 }
 
-func (r *webhookRepository) ListWebhooks(ctx context.Context, tenantId uuid.UUID, opts ListWebhooksOpts) ([]*sqlcv1.V1IncomingWebhook, error) {
+func (r *incomingWebhookRepository) ListWebhooks(ctx context.Context, tenantId uuid.UUID, opts ListWebhooksOpts) ([]*sqlcv1.V1IncomingWebhook, error) {
 	db := r.pool.ForTenant(tenantId)
 
 	if err := r.v.Validate(opts); err != nil {
@@ -240,7 +240,7 @@ func (r *webhookRepository) ListWebhooks(ctx context.Context, tenantId uuid.UUID
 
 }
 
-func (r *webhookRepository) DeleteWebhook(ctx context.Context, tenantId uuid.UUID, name string) (*sqlcv1.V1IncomingWebhook, error) {
+func (r *incomingWebhookRepository) DeleteWebhook(ctx context.Context, tenantId uuid.UUID, name string) (*sqlcv1.V1IncomingWebhook, error) {
 	db := r.pool.ForTenant(tenantId)
 
 	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, r.l)
@@ -269,7 +269,7 @@ func (r *webhookRepository) DeleteWebhook(ctx context.Context, tenantId uuid.UUI
 	return deleted, nil
 }
 
-func (r *webhookRepository) GetWebhook(ctx context.Context, tenantId uuid.UUID, name string) (*sqlcv1.V1IncomingWebhook, error) {
+func (r *incomingWebhookRepository) GetWebhook(ctx context.Context, tenantId uuid.UUID, name string) (*sqlcv1.V1IncomingWebhook, error) {
 	db := r.pool.ForTenant(tenantId)
 
 	return r.queries.GetWebhook(ctx, db, sqlcv1.GetWebhookParams{
@@ -278,7 +278,7 @@ func (r *webhookRepository) GetWebhook(ctx context.Context, tenantId uuid.UUID, 
 	})
 }
 
-func (r *webhookRepository) CanCreate(ctx context.Context, tenantId uuid.UUID, webhookLimit int32) (bool, error) {
+func (r *incomingWebhookRepository) CanCreate(ctx context.Context, tenantId uuid.UUID, webhookLimit int32) (bool, error) {
 	db := r.pool.ForTenant(tenantId)
 
 	return r.queries.CanCreateWebhook(ctx, db, sqlcv1.CanCreateWebhookParams{
@@ -294,7 +294,7 @@ type UpdateWebhookOpts struct {
 	ReturnEventAsResponsePayload *bool   `json:"return_event_as_response_payload,omitempty"`
 }
 
-func (r *webhookRepository) UpdateWebhook(ctx context.Context, tenantId uuid.UUID, webhookName string, opts UpdateWebhookOpts) (*sqlcv1.V1IncomingWebhook, error) {
+func (r *incomingWebhookRepository) UpdateWebhook(ctx context.Context, tenantId uuid.UUID, webhookName string, opts UpdateWebhookOpts) (*sqlcv1.V1IncomingWebhook, error) {
 	db := r.pool.ForTenant(tenantId)
 
 	params := sqlcv1.UpdateWebhookExpressionParams{

@@ -1367,10 +1367,11 @@ func AllV1MatchKindValues() []V1MatchKind {
 type V1OperatorKind string
 
 const (
-	V1OperatorKindHTTPAPI        V1OperatorKind = "HTTP_API"
-	V1OperatorKindDAG            V1OperatorKind = "DAG"
-	V1OperatorKindGRPC           V1OperatorKind = "GRPC"
-	V1OperatorKindBULKRUNACTIONS V1OperatorKind = "BULK_RUN_ACTIONS"
+	V1OperatorKindHTTPAPI         V1OperatorKind = "HTTP_API"
+	V1OperatorKindDAG             V1OperatorKind = "DAG"
+	V1OperatorKindGRPC            V1OperatorKind = "GRPC"
+	V1OperatorKindBULKRUNACTIONS  V1OperatorKind = "BULK_RUN_ACTIONS"
+	V1OperatorKindOUTBOUNDWEBHOOK V1OperatorKind = "OUTBOUND_WEBHOOK"
 )
 
 func (e *V1OperatorKind) Scan(src interface{}) error {
@@ -1413,7 +1414,8 @@ func (e V1OperatorKind) Valid() bool {
 	case V1OperatorKindHTTPAPI,
 		V1OperatorKindDAG,
 		V1OperatorKindGRPC,
-		V1OperatorKindBULKRUNACTIONS:
+		V1OperatorKindBULKRUNACTIONS,
+		V1OperatorKindOUTBOUNDWEBHOOK:
 		return true
 	}
 	return false
@@ -1425,6 +1427,7 @@ func AllV1OperatorKindValues() []V1OperatorKind {
 		V1OperatorKindDAG,
 		V1OperatorKindGRPC,
 		V1OperatorKindBULKRUNACTIONS,
+		V1OperatorKindOUTBOUNDWEBHOOK,
 	}
 }
 
@@ -3670,6 +3673,17 @@ type V1OtelTraceOlap struct {
 	WorkflowRunExternalID *uuid.UUID             `json:"workflow_run_external_id"`
 	RetryCount            int32                  `json:"retry_count"`
 	StartTime             pgtype.Timestamptz     `json:"start_time"`
+}
+
+type V1OutboundWebhook struct {
+	TenantID               uuid.UUID                          `json:"tenant_id"`
+	Name                   string                             `json:"name"`
+	WorkflowID             uuid.UUID                          `json:"workflow_id"`
+	Subscriptions          []enums.V1OutboundWebhookEventType `json:"subscriptions"`
+	DestinationUrl         string                             `json:"destination_url"`
+	EncryptedSigningSecret []byte                             `json:"encrypted_signing_secret"`
+	InsertedAt             pgtype.Timestamptz                 `json:"inserted_at"`
+	UpdatedAt              pgtype.Timestamptz                 `json:"updated_at"`
 }
 
 type V1PausedWorkflowQueueItem struct {

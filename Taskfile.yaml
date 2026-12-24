@@ -54,6 +54,8 @@ tasks:
         SERVER_GRPC_INSECURE=true
         SERVER_INTERNAL_CLIENT_BASE_STRATEGY=none
         SERVER_INTERNAL_CLIENT_BASE_INHERIT_BASE=false
+
+        SERVER_OUTBOUND_WEBHOOK_INSECURE_DESTINATIONS=true
         EOF
   fmt-go:
     cmd: gofmt -s -w .

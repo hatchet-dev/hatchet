@@ -111,7 +111,7 @@ SELECT
     EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = w."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+        WHERE op.id = w."operatorId" AND op.kind::TEXT = ANY($1::TEXT[])
     ) AS "isHiddenOperatorWorker",
     wsc."slot_type" AS "slotType",
     SUM(wsc."max_units")::int AS "maxUnits"
@@ -120,7 +120,7 @@ FROM
 JOIN
     v1_worker_slot_config wsc ON w."id" = wsc."worker_id"
 WHERE
-    w."tenantId" = $1::uuid
+    w."tenantId" = $2::uuid
     AND w."dispatcherId" IS NOT NULL
     AND w."lastHeartbeatAt" > NOW() - INTERVAL '5 seconds'
     AND w."isActive" = true
@@ -132,6 +132,11 @@ GROUP BY
     wsc."slot_type"
 `
 
+type ListActiveWorkersParams struct {
+	Internaloperatorkinds []string  `json:"internaloperatorkinds"`
+	Tenantid              uuid.UUID `json:"tenantid"`
+}
+
 type ListActiveWorkersRow struct {
 	ID                     uuid.UUID `json:"id"`
 	Name                   string    `json:"name"`
@@ -140,8 +145,8 @@ type ListActiveWorkersRow struct {
 	MaxUnits               int32     `json:"maxUnits"`
 }
 
-func (q *Queries) ListActiveWorkers(ctx context.Context, db DBTX, tenantid uuid.UUID) ([]*ListActiveWorkersRow, error) {
-	rows, err := db.Query(ctx, listActiveWorkers, tenantid)
+func (q *Queries) ListActiveWorkers(ctx context.Context, db DBTX, arg ListActiveWorkersParams) ([]*ListActiveWorkersRow, error) {
+	rows, err := db.Query(ctx, listActiveWorkers, arg.Internaloperatorkinds, arg.Tenantid)
 	if err != nil {
 		return nil, err
 	}

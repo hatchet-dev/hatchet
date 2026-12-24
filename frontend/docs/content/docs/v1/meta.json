@@ -50,6 +50,7 @@
     "worker-healthchecks",
     "prometheus-metrics",
     "additional-metadata",
+    "outbound-webhooks",
     "---Operations---",
     "middleware",
     "environments",

@@ -33,7 +33,8 @@ sql:
       - ticker.sql
       - filters.sql
       - payload-store.sql
-      - webhooks.sql
+      - incoming-webhooks.sql
+      - outbound-webhooks.sql
       - idempotency-keys.sql
       - interval_settings.sql
       - pg_health.sql
@@ -244,6 +245,16 @@ sql:
             go_type:
               import: "github.com/hatchet-dev/hatchet/pkg/enums"
               type: "V1IncomingWebhookSourceName"
+              pointer: true
+          - db_type: "v1_outbound_webhook_event_type"
+            go_type:
+              import: "github.com/hatchet-dev/hatchet/pkg/enums"
+              type: "V1OutboundWebhookEventType"
+          - db_type: "v1_outbound_webhook_event_type"
+            nullable: true
+            go_type:
+              import: "github.com/hatchet-dev/hatchet/pkg/enums"
+              type: "V1OutboundWebhookEventType"
               pointer: true
           - db_type: "v1_log_line_level"
             go_type:

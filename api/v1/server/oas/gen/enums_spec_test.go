@@ -33,6 +33,7 @@ var enumValues = map[string][]string{
 	"V1LogLineLevel":                     values(enums.AllV1LogLineLevelValues()),
 	"V1OtelSpanKind":                     values(enums.AllV1OtelSpanKindValues()),
 	"V1OtelStatusCode":                   values(enums.AllV1OtelStatusCodeValues()),
+	"V1OutboundWebhookEventType":         values(enums.AllV1OutboundWebhookEventTypeValues()),
 	"V1RunKind":                          values(enums.AllV1RunKindValues()),
 	"V1SandboxEventKind":                 values(enums.AllV1SandboxEventKindValues()),
 	"V1SandboxProviderKind":              values(enums.AllV1SandboxProviderKindValues()),

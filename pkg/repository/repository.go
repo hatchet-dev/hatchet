@@ -48,7 +48,8 @@ type Repository interface {
 	Operators() OperatorRepository
 	Serverless() ServerlessRepository
 	Sandbox() SandboxRepository
-	Webhooks() WebhookRepository
+	IncomingWebhooks() IncomingWebhookRepository
+	OutboundWebhooks() OutboundWebhookRepository
 	Idempotency() IdempotencyRepository
 	IntervalSettings() IntervalSettingsRepository
 	PGHealth() PGHealthRepository
@@ -88,7 +89,8 @@ type repositoryImpl struct {
 	operators           OperatorRepository
 	serverless          ServerlessRepository
 	sandbox             SandboxRepository
-	webhooks            WebhookRepository
+	incomingWebhooks    IncomingWebhookRepository
+	outboundWebhooks    OutboundWebhookRepository
 	payloadStore        PayloadStoreRepository
 	idempotency         IdempotencyRepository
 	intervals           IntervalSettingsRepository
@@ -131,6 +133,8 @@ func NewRepository(
 
 	durableEvents, cleanupDurableEvents := newDurableEventsRepository(shared, durableEventBufferOpts)
 
+	workflows := newWorkflowRepository(shared)
+
 	impl := &repositoryImpl{
 		apiToken:            newAPITokenRepository(shared, cacheDuration),
 		dispatcher:          newDispatcherRepository(shared),
@@ -146,14 +150,15 @@ func NewRepository(
 		logs:                newLogLineRepository(shared),
 		streams:             newStreamsRepository(shared),
 		workers:             newWorkerRepository(shared),
-		workflows:           newWorkflowRepository(shared),
+		workflows:           workflows,
 		ticker:              newTickerRepository(shared),
 		filters:             newFilterRepository(shared),
 		concurrencyOverview: concurrencyOverview,
 		operators:           newOperatorRepository(shared),
 		serverless:          newServerlessRepository(shared),
 		sandbox:             newSandboxRepository(shared),
-		webhooks:            newWebhookRepository(shared),
+		incomingWebhooks:    newIncomingWebhookRepository(shared),
+		outboundWebhooks:    newOutboundWebhookRepository(shared, workflows, cacheDuration),
 		payloadStore:        shared.payloadStore,
 		idempotency:         newIdempotencyRepository(shared),
 		intervals:           newIntervalSettingsRepository(shared),
@@ -291,8 +296,12 @@ func (r *repositoryImpl) Sandbox() SandboxRepository {
 	return r.sandbox
 }
 
-func (r *repositoryImpl) Webhooks() WebhookRepository {
-	return r.webhooks
+func (r *repositoryImpl) IncomingWebhooks() IncomingWebhookRepository {
+	return r.incomingWebhooks
+}
+
+func (r *repositoryImpl) OutboundWebhooks() OutboundWebhookRepository {
+	return r.outboundWebhooks
 }
 
 func (r *repositoryImpl) Idempotency() IdempotencyRepository {

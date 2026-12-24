@@ -55,7 +55,7 @@ SELECT
     EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = w."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+        WHERE op.id = w."operatorId" AND op.kind::TEXT = ANY(@internalOperatorKinds::TEXT[])
     ) AS "isHiddenOperatorWorker",
     wsc."slot_type" AS "slotType",
     SUM(wsc."max_units")::int AS "maxUnits"

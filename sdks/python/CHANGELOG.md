@@ -5,6 +5,13 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-24
+
+### Added
+
+- `list_outbound`, `create_outbound`, and `delete_outbound` on `hatchet.webhooks`, along with their `aio_` variants, for managing outbound webhooks, which send a signed request to a URL when a task in a workflow starts, completes, fails, or is cancelled.
+- `outbound_webhook_payload_adapter`, which validates the body of an outbound webhook request into the payload model for its event type.
+
 ## [2.3.0] - 2026-12-24
 
 ### Added

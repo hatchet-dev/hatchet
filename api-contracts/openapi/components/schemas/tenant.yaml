@@ -156,6 +156,7 @@ TenantResource:
     - "CRON"
     - "SCHEDULE"
     - "INCOMING_WEBHOOK"
+    - "OUTBOUND_WEBHOOK"
     - "STREAM_TOPIC"
     - "STREAM_MESSAGE"
     - "STREAM_RETENTION"

@@ -1210,6 +1210,22 @@ CREATE TABLE v1_incoming_webhook (
     CHECK (LENGTH(name) > 0)
 );
 
+CREATE TYPE v1_outbound_webhook_event_type AS ENUM ('task-started', 'task-completed', 'task-failed', 'task-cancelled');
+
+CREATE TABLE v1_outbound_webhook (
+    tenant_id UUID NOT NULL,
+    name TEXT NOT NULL,
+    workflow_id UUID NOT NULL,
+    subscriptions v1_outbound_webhook_event_type[] NOT NULL,
+    destination_url TEXT NOT NULL,
+    encrypted_signing_secret BYTEA NOT NULL,
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CHECK (CARDINALITY(subscriptions) > 0),
+    PRIMARY KEY (tenant_id, name)
+);
+
 
 CREATE INDEX v1_match_condition_filter_idx ON v1_match_condition (
     tenant_id ASC,
@@ -3333,7 +3349,7 @@ CREATE TABLE v1_durable_event_log_branch_point (
 -- written against pkg/operator, hostable in process or out of process. HTTP_API is retained
 -- only because Postgres cannot drop enum values; the engine never instantiates operators of
 -- that kind.
-CREATE TYPE v1_operator_kind AS ENUM ('HTTP_API', 'DAG', 'GRPC', 'BULK_RUN_ACTIONS');
+CREATE TYPE v1_operator_kind AS ENUM ('HTTP_API', 'DAG', 'GRPC', 'BULK_RUN_ACTIONS', 'OUTBOUND_WEBHOOK');
 
 -- Who keeps an operator alive: for a DISPATCHER row the dispatcher claims the row through
 -- ClaimOperators and builds the operator from a factory inside the engine; SELF rows keep

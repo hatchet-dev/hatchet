@@ -40,6 +40,8 @@ var memberOnlyOps = []string{
 	"V1StreamPayloadUpload",
 	"V1WebhookDelete",
 	"V1WebhookUpdate",
+	"V1OutboundWebhookCreate",
+	"V1OutboundWebhookDelete",
 	"CronWorkflowTriggerCreate",
 	"WorkerUpdate",
 	"WorkflowRunCreate",

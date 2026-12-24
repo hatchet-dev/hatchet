@@ -244,7 +244,7 @@ WHERE
     AND tr.task_id = input.task_id
     AND tr.task_inserted_at = input.task_inserted_at;
 
--- name: MarkTaskRuntimesAcked :exec
+-- name: MarkTaskRuntimesAcked :many
 WITH input AS (
     SELECT
         unnest(@taskIds::bigint[]) AS task_id,
@@ -262,13 +262,36 @@ WITH input AS (
         )
     ORDER BY task_id, task_inserted_at, retry_count
     FOR UPDATE
+), acks AS (
+    UPDATE v1_task_runtime
+    SET acked_at = NOW()
+    WHERE (task_id, task_inserted_at, retry_count) IN (
+        SELECT task_id, task_inserted_at, retry_count
+        FROM locked_runtimes
+    )
+    RETURNING task_id, task_inserted_at, retry_count, worker_id, assigned_at, acked_at
 )
-UPDATE v1_task_runtime
-SET acked_at = NOW()
-WHERE (task_id, task_inserted_at, retry_count) IN (
-    SELECT task_id, task_inserted_at, retry_count
-    FROM locked_runtimes
-);
+
+-- A task that finishes quickly can have its runtime deleted before its ack is processed, so the tasks don't come from acks.
+SELECT
+    t.id,
+    t.external_id,
+    t.workflow_id,
+    t.workflow_run_id,
+    t.step_id,
+    t.step_readable_id,
+    a.worker_id,
+    i.retry_count::integer AS retry_count,
+    a.assigned_at,
+    COALESCE(a.acked_at, NOW())::timestamptz AS acked_at
+FROM input i
+JOIN v1_task t ON (t.id, t.inserted_at) = (i.task_id, i.task_inserted_at)
+LEFT JOIN acks a ON (a.task_id, a.task_inserted_at, a.retry_count) = (i.task_id, i.task_inserted_at, i.retry_count)
+WHERE
+    t.tenant_id = @tenantId::uuid
+    AND t.inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
+    AND t.inserted_at <= @maxTaskInsertedAt::TIMESTAMPTZ
+;
 
 -- name: FailTaskAppFailure :many
 -- Fails a task due to an application-level error

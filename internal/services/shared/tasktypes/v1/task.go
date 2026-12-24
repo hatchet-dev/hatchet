@@ -1,8 +1,11 @@
 package v1
 
 import (
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
@@ -93,22 +96,35 @@ func CompletedTaskMessage(
 	)
 }
 
-func AckedTaskMessage(
-	tenantId uuid.UUID,
-	taskId int64,
-	taskInsertedAt pgtype.Timestamptz,
-	retryCount int32,
-) (*msgqueue.Message, error) {
+type AckedTaskPayload struct {
+	v1.TaskIdInsertedAtRetryCount
+
+	WorkerId  *uuid.UUID `json:"worker_id,omitempty"`
+	StartedAt *time.Time `json:"started_at,omitempty"`
+}
+
+func NewAckedTaskPayload(task v1.TaskIdInsertedAtRetryCount, workerId string, startedAt *timestamppb.Timestamp) AckedTaskPayload {
+	payload := AckedTaskPayload{TaskIdInsertedAtRetryCount: task}
+
+	if parsedWorkerId, err := uuid.Parse(workerId); err == nil {
+		payload.WorkerId = &parsedWorkerId
+	}
+
+	if startedAt.IsValid() {
+		t := startedAt.AsTime()
+		payload.StartedAt = &t
+	}
+
+	return payload
+}
+
+func AckedTaskMessage(tenantId uuid.UUID, payloads ...AckedTaskPayload) (*msgqueue.Message, error) {
 	return msgqueue.NewTenantMessage(
 		tenantId,
 		msgqueue.MsgIDTaskAcked,
 		false,
 		true,
-		v1.TaskIdInsertedAtRetryCount{
-			Id:         taskId,
-			InsertedAt: taskInsertedAt,
-			RetryCount: retryCount,
-		},
+		payloads...,
 	)
 }
 

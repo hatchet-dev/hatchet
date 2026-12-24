@@ -904,7 +904,9 @@ SELECT
     t.is_dag_orchestrator,
     t.parent_task_external_id,
     t.parent_task_id,
-    t.parent_task_inserted_at
+    t.parent_task_inserted_at,
+    t.workflow_id,
+    t.step_id
 FROM
     v1_task t
 JOIN
@@ -942,6 +944,8 @@ type ReleaseTasksRow struct {
 	ParentTaskExternalID   *uuid.UUID         `json:"parent_task_external_id"`
 	ParentTaskID           pgtype.Int8        `json:"parent_task_id"`
 	ParentTaskInsertedAt   pgtype.Timestamptz `json:"parent_task_inserted_at"`
+	WorkflowID             uuid.UUID          `json:"workflow_id"`
+	StepID                 uuid.UUID          `json:"step_id"`
 }
 
 func (q *Queries) ReleaseTasks(ctx context.Context, db DBTX, arg ReleaseTasksParams) ([]*ReleaseTasksRow, error) {
@@ -1029,6 +1033,8 @@ func queueReleaseTasksFirstStatements(batch *pgx.Batch, arg ReleaseTasksParams) 
 				&i.ParentTaskExternalID,
 				&i.ParentTaskID,
 				&i.ParentTaskInsertedAt,
+				&i.WorkflowID,
+				&i.StepID,
 			); err != nil {
 				return err
 			}

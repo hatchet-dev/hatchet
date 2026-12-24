@@ -3262,17 +3262,17 @@ func (q *Queries) ManualSlotRelease(ctx context.Context, db DBTX, arg ManualSlot
 	return &i, err
 }
 
-const markTaskRuntimesAcked = `-- name: MarkTaskRuntimesAcked :exec
+const markTaskRuntimesAcked = `-- name: MarkTaskRuntimesAcked :many
 WITH input AS (
     SELECT
-        unnest($1::bigint[]) AS task_id,
-        unnest($2::timestamptz[]) AS task_inserted_at,
-        unnest($3::integer[]) AS retry_count
+        unnest($4::bigint[]) AS task_id,
+        unnest($5::timestamptz[]) AS task_inserted_at,
+        unnest($6::integer[]) AS retry_count
 ), locked_runtimes AS (
     SELECT task_id, task_inserted_at, retry_count
     FROM v1_task_runtime
     WHERE
-        tenant_id = $4::uuid
+        tenant_id = $1::uuid
         AND acked_at IS NULL
         AND (task_id, task_inserted_at, retry_count) IN (
             SELECT task_id, task_inserted_at, retry_count
@@ -3280,30 +3280,95 @@ WITH input AS (
         )
     ORDER BY task_id, task_inserted_at, retry_count
     FOR UPDATE
+), acks AS (
+    UPDATE v1_task_runtime
+    SET acked_at = NOW()
+    WHERE (task_id, task_inserted_at, retry_count) IN (
+        SELECT task_id, task_inserted_at, retry_count
+        FROM locked_runtimes
+    )
+    RETURNING task_id, task_inserted_at, retry_count, worker_id, assigned_at, acked_at
 )
-UPDATE v1_task_runtime
-SET acked_at = NOW()
-WHERE (task_id, task_inserted_at, retry_count) IN (
-    SELECT task_id, task_inserted_at, retry_count
-    FROM locked_runtimes
-)
+
+SELECT
+    t.id,
+    t.external_id,
+    t.workflow_id,
+    t.workflow_run_id,
+    t.step_id,
+    t.step_readable_id,
+    a.worker_id,
+    i.retry_count::integer AS retry_count,
+    a.assigned_at,
+    COALESCE(a.acked_at, NOW())::timestamptz AS acked_at
+FROM input i
+JOIN v1_task t ON (t.id, t.inserted_at) = (i.task_id, i.task_inserted_at)
+LEFT JOIN acks a ON (a.task_id, a.task_inserted_at, a.retry_count) = (i.task_id, i.task_inserted_at, i.retry_count)
+WHERE
+    t.tenant_id = $1::uuid
+    AND t.inserted_at >= $2::TIMESTAMPTZ
+    AND t.inserted_at <= $3::TIMESTAMPTZ
 `
 
 type MarkTaskRuntimesAckedParams struct {
-	Taskids         []int64              `json:"taskids"`
-	Taskinsertedats []pgtype.Timestamptz `json:"taskinsertedats"`
-	Retrycounts     []int32              `json:"retrycounts"`
-	Tenantid        uuid.UUID            `json:"tenantid"`
+	Tenantid          uuid.UUID            `json:"tenantid"`
+	Mintaskinsertedat pgtype.Timestamptz   `json:"mintaskinsertedat"`
+	Maxtaskinsertedat pgtype.Timestamptz   `json:"maxtaskinsertedat"`
+	Taskids           []int64              `json:"taskids"`
+	Taskinsertedats   []pgtype.Timestamptz `json:"taskinsertedats"`
+	Retrycounts       []int32              `json:"retrycounts"`
 }
 
-func (q *Queries) MarkTaskRuntimesAcked(ctx context.Context, db DBTX, arg MarkTaskRuntimesAckedParams) error {
-	_, err := db.Exec(ctx, markTaskRuntimesAcked,
+type MarkTaskRuntimesAckedRow struct {
+	ID             int64              `json:"id"`
+	ExternalID     uuid.UUID          `json:"external_id"`
+	WorkflowID     uuid.UUID          `json:"workflow_id"`
+	WorkflowRunID  uuid.UUID          `json:"workflow_run_id"`
+	StepID         uuid.UUID          `json:"step_id"`
+	StepReadableID string             `json:"step_readable_id"`
+	WorkerID       *uuid.UUID         `json:"worker_id"`
+	RetryCount     int32              `json:"retry_count"`
+	AssignedAt     pgtype.Timestamptz `json:"assigned_at"`
+	AckedAt        pgtype.Timestamptz `json:"acked_at"`
+}
+
+// A task that finishes quickly can have its runtime deleted before its ack is processed, so the tasks don't come from acks.
+func (q *Queries) MarkTaskRuntimesAcked(ctx context.Context, db DBTX, arg MarkTaskRuntimesAckedParams) ([]*MarkTaskRuntimesAckedRow, error) {
+	rows, err := db.Query(ctx, markTaskRuntimesAcked,
+		arg.Tenantid,
+		arg.Mintaskinsertedat,
+		arg.Maxtaskinsertedat,
 		arg.Taskids,
 		arg.Taskinsertedats,
 		arg.Retrycounts,
-		arg.Tenantid,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*MarkTaskRuntimesAckedRow
+	for rows.Next() {
+		var i MarkTaskRuntimesAckedRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ExternalID,
+			&i.WorkflowID,
+			&i.WorkflowRunID,
+			&i.StepID,
+			&i.StepReadableID,
+			&i.WorkerID,
+			&i.RetryCount,
+			&i.AssignedAt,
+			&i.AckedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const preflightCheckDAGsForReplay = `-- name: PreflightCheckDAGsForReplay :many

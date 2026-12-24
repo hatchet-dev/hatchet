@@ -672,15 +672,23 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
 
-	msgs := msgqueue.JSONConvert[v1.TaskIdInsertedAtRetryCount](payloads)
-	ackedTasks := enumerables.Map(msgs, func(msg *v1.TaskIdInsertedAtRetryCount) v1.TaskIdInsertedAtRetryCount { return *msg })
+	msgs := msgqueue.JSONConvert[tasktypes.AckedTaskPayload](payloads)
+	ackedTasks := enumerables.Map(msgs, func(msg *tasktypes.AckedTaskPayload) v1.TaskIdInsertedAtRetryCount {
+		return msg.TaskIdInsertedAtRetryCount
+	})
 
-	if err := tc.repov1.Tasks().MarkTaskRuntimesAcked(ctx, tenantId, ackedTasks); err != nil {
+	acks, err := tc.repov1.Tasks().MarkTaskRuntimesAcked(ctx, tenantId, ackedTasks)
+
+	if err != nil {
 		err = fmt.Errorf("could not mark tasks as acked: %w", err)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "could not mark tasks as acked")
 		return err
 	}
+
+	tc.triggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
+		return buildTaskStartedWebhookPayloads(acks, msgs)
+	})
 
 	return nil
 }
@@ -739,6 +747,10 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 	if err := tc.signaler.SendInternalEvents(ctx, tenantId, res.InternalEvents); err != nil {
 		return err
 	}
+
+	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return buildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
+	})
 
 	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
 
@@ -858,6 +870,10 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 		return err
 	}
 
+	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return buildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
+	})
+
 	// a retried task is still running, so only orchestrators that reached terminal FAILED get the
 	// reliable OLAP publish
 	if err := tc.emitOrchestratorTerminalEvents(
@@ -967,6 +983,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 	msgs := msgqueue.JSONConvert[tasktypes.CancelledTaskPayload](payloads)
 	shouldTasksNotify := make(map[int64]bool)
 	cancelMsgByTaskId := make(map[int64]string)
+	schedulingTimedOut := make(map[int64]bool)
 
 	for _, msg := range msgs {
 		opts = append(opts, v1.TaskIdInsertedAtRetryCount{
@@ -977,6 +994,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 
 		shouldTasksNotify[msg.TaskId] = msg.ShouldNotify
 		cancelMsgByTaskId[msg.TaskId] = msg.EventMessage
+		schedulingTimedOut[msg.TaskId] = msg.EventType == enums.V1EventTypeOlapSCHEDULINGTIMEDOUT
 	}
 
 	res, err := tc.repov1.Tasks().CancelTasks(ctx, tenantId, opts)
@@ -1089,6 +1107,15 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 			prometheus.TenantCancelledTasks.WithLabelValues(tenantId.String()).Inc()
 		}
 	}
+
+	// scheduling timeouts are published as cancellations, but the task's status is FAILED
+	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		if schedulingTimedOut[t.ID] {
+			return buildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonSchedulingTimeout)
+		}
+
+		return buildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
+	})
 
 	// outerErr accumulates every per-task publish failure above (including the orchestrator
 	// terminal events and the child cancellations); returning it lets the source message

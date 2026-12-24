@@ -333,15 +333,18 @@ type ConfigFileRuntime struct {
 	// OperatorInfraBlockedCIDRs are additional CIDR ranges that consumers of
 	// pkg/operator/safeclient block when delivering outbound requests (our own
 	// infrastructure: VPC, metadata, internal LBs), on top of the built-in
-	// reserved/private denylist. The engine does not read it today; it is kept so the
-	// serverless operator can consume it. Populated from OperatorInfraBlockedCIDRsString
-	// at startup; do not set directly via env.
+	// reserved/private denylist. Used by the in-engine operators and outbound webhooks.
+	// Populated from OperatorInfraBlockedCIDRsString at startup; do not set directly via env.
 	OperatorInfraBlockedCIDRs []string `mapstructure:"operatorInfraBlockedCIDRs" json:"operatorInfraBlockedCIDRs,omitempty"`
 
 	// OperatorInfraBlockedCIDRsString is the raw space-separated value used for env binding
 	// (SERVER_OPERATOR_INFRA_BLOCKED_CIDRS). Example: "10.0.0.0/8 fd00::/8".
 	// The loader splits this into OperatorInfraBlockedCIDRs at startup.
 	OperatorInfraBlockedCIDRsString string `mapstructure:"operatorInfraBlockedCIDRsString" json:"operatorInfraBlockedCIDRsString,omitempty"`
+
+	// OutboundWebhookInsecureDestinations disables the outbound webhook SSRF policy (plain http, any port, private
+	// ranges) for local development and e2e runs only.
+	OutboundWebhookInsecureDestinations bool `mapstructure:"outboundWebhookInsecureDestinations" json:"outboundWebhookInsecureDestinations,omitempty" default:"false"`
 
 	// DagOperatorDefaultSlots is how many DAG runs one DAG operator worker orchestrates at once.
 	// Every engine pod runs a DAG worker for each tenant, so a tenant gets this many per pod, and
@@ -1112,6 +1115,7 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.replayEnabled", "SERVER_REPLAY_ENABLED")
 	_ = v.BindEnv("runtime.allowedOriginsString", "SERVER_ALLOWED_ORIGINS")
 	_ = v.BindEnv("runtime.operatorInfraBlockedCIDRsString", "SERVER_OPERATOR_INFRA_BLOCKED_CIDRS")
+	_ = v.BindEnv("runtime.outboundWebhookInsecureDestinations", "SERVER_OUTBOUND_WEBHOOK_INSECURE_DESTINATIONS")
 	_ = v.BindEnv("runtime.dagOperatorDefaultSlots", "SERVER_DAG_OPERATOR_DEFAULT_SLOTS")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
@@ -1201,6 +1205,9 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.limits.defaultEventWindow", "SERVER_LIMITS_DEFAULT_EVENT_WINDOW")
 
 	_ = v.BindEnv("runtime.limits.defaultIncomingWebhookLimit", "SERVER_LIMITS_DEFAULT_INCOMING_WEBHOOK_LIMIT")
+
+	_ = v.BindEnv("runtime.limits.defaultOutboundWebhookLimit", "SERVER_LIMITS_DEFAULT_OUTBOUND_WEBHOOK_LIMIT")
+	_ = v.BindEnv("runtime.limits.defaultOutboundWebhookAlarmLimit", "SERVER_LIMITS_DEFAULT_OUTBOUND_WEBHOOK_ALARM_LIMIT")
 
 	_ = v.BindEnv("runtime.limits.defaultStreamTopicLimit", "SERVER_LIMITS_DEFAULT_STREAM_TOPIC_LIMIT")
 	_ = v.BindEnv("runtime.limits.defaultStreamTopicAlarmLimit", "SERVER_LIMITS_DEFAULT_STREAM_TOPIC_ALARM_LIMIT")

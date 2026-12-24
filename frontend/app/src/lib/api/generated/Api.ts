@@ -108,6 +108,7 @@ import {
   V1ConcurrencyTotals,
   V1CreateDynamicDagRequest,
   V1CreateFilterRequest,
+  V1CreateOutboundWebhookRequest,
   V1CreateSandboxProviderRequest,
   V1CreateServerlessEndpointRequest,
   V1CreateWebhookRequest,
@@ -122,6 +123,8 @@ import {
   V1LogLineList,
   V1LogLineOrderByDirection,
   V1LogsPointMetrics,
+  V1OutboundWebhook,
+  V1OutboundWebhookList,
   V1ReplayTaskRequest,
   V1ReplayedTasks,
   V1RestoreTaskResponse,
@@ -1614,6 +1617,70 @@ export class Api<
       ...params,
       xResources: ["tenant", "v1-webhook"],
     }), { resources: new Set<string>(["tenant", "v1-webhook"]) });
+  /**
+   * @description List all outbound webhooks for a tenant
+   *
+   * @tags Webhook
+   * @name V1OutboundWebhookList
+   * @summary List outbound webhooks
+   * @request GET:/api/v1/stable/tenants/{tenant}/outbound-webhooks
+   * @secure
+   */
+  v1OutboundWebhookList = Object.assign((tenant: string, params: RequestParams = {}) =>
+    this.request<V1OutboundWebhookList, APIErrors>({
+      path: `/api/v1/stable/tenants/${tenant}/outbound-webhooks`,
+      method: "GET",
+      secure: true,
+      format: "json",
+      ...params,
+      xResources: ["tenant"],
+    }), { resources: new Set<string>(["tenant"]) });
+  /**
+   * @description Create an outbound webhook, or overwrite the existing one with the same name
+   *
+   * @tags Webhook
+   * @name V1OutboundWebhookCreate
+   * @summary Create an outbound webhook
+   * @request POST:/api/v1/stable/tenants/{tenant}/outbound-webhooks
+   * @secure
+   */
+  v1OutboundWebhookCreate = Object.assign((
+    tenant: string,
+    data: V1CreateOutboundWebhookRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<V1OutboundWebhook, APIErrors>({
+      path: `/api/v1/stable/tenants/${tenant}/outbound-webhooks`,
+      method: "POST",
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: "json",
+      ...params,
+      xResources: ["tenant"],
+    }), { resources: new Set<string>(["tenant"]) });
+  /**
+   * @description Delete an outbound webhook
+   *
+   * @tags Webhook
+   * @name V1OutboundWebhookDelete
+   * @summary Delete an outbound webhook
+   * @request DELETE:/api/v1/stable/tenants/{tenant}/outbound-webhooks/{outbound-webhook}
+   * @secure
+   */
+  v1OutboundWebhookDelete = Object.assign((
+    tenant: string,
+    outboundWebhook: string,
+    params: RequestParams = {},
+  ) =>
+    this.request<V1OutboundWebhook, APIErrors>({
+      path: `/api/v1/stable/tenants/${tenant}/outbound-webhooks/${outboundWebhook}`,
+      method: "DELETE",
+      secure: true,
+      format: "json",
+      ...params,
+      xResources: ["tenant"],
+    }), { resources: new Set<string>(["tenant"]) });
   /**
    * @description Lists the serverless endpoints of a tenant.
    *
