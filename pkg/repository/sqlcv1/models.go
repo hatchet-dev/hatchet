@@ -3673,10 +3673,21 @@ type V1OtelTraceOlap struct {
 }
 
 type V1OutboundWebhook struct {
-	TenantID       uuid.UUID                          `json:"tenant_id"`
-	Name           string                             `json:"name"`
-	Subscriptions  []enums.V1OutboundWebhookEventType `json:"subscriptions"`
-	DestinationUrl string                             `json:"destination_url"`
+	TenantID                     uuid.UUID                             `json:"tenant_id"`
+	Name                         string                                `json:"name"`
+	Subscriptions                []enums.V1OutboundWebhookEventType    `json:"subscriptions"`
+	DestinationUrl               string                                `json:"destination_url"`
+	AuthMethod                   enums.V1IncomingWebhookAuthType       `json:"auth_method"`
+	AuthBasicUsername            pgtype.Text                           `json:"auth__basic__username"`
+	AuthBasicPassword            []byte                                `json:"auth__basic__password"`
+	AuthApiKeyHeaderName         pgtype.Text                           `json:"auth__api_key__header_name"`
+	AuthApiKeyKey                []byte                                `json:"auth__api_key__key"`
+	AuthHmacAlgorithm            *enums.V1IncomingWebhookHmacAlgorithm `json:"auth__hmac__algorithm"`
+	AuthHmacEncoding             *enums.V1IncomingWebhookHmacEncoding  `json:"auth__hmac__encoding"`
+	AuthHmacSignatureHeaderName  pgtype.Text                           `json:"auth__hmac__signature_header_name"`
+	AuthHmacWebhookSigningSecret []byte                                `json:"auth__hmac__webhook_signing_secret"`
+	InsertedAt                   pgtype.Timestamptz                    `json:"inserted_at"`
+	UpdatedAt                    pgtype.Timestamptz                    `json:"updated_at"`
 }
 
 type V1PausedWorkflowQueueItem struct {
