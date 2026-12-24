@@ -675,14 +675,36 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 	msgs := msgqueue.JSONConvert[v1.TaskIdInsertedAtRetryCount](payloads)
 	ackedTasks := enumerables.Map(msgs, func(msg *v1.TaskIdInsertedAtRetryCount) v1.TaskIdInsertedAtRetryCount { return *msg })
 
-	if err := tc.repov1.Tasks().MarkTaskRuntimesAcked(ctx, tenantId, ackedTasks); err != nil {
+	acks, err := tc.repov1.Tasks().MarkTaskRuntimesAcked(ctx, tenantId, ackedTasks)
+
+	if err != nil {
 		err = fmt.Errorf("could not mark tasks as acked: %w", err)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "could not mark tasks as acked")
 		return err
 	}
 
+	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(acks, taskStartedWebhookPayload)); err != nil {
+		return err
+	}
+
 	return nil
+}
+
+func taskStartedWebhookPayload(t *sqlcv1.MarkTaskRuntimesAckedRow) v1.OutboundWebhookPayload {
+	return v1.OutboundWebhookPayload{
+		EventType: enums.V1OutboundWebhookEventTypeTaskCompleted,
+		TaskStarted: &v1.TaskStartedOutboundWebhookPayload{
+			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
+				TaskExternalId: t.ExternalID,
+			},
+			WorkflowID: t.WorkflowID,
+			RetryCount: t.RetryCount,
+			WorkerID:   *t.WorkerID,
+			AckedAt:    t.AckedAt.Time,
+			AssignedAt: t.AssignedAt.Time,
+		},
+	}
 }
 
 func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId uuid.UUID, payloads [][]byte) error {

@@ -244,7 +244,7 @@ WHERE
     AND tr.task_id = input.task_id
     AND tr.task_inserted_at = input.task_inserted_at;
 
--- name: MarkTaskRuntimesAcked :exec
+-- name: MarkTaskRuntimesAcked :many
 WITH input AS (
     SELECT
         unnest(@taskIds::bigint[]) AS task_id,
@@ -262,13 +262,28 @@ WITH input AS (
         )
     ORDER BY task_id, task_inserted_at, retry_count
     FOR UPDATE
+), acks AS (
+    UPDATE v1_task_runtime
+    SET acked_at = NOW()
+    WHERE (task_id, task_inserted_at, retry_count) IN (
+        SELECT task_id, task_inserted_at, retry_count
+        FROM locked_runtimes
+    )
 )
-UPDATE v1_task_runtime
-SET acked_at = NOW()
-WHERE (task_id, task_inserted_at, retry_count) IN (
-    SELECT task_id, task_inserted_at, retry_count
-    FROM locked_runtimes
-);
+
+SELECT t.external_id, t.workflow_id, r.worker_id, r.retry_count, r.assigned_at, r.acked_at, r.timeout_at
+FROM v1_task t
+JOIN v1_task_runtime r ON (t.id, t.inserted_at, t.retry_count) = (r.task_id, r.task_inserted_at, r.retry_count)
+WHERE
+    (t.id, t.inserted_at, t.retry_count) IN (
+        SELECT task_id, task_inserted_at, retry_count
+        FROM input
+    )
+    AND t.inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
+    AND t.inserted_at <= @minTaskInsertedAt::TIMESTAMPTZ
+    AND r.task_inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
+    AND r.task_inserted_at <= @minTaskInsertedAt::TIMESTAMPTZ
+;
 
 -- name: FailTaskAppFailure :many
 -- Fails a task due to an application-level error
