@@ -79,7 +79,7 @@ func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 			return bulkRunActionsOperator, bulkrunactions.OpenOpts(), err
 		}),
 		claimer.WithFactory(sqlcv1.V1OperatorKindOUTBOUNDWEBHOOK, func(op *sqlcv1.V1Operator) (operator.Operator, operator.OpenOpts, error) {
-			outboundWebhooksOperator, err := outboundwebhooks.New(op, &l, sc.V1.OutboundWebhooks())
+			outboundWebhooksOperator, err := outboundwebhooks.New(op, &l, sc.V1.OutboundWebhooks(), sc.Analytics)
 
 			return outboundWebhooksOperator, outboundwebhooks.OpenOpts(), err
 		}),

@@ -98,7 +98,7 @@ func (tc *TasksControllerImpl) processTaskTimeouts(ctx context.Context, tenantId
 	}
 
 	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-		return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonExecutionTimeout)
+		return buildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonExecutionTimeout)
 	})
 
 	return shouldContinue, nil

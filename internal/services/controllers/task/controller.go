@@ -687,7 +687,7 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 	}
 
 	tc.triggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
-		return taskStartedWebhookPayloads(acks, msgs)
+		return buildTaskStartedWebhookPayloads(acks, msgs)
 	})
 
 	return nil
@@ -749,7 +749,7 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 	}
 
 	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-		return taskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
+		return buildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
 	})
 
 	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
@@ -871,7 +871,7 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 	}
 
 	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-		return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
+		return buildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
 	})
 
 	// a retried task is still running, so only orchestrators that reached terminal FAILED get the
@@ -1111,10 +1111,10 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 	// scheduling timeouts are published as cancellations, but the task's status is FAILED
 	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
 		if schedulingTimedOut[t.ID] {
-			return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonSchedulingTimeout)
+			return buildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonSchedulingTimeout)
 		}
 
-		return taskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
+		return buildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
 	})
 
 	// outerErr accumulates every per-task publish failure above (including the orchestrator

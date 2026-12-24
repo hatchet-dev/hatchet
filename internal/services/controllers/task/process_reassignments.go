@@ -113,7 +113,7 @@ func (tc *TasksControllerImpl) processTaskReassignments(ctx context.Context, ten
 	}
 
 	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-		return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonMaxReassignments)
+		return buildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonMaxReassignments)
 	})
 
 	return shouldContinue, nil

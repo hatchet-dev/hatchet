@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
+	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -25,13 +26,14 @@ type OutboundWebhooks interface {
 type Operator struct {
 	*operator.SharedOperator[struct{}]
 
-	webhooks OutboundWebhooks
+	webhooks  OutboundWebhooks
+	analytics analytics.Analytics
 
 	ctx    context.Context
 	cancel context.CancelFunc
 }
 
-func New(op *sqlcv1.V1Operator, l *zerolog.Logger, webhooks OutboundWebhooks) (*Operator, error) {
+func New(op *sqlcv1.V1Operator, l *zerolog.Logger, webhooks OutboundWebhooks, a analytics.Analytics) (*Operator, error) {
 	shared, err := operator.NewSharedOperator(op, l, nil, struct{}{})
 
 	if err != nil {
@@ -43,6 +45,7 @@ func New(op *sqlcv1.V1Operator, l *zerolog.Logger, webhooks OutboundWebhooks) (*
 	return &Operator{
 		SharedOperator: shared,
 		webhooks:       webhooks,
+		analytics:      a,
 		ctx:            ctx,
 		cancel:         cancel,
 	}, nil
@@ -90,6 +93,13 @@ func (o *Operator) deliver(ctx context.Context, action *contracts.AssignedAction
 	}
 
 	err := o.webhooks.DeliverOutboundWebhook(ctx, o.TenantId(), payload.Input)
+
+	o.analytics.Count(
+		context.WithValue(ctx, analytics.TenantIDKey, o.TenantId()),
+		analytics.OutboundWebhook,
+		analytics.Send,
+		analytics.Props("event_type", string(payload.Input.Event.EventType), "is_success", err == nil),
+	)
 
 	var deliveryErr *repository.OutboundWebhookDeliveryError
 
