@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -384,6 +385,75 @@ func (s *SharedOperator[T]) sendStepActionEvent(action *contracts.AssignedAction
 	defer cancel()
 
 	return session.SendStepActionEvent(ctx, event)
+}
+
+type TaskError struct {
+	Message        string
+	ShouldNotRetry bool
+}
+
+func (e *TaskError) Error() string {
+	return e.Message
+}
+
+func (s *SharedOperator[T]) HandleTaskAction(
+	operatorCtx context.Context,
+	action *contracts.AssignedAction,
+	runTask func(ctx context.Context) (output []byte, err error),
+) error {
+	switch action.ActionType {
+	case contracts.ActionType_START_STEP_RUN:
+		release := s.RecordTask()
+		ctx, unregister := s.RegisterCancellableContext(operatorCtx, action.TaskRunExternalId)
+
+		go func() {
+			defer release()
+			defer unregister()
+
+			s.runTaskAndReportResult(ctx, operatorCtx, action, runTask)
+		}()
+	case contracts.ActionType_CANCEL_STEP_RUN:
+		s.CancelTask(action.TaskRunExternalId)
+	case contracts.ActionType_START_GET_GROUP_KEY, contracts.ActionType_START_BATCH:
+	}
+
+	return nil
+}
+
+func (s *SharedOperator[T]) runTaskAndReportResult(
+	ctx, operatorCtx context.Context,
+	action *contracts.AssignedAction,
+	runTask func(ctx context.Context) ([]byte, error),
+) {
+	l := s.Logger().With().Str("task_run_external_id", action.TaskRunExternalId).Str("action_id", action.ActionId).Logger()
+
+	if err := s.SendStarted(action); err != nil {
+		l.Error().Err(err).Msg("could not report task started")
+	}
+
+	output, err := runTask(ctx)
+
+	var taskErr *TaskError
+	var reportErr error
+
+	switch {
+	case err == nil:
+		reportErr = s.SendCompleted(action, output)
+	case operatorCtx.Err() != nil || errors.Is(err, ErrInvocationEvicted):
+		// Reporting a result here would end the task for the invocation that takes over from this one.
+		l.Warn().Err(err).Msg("task interrupted by operator shutdown or eviction")
+	case ctx.Err() != nil:
+		reportErr = s.SendCancelled(action)
+	case errors.As(err, &taskErr):
+		reportErr = s.SendFailed(action, taskErr.Message, taskErr.ShouldNotRetry)
+	default:
+		l.Error().Err(err).Msg("task failed")
+		reportErr = s.SendFailed(action, "an internal error occurred while running the task", false)
+	}
+
+	if reportErr != nil {
+		l.Error().Err(reportErr).Msg("could not report task result")
+	}
 }
 
 // RecordTask registers an in-flight task and returns a release function that the caller
