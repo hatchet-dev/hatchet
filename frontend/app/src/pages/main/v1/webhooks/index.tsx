@@ -511,9 +511,6 @@ const CreateWebhookModal = () => {
               </div>
               Create a webhook
             </div>
-            <span className="text-sm text-muted-foreground">
-              Webhooks are a beta feature
-            </span>
           </DialogTitle>
         </DialogHeader>
 
