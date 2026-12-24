@@ -11,7 +11,45 @@ import (
 	"github.com/google/uuid"
 )
 
-const createOutboundWebhook = `-- name: CreateOutboundWebhook :one
+const listOutboundWebhooks = `-- name: ListOutboundWebhooks :many
+SELECT tenant_id, name, subscriptions, destination_url
+FROM v1_outbound_webhook
+WHERE
+    tenant_id = $1::UUID
+    AND subscriptions & $2::v1_outbound_webhook_event_type[]
+`
+
+type ListOutboundWebhooksParams struct {
+	Tenantid      uuid.UUID                    `json:"tenantid"`
+	Subscriptions []V1OutboundWebhookEventType `json:"subscriptions"`
+}
+
+func (q *Queries) ListOutboundWebhooks(ctx context.Context, db DBTX, arg ListOutboundWebhooksParams) ([]*V1OutboundWebhook, error) {
+	rows, err := db.Query(ctx, listOutboundWebhooks, arg.Tenantid, arg.Subscriptions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*V1OutboundWebhook
+	for rows.Next() {
+		var i V1OutboundWebhook
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.Name,
+			&i.Subscriptions,
+			&i.DestinationUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const upsertOutboundWebhook = `-- name: UpsertOutboundWebhook :one
 INSERT INTO v1_outbound_webhook (tenant_id, name, subscriptions, destination_url)
 VALUES ($1::UUID, $2::TEXT, $3::v1_outbound_webhook_event_type[], $4::TEXT)
 ON CONFLICT DO UPDATE
@@ -21,15 +59,15 @@ SET
 RETURNING tenant_id, name, subscriptions, destination_url
 `
 
-type CreateOutboundWebhookParams struct {
+type UpsertOutboundWebhookParams struct {
 	Tenantid       uuid.UUID                    `json:"tenantid"`
 	Name           string                       `json:"name"`
 	Subscriptions  []V1OutboundWebhookEventType `json:"subscriptions"`
 	Destinationurl string                       `json:"destinationurl"`
 }
 
-func (q *Queries) CreateOutboundWebhook(ctx context.Context, db DBTX, arg CreateOutboundWebhookParams) (*V1OutboundWebhook, error) {
-	row := db.QueryRow(ctx, createOutboundWebhook,
+func (q *Queries) UpsertOutboundWebhook(ctx context.Context, db DBTX, arg UpsertOutboundWebhookParams) (*V1OutboundWebhook, error) {
+	row := db.QueryRow(ctx, upsertOutboundWebhook,
 		arg.Tenantid,
 		arg.Name,
 		arg.Subscriptions,
