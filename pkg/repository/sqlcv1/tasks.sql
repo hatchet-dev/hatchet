@@ -276,6 +276,10 @@ WITH input AS (
 SELECT
     t.external_id,
     t.workflow_id,
+    t.workflow_run_id,
+    t.step_id,
+    t.step_readable_id,
+    t.action_id,
     a.worker_id,
     i.retry_count::integer AS retry_count,
     a.assigned_at,

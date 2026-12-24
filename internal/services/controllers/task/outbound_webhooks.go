@@ -107,10 +107,17 @@ func taskStartedWebhookPayload(t *sqlcv1.MarkTaskRuntimesAckedRow) v1.OutboundWe
 		EventType:  enums.V1OutboundWebhookEventTypeTaskStarted,
 		WorkflowID: t.WorkflowID,
 		Data: v1.TaskStartedOutboundWebhookData{
-			TaskOutboundWebhookData: v1.TaskOutboundWebhookData{TaskExternalId: t.ExternalID, RetryCount: t.RetryCount},
-			WorkerID:                t.WorkerID,
-			AckedAt:                 t.AckedAt.Time,
-			AssignedAt:              assignedAt,
+			TaskOutboundWebhookData: v1.TaskOutboundWebhookData{
+				TaskExternalId: t.ExternalID,
+				RetryCount:     t.RetryCount,
+				TaskName:       t.StepReadableID,
+				StepID:         t.StepID,
+				ActionID:       t.ActionID,
+				WorkflowRunID:  t.WorkflowRunID,
+			},
+			WorkerID:   t.WorkerID,
+			AckedAt:    t.AckedAt.Time,
+			AssignedAt: assignedAt,
 		},
 	}
 }
@@ -119,7 +126,18 @@ func taskFinishedWebhookPayload(t *sqlcv1.ReleaseTasksRow, eventType enums.V1Out
 	return v1.OutboundWebhookPayload{
 		EventType:  eventType,
 		WorkflowID: t.WorkflowID,
-		Data:       v1.TaskOutboundWebhookData{TaskExternalId: t.ExternalID, RetryCount: t.RetryCount},
+		Data:       releasedTaskWebhookData(t),
+	}
+}
+
+func releasedTaskWebhookData(t *sqlcv1.ReleaseTasksRow) v1.TaskOutboundWebhookData {
+	return v1.TaskOutboundWebhookData{
+		TaskExternalId: t.ExternalID,
+		RetryCount:     t.RetryCount,
+		TaskName:       t.StepReadableID,
+		StepID:         t.StepID,
+		ActionID:       t.ActionID,
+		WorkflowRunID:  t.WorkflowRunID,
 	}
 }
 
@@ -128,7 +146,7 @@ func taskFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow, reason v1.OutboundWebho
 		EventType:  enums.V1OutboundWebhookEventTypeTaskFailed,
 		WorkflowID: t.WorkflowID,
 		Data: v1.TaskFailedOutboundWebhookData{
-			TaskOutboundWebhookData: v1.TaskOutboundWebhookData{TaskExternalId: t.ExternalID, RetryCount: t.RetryCount},
+			TaskOutboundWebhookData: releasedTaskWebhookData(t),
 			Reason:                  reason,
 		},
 	}

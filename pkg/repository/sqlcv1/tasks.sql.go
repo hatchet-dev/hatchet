@@ -3293,6 +3293,10 @@ WITH input AS (
 SELECT
     t.external_id,
     t.workflow_id,
+    t.workflow_run_id,
+    t.step_id,
+    t.step_readable_id,
+    t.action_id,
     a.worker_id,
     i.retry_count::integer AS retry_count,
     a.assigned_at,
@@ -3316,12 +3320,16 @@ type MarkTaskRuntimesAckedParams struct {
 }
 
 type MarkTaskRuntimesAckedRow struct {
-	ExternalID uuid.UUID          `json:"external_id"`
-	WorkflowID uuid.UUID          `json:"workflow_id"`
-	WorkerID   *uuid.UUID         `json:"worker_id"`
-	RetryCount int32              `json:"retry_count"`
-	AssignedAt pgtype.Timestamptz `json:"assigned_at"`
-	AckedAt    pgtype.Timestamptz `json:"acked_at"`
+	ExternalID     uuid.UUID          `json:"external_id"`
+	WorkflowID     uuid.UUID          `json:"workflow_id"`
+	WorkflowRunID  uuid.UUID          `json:"workflow_run_id"`
+	StepID         uuid.UUID          `json:"step_id"`
+	StepReadableID string             `json:"step_readable_id"`
+	ActionID       string             `json:"action_id"`
+	WorkerID       *uuid.UUID         `json:"worker_id"`
+	RetryCount     int32              `json:"retry_count"`
+	AssignedAt     pgtype.Timestamptz `json:"assigned_at"`
+	AckedAt        pgtype.Timestamptz `json:"acked_at"`
 }
 
 // A task that finishes quickly can have its runtime deleted before its ack is processed, so the tasks don't come from acks.
@@ -3344,6 +3352,10 @@ func (q *Queries) MarkTaskRuntimesAcked(ctx context.Context, db DBTX, arg MarkTa
 		if err := rows.Scan(
 			&i.ExternalID,
 			&i.WorkflowID,
+			&i.WorkflowRunID,
+			&i.StepID,
+			&i.StepReadableID,
+			&i.ActionID,
 			&i.WorkerID,
 			&i.RetryCount,
 			&i.AssignedAt,

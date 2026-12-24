@@ -94,6 +94,10 @@ func newOutboundWebhookRepository(shared *sharedRepository, workflows WorkflowRe
 type TaskOutboundWebhookData struct {
 	TaskExternalId uuid.UUID `json:"task_id"`
 	RetryCount     int32     `json:"retry_count"`
+	TaskName       string    `json:"task_name"`
+	StepID         uuid.UUID `json:"step_id"`
+	ActionID       string    `json:"action_id"`
+	WorkflowRunID  uuid.UUID `json:"workflow_run_id"`
 }
 
 type OutboundWebhookTaskFailedReason string
