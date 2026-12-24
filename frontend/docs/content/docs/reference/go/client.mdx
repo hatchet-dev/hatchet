@@ -176,7 +176,7 @@ Returns:
 
 #### `NewDynamicDag`
 
-NewDynamicDag defines a DAG of standalone tasks that workers have already registered. Call Create on the result to register it with Hatchet. Returns an error if tasks is empty or a task appears more than once.
+NewDynamicDag defines a DAG of standalone tasks that workers have already registered. Call Create on the result to register it with Hatchet. Returns an error if tasks is empty, a task appears more than once, or a task's parent is not in tasks.
 
 ```go
 func (c *Client) NewDynamicDag(name string, tasks []DynamicDagTask) (*DynamicDag, error)

@@ -1,1 +1,1 @@
-export const HATCHET_VERSION = '1.53.0';
+export const HATCHET_VERSION = '1.53.1';

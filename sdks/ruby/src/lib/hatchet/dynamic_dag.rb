@@ -65,8 +65,16 @@ module Hatchet
     # @param client [Hatchet::Client] The client
     # @return [DynamicDag]
     def self.from_tasks(name:, tasks:, client:)
-      task_names = tasks.map { |t| t.task.name }
+      task_names = tasks.map { |t| t.task.name.to_s }
       raise ArgumentError, "a task can only appear once in a dynamic dag" if task_names.uniq.length != task_names.length
+
+      tasks.each do |t|
+        t.parents.each do |parent|
+          next if task_names.include?(parent.name.to_s)
+
+          raise ArgumentError, "task '#{t.task.name}' has parent '#{parent.name}', which is not in the dynamic dag"
+        end
+      end
 
       config = client.config
       request = ::V1::CreateWorkflowVersionRequest.new(

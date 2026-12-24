@@ -46,8 +46,8 @@ type DynamicDag struct {
 }
 
 // NewDynamicDag defines a DAG of standalone tasks that workers have already registered. Call Create
-// on the result to register it with Hatchet. Returns an error if tasks is empty or a task appears
-// more than once.
+// on the result to register it with Hatchet. Returns an error if tasks is empty, a task appears
+// more than once, or a task's parent is not in tasks.
 func (c *Client) NewDynamicDag(name string, tasks []DynamicDagTask) (*DynamicDag, error) {
 	workflowName := newWorkflow(name, c.legacyClient, c.payloadEncryptor).GetName()
 
@@ -77,6 +77,14 @@ func (c *Client) NewDynamicDag(name string, tasks []DynamicDagTask) (*DynamicDag
 			Conditions: task.BuildTaskConditionsProto(dagTask.WaitFor, dagTask.SkipIf, dagTask.CancelIf),
 		}
 		standaloneTasks[i] = dagTask.Task
+	}
+
+	for _, opts := range taskOpts {
+		for _, parent := range opts.Parents {
+			if !taskNames[parent] {
+				return nil, fmt.Errorf("task %s has parent %s, which is not in the dynamic dag", opts.ReadableId, parent)
+			}
+		}
 	}
 
 	request := &v1.CreateWorkflowVersionRequest{

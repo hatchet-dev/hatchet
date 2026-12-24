@@ -154,10 +154,20 @@ export function dynamicDagFromTasks<I extends InputType>(
     throw new HatchetError('a dynamic dag must have at least one task');
   }
 
-  const taskNames = tasks.map((t) => t.task.name);
+  const taskNames = new Set(tasks.map((t) => t.task.name));
 
-  if (new Set(taskNames).size !== taskNames.length) {
+  if (taskNames.size !== tasks.length) {
     throw new HatchetError('a task can only appear once in a dynamic dag');
+  }
+
+  for (const { task, parents = [] } of tasks) {
+    for (const parent of parents) {
+      if (!taskNames.has(parent.name)) {
+        throw new HatchetError(
+          `task '${task.name}' has parent '${parent.name}', which is not in the dynamic dag`
+        );
+      }
+    }
   }
 
   const { namespace } = client.admin.config;
