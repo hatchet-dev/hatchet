@@ -692,14 +692,10 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 }
 
 func taskStartedWebhookPayload(t *sqlcv1.MarkTaskRuntimesAckedRow) v1.OutboundWebhookPayload {
-	var assignedAt, ackedAt *time.Time
+	var assignedAt *time.Time
 
 	if t.AssignedAt.Valid {
 		assignedAt = &t.AssignedAt.Time
-	}
-
-	if t.AckedAt.Valid {
-		ackedAt = &t.AckedAt.Time
 	}
 
 	return v1.OutboundWebhookPayload{
@@ -711,7 +707,7 @@ func taskStartedWebhookPayload(t *sqlcv1.MarkTaskRuntimesAckedRow) v1.OutboundWe
 			WorkflowID: t.WorkflowID,
 			RetryCount: t.RetryCount,
 			WorkerID:   t.WorkerID,
-			AckedAt:    ackedAt,
+			AckedAt:    t.AckedAt.Time,
 			AssignedAt: assignedAt,
 		},
 	}
