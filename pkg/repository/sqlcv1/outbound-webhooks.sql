@@ -8,10 +8,9 @@ SET
 RETURNING *
 ;
 
--- name: ListOutboundWebhooks :many
+-- name: ListOutboundWebhooksForTenant :many
 SELECT *
 FROM v1_outbound_webhook
 WHERE
     tenant_id = @tenantId::UUID
-    AND subscriptions & @subscriptions::v1_outbound_webhook_event_type[]
 ;
