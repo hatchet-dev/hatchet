@@ -780,7 +780,7 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 func taskCompletedCancelledFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow, eventType enums.V1OutboundWebhookEventType) v1.OutboundWebhookPayload {
 	return v1.OutboundWebhookPayload{
 		EventType: eventType,
-		TaskCompleted: &v1.TaskCompletedCancelledOutboundWebhookPayload{
+		TaskFinished: &v1.TaskFinishedOutboundWebhookPayload{
 			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
 				TaskExternalId: t.ExternalID,
 			},

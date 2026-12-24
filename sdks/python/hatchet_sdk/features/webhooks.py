@@ -77,6 +77,14 @@ class TaskCompletedWebhookData(TaskWebhookData):
     pass
 
 
+class TaskFailedWebhookData(TaskWebhookData):
+    pass
+
+
+class TaskCancelledWebhookData(TaskWebhookData):
+    pass
+
+
 class TaskStartedWebhookPayload(BaseModel):
     event_type: Literal["task-started"]
     data: TaskStartedWebhookData
@@ -87,8 +95,21 @@ class TaskCompletedWebhookPayload(BaseModel):
     data: TaskCompletedWebhookData
 
 
+class TaskFailedWebhookPayload(BaseModel):
+    event_type: Literal["task-failed"]
+    data: TaskFailedWebhookData
+
+
+class TaskCancelledWebhookPayload(BaseModel):
+    event_type: Literal["task-cancelled"]
+    data: TaskCancelledWebhookData
+
+
 OutboundWebhookPayload = Annotated[
-    TaskStartedWebhookPayload | TaskCompletedWebhookPayload,
+    TaskStartedWebhookPayload
+    | TaskCompletedWebhookPayload
+    | TaskFailedWebhookPayload
+    | TaskCancelledWebhookPayload,
     Field(discriminator="event_type"),
 ]
 
