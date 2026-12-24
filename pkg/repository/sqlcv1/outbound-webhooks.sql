@@ -14,3 +14,11 @@ FROM v1_outbound_webhook
 WHERE
     tenant_id = @tenantId::UUID
 ;
+
+-- name: DeleteOutboundWebhook :one
+DELETE FROM v1_outbound_webhook
+WHERE
+    tenant_id = @tenantId::UUID
+    AND name = @name::TEXT
+RETURNING *
+;

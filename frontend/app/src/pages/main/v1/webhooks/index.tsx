@@ -1,7 +1,12 @@
 import { AuthMethod } from './components/auth-method';
 import { AuthSetup } from './components/auth-setup';
+import {
+  CreateOutboundWebhookModal,
+  OutboundWebhooksTable,
+} from './components/outbound-webhooks';
 import { SourceName } from './components/source-name';
 import { WebhookActionsCell } from './components/webhook-columns';
+import { useOutboundWebhooks } from './hooks/use-outbound-webhooks';
 import type {
   WebhookFormData,
   WebhookUpdateFormData,
@@ -21,7 +26,6 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/v1/ui/dialog';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
@@ -45,7 +49,15 @@ import {
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { docsPages } from '@/lib/generated/docs';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AlertTriangle, Check, Copy, Lightbulb, Webhook } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Check,
+  Copy,
+  Lightbulb,
+  Webhook,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 
@@ -53,7 +65,7 @@ export default function WebhooksPage() {
   return (
     <WorkflowsGuard
       title="No webhooks found"
-      description="Webhooks allow external services to trigger your workflows via HTTP requests."
+      description="Incoming webhooks let external services trigger your workflows via HTTP requests. Outbound webhooks send HTTP requests to your services when tasks change state."
       docs={{
         href: docsPages.v1.webhooks.href,
         description: 'Learn about webhooks',
@@ -66,6 +78,8 @@ export default function WebhooksPage() {
 
 function Webhooks() {
   const { data, isLoading } = useWebhooks();
+  const { data: outboundWebhooks, isLoading: isOutboundLoading } =
+    useOutboundWebhooks();
 
   const webhookColumns = useMemo(
     () => [
@@ -128,26 +142,36 @@ function Webhooks() {
     [],
   );
 
-  if (isLoading) {
+  if (isLoading || isOutboundLoading) {
     return <div>Loading...</div>;
   }
 
   return (
     <div className="flex h-full flex-col">
       <div className="mb-4 flex w-full shrink-0 flex-row justify-end">
-        <CreateWebhookModal />
+        <CreateWebhookButton />
       </div>
-      {data && data.length > 0 ? (
-        <SimpleTable
-          columns={webhookColumns}
-          data={data}
-          rowKey={(row) => row.metadata.id}
-        />
-      ) : (
+      {data.length > 0 && (
+        <div className="mb-8 space-y-2">
+          <h3 className="text-sm font-medium">Incoming</h3>
+          <SimpleTable
+            columns={webhookColumns}
+            data={data}
+            rowKey={(row) => row.metadata.id}
+          />
+        </div>
+      )}
+      {outboundWebhooks.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-sm font-medium">Outbound</h3>
+          <OutboundWebhooksTable webhooks={outboundWebhooks} />
+        </div>
+      )}
+      {data.length === 0 && outboundWebhooks.length === 0 && (
         <div className="flex flex-1 items-center justify-center">
           <EmptyState
             title="No webhooks found"
-            description="Webhooks allow external services to trigger your workflows via HTTP requests."
+            description="Incoming webhooks let external services trigger your workflows via HTTP requests. Outbound webhooks send HTTP requests to your services when tasks change state."
             docPage={docsPages.v1.webhooks}
             docLabel="Learn about webhooks"
           />
@@ -425,11 +449,79 @@ const SourceCaption = ({ sourceName }: { sourceName: V1WebhookSourceName }) => {
   }
 };
 
-const CreateWebhookModal = () => {
+type CreateWebhookStep =
+  'closed' | 'choose-direction' | 'configure-incoming' | 'configure-outbound';
+
+const CreateWebhookButton = () => {
   const canWrite = useCanWrite();
+  const [step, setStep] = useState<CreateWebhookStep>('closed');
+  const close = () => setStep('closed');
+
+  if (!canWrite) {
+    return null;
+  }
+
+  return (
+    <>
+      <Button variant="cta" onClick={() => setStep('choose-direction')}>
+        Create Webhook
+      </Button>
+      <Dialog
+        open={step === 'choose-direction'}
+        onOpenChange={(isOpen) => !isOpen && close()}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>What kind of webhook do you want?</DialogTitle>
+          </DialogHeader>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              className="rounded-lg border border-border p-4 text-left hover:bg-muted"
+              onClick={() => setStep('configure-incoming')}
+            >
+              <ArrowDownLeft className="mb-2 size-4" />
+              <p className="text-sm font-medium">Incoming</p>
+              <p className="text-xs text-muted-foreground">
+                Trigger workflows when an external service sends a request to
+                Hatchet.
+              </p>
+            </button>
+            <button
+              type="button"
+              className="rounded-lg border border-border p-4 text-left hover:bg-muted"
+              onClick={() => setStep('configure-outbound')}
+            >
+              <ArrowUpRight className="mb-2 size-4" />
+              <p className="text-sm font-medium">Outbound</p>
+              <p className="text-xs text-muted-foreground">
+                Send a request to your service when a task changes state.
+              </p>
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <CreateIncomingWebhookModal
+        open={step === 'configure-incoming'}
+        onClose={close}
+      />
+      <CreateOutboundWebhookModal
+        open={step === 'configure-outbound'}
+        onClose={close}
+      />
+    </>
+  );
+};
+
+const CreateIncomingWebhookModal = ({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) => {
   const { mutations, createWebhookURL } = useWebhooks();
   const { createWebhook, isCreatePending } = mutations;
-  const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const {
@@ -475,33 +567,25 @@ const CreateWebhookModal = () => {
 
       createWebhook(payload, {
         onSuccess: () => {
-          setOpen(false);
+          onClose();
           reset();
         },
       });
     },
-    [createWebhook, reset],
+    [createWebhook, onClose, reset],
   );
-
-  if (!canWrite) {
-    return null;
-  }
 
   return (
     <Dialog
       open={open}
       onOpenChange={(isOpen) => {
-        setOpen(isOpen);
-
         if (!isOpen) {
+          onClose();
           reset();
           setCopied(false);
         }
       }}
     >
-      <DialogTrigger asChild>
-        <Button variant="cta">Create Webhook</Button>
-      </DialogTrigger>
       <DialogContent className="max-h-[90dvh] max-w-[90%] overflow-y-auto md:max-w-[80%] lg:max-w-[60%] xl:max-w-[50%]">
         <DialogHeader>
           <DialogTitle className="flex flex-col items-start gap-y-4">
@@ -509,7 +593,7 @@ const CreateWebhookModal = () => {
               <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-100">
                 <Webhook className="size-4 text-indigo-700" />
               </div>
-              Create a webhook
+              Create an incoming webhook
             </div>
           </DialogTitle>
         </DialogHeader>

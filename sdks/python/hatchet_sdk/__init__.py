@@ -56,6 +56,7 @@ from hatchet_sdk.features.runs import BulkCancelReplayOptions, RunFilter, TaskRu
 from hatchet_sdk.features.scheduled import ScheduledRun
 from hatchet_sdk.features.streams import StreamEvent, StreamTopicMetadata
 from hatchet_sdk.features.webhooks import (
+    OutboundWebhookEventType,
     WebhookAPIKeyAuth,
     WebhookBasicAuth,
     WebhookHMACAlgorithm,
@@ -135,6 +136,7 @@ __all__ = [
     "OpenTelemetryConfig",
     "OrGroup",
     "OrGroupResult",
+    "OutboundWebhookEventType",
     "ParentCondition",
     "Priority",
     "RateLimit",

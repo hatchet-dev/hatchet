@@ -290,6 +290,13 @@ export enum V1ServerlessEndpointKind {
   VERCEL = "VERCEL",
 }
 
+export enum V1OutboundWebhookEventType {
+  TaskStarted = "task-started",
+  TaskCompleted = "task-completed",
+  TaskFailed = "task-failed",
+  TaskCancelled = "task-cancelled",
+}
+
 export enum V1WebhookHMACEncoding {
   HEX = "HEX",
   BASE64 = "BASE64",
@@ -1620,6 +1627,39 @@ export interface V1UpdateWebhookRequest {
   staticPayload?: object;
   /** Whether to return the triggered event as the response payload when this webhook is triggered */
   returnEventAsResponsePayload?: boolean;
+}
+
+export interface V1OutboundWebhook {
+  /** The ID of the tenant associated with this webhook. */
+  tenantId: string;
+  /** The name of the webhook, unique within the tenant */
+  name: string;
+  /** The events that cause a request to be sent to the destination URL */
+  subscriptions: V1OutboundWebhookEventType[];
+  /** The URL that requests are sent to */
+  destinationUrl: string;
+}
+
+export interface V1OutboundWebhookList {
+  rows: V1OutboundWebhook[];
+}
+
+export interface V1CreateOutboundWebhookRequest {
+  /**
+   * The name of the webhook. If an outbound webhook with this name already exists, it is overwritten.
+   * @minLength 1
+   */
+  name: string;
+  /**
+   * The events that cause a request to be sent to the destination URL
+   * @minItems 1
+   */
+  subscriptions: V1OutboundWebhookEventType[];
+  /**
+   * The http or https URL to send requests to
+   * @minLength 1
+   */
+  destinationUrl: string;
 }
 
 /** The health of the endpoint as last observed by the serverless operator. Written on state transitions only, so changedAt is the time the endpoint last flipped between healthy and unhealthy. */

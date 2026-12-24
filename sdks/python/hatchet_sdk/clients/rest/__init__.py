@@ -369,6 +369,9 @@ if TYPE_CHECKING:
     from hatchet_sdk.clients.rest.models.v1_create_filter_request import (
         V1CreateFilterRequest,
     )
+    from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request import (
+        V1CreateOutboundWebhookRequest,
+    )
     from hatchet_sdk.clients.rest.models.v1_create_sandbox_provider_request import (
         V1CreateSandboxProviderRequest,
     )
@@ -438,6 +441,13 @@ if TYPE_CHECKING:
     )
     from hatchet_sdk.clients.rest.models.v1_logs_point_metric import V1LogsPointMetric
     from hatchet_sdk.clients.rest.models.v1_logs_point_metrics import V1LogsPointMetrics
+    from hatchet_sdk.clients.rest.models.v1_outbound_webhook import V1OutboundWebhook
+    from hatchet_sdk.clients.rest.models.v1_outbound_webhook_event_type import (
+        V1OutboundWebhookEventType,
+    )
+    from hatchet_sdk.clients.rest.models.v1_outbound_webhook_list import (
+        V1OutboundWebhookList,
+    )
     from hatchet_sdk.clients.rest.models.v1_replay_task_request import (
         V1ReplayTaskRequest,
     )
@@ -840,6 +850,7 @@ _LAZY_IMPORTS: dict[str, str] = {
     "V1ConcurrencyTotals": "hatchet_sdk.clients.rest.models.v1_concurrency_totals",
     "V1CreateDynamicDagRequest": "hatchet_sdk.clients.rest.models.v1_create_dynamic_dag_request",
     "V1CreateFilterRequest": "hatchet_sdk.clients.rest.models.v1_create_filter_request",
+    "V1CreateOutboundWebhookRequest": "hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request",
     "V1CreateSandboxProviderRequest": "hatchet_sdk.clients.rest.models.v1_create_sandbox_provider_request",
     "V1CreateServerlessEndpointRequest": "hatchet_sdk.clients.rest.models.v1_create_serverless_endpoint_request",
     "V1CreateWebhookRequest": "hatchet_sdk.clients.rest.models.v1_create_webhook_request",
@@ -871,6 +882,9 @@ _LAZY_IMPORTS: dict[str, str] = {
     "V1LogLineOrderByDirection": "hatchet_sdk.clients.rest.models.v1_log_line_order_by_direction",
     "V1LogsPointMetric": "hatchet_sdk.clients.rest.models.v1_logs_point_metric",
     "V1LogsPointMetrics": "hatchet_sdk.clients.rest.models.v1_logs_point_metrics",
+    "V1OutboundWebhook": "hatchet_sdk.clients.rest.models.v1_outbound_webhook",
+    "V1OutboundWebhookEventType": "hatchet_sdk.clients.rest.models.v1_outbound_webhook_event_type",
+    "V1OutboundWebhookList": "hatchet_sdk.clients.rest.models.v1_outbound_webhook_list",
     "V1ReplayTaskRequest": "hatchet_sdk.clients.rest.models.v1_replay_task_request",
     "V1ReplayedTasks": "hatchet_sdk.clients.rest.models.v1_replayed_tasks",
     "V1RestoreTaskResponse": "hatchet_sdk.clients.rest.models.v1_restore_task_response",

@@ -1695,6 +1695,18 @@ type V1CreateFilterRequest struct {
 	WorkflowId openapi_types.UUID `json:"workflowId"`
 }
 
+// V1CreateOutboundWebhookRequest defines model for V1CreateOutboundWebhookRequest.
+type V1CreateOutboundWebhookRequest struct {
+	// DestinationUrl The http or https URL to send requests to
+	DestinationUrl string `json:"destinationUrl"`
+
+	// Name The name of the webhook. If an outbound webhook with this name already exists, it is overwritten.
+	Name string `json:"name"`
+
+	// Subscriptions The events that cause a request to be sent to the destination URL
+	Subscriptions []V1OutboundWebhookEventType `json:"subscriptions"`
+}
+
 // V1CreateSandboxProviderRequest defines model for V1CreateSandboxProviderRequest.
 type V1CreateSandboxProviderRequest struct {
 	// ApiKey The sandbox provider API key. It is write-only, stored encrypted and never returned.
@@ -2126,6 +2138,29 @@ type V1LogsPointMetric struct {
 // V1LogsPointMetrics defines model for V1LogsPointMetrics.
 type V1LogsPointMetrics struct {
 	Results *[]V1LogsPointMetric `json:"results,omitempty"`
+}
+
+// V1OutboundWebhook defines model for V1OutboundWebhook.
+type V1OutboundWebhook struct {
+	// DestinationUrl The URL that requests are sent to
+	DestinationUrl string `json:"destinationUrl"`
+
+	// Name The name of the webhook, unique within the tenant
+	Name string `json:"name"`
+
+	// Subscriptions The events that cause a request to be sent to the destination URL
+	Subscriptions []V1OutboundWebhookEventType `json:"subscriptions"`
+
+	// TenantId The ID of the tenant associated with this webhook.
+	TenantId string `json:"tenantId"`
+}
+
+// V1OutboundWebhookEventType defines model for V1OutboundWebhookEventType.
+type V1OutboundWebhookEventType = enums.V1OutboundWebhookEventType
+
+// V1OutboundWebhookList defines model for V1OutboundWebhookList.
+type V1OutboundWebhookList struct {
+	Rows []V1OutboundWebhook `json:"rows"`
 }
 
 // V1ReplayTaskRequest defines model for V1ReplayTaskRequest.
@@ -3990,6 +4025,9 @@ type V1FilterCreateJSONRequestBody = V1CreateFilterRequest
 // V1FilterUpdateJSONRequestBody defines body for V1FilterUpdate for application/json ContentType.
 type V1FilterUpdateJSONRequestBody = V1UpdateFilterRequest
 
+// V1OutboundWebhookCreateJSONRequestBody defines body for V1OutboundWebhookCreate for application/json ContentType.
+type V1OutboundWebhookCreateJSONRequestBody = V1CreateOutboundWebhookRequest
+
 // V1SandboxProviderCreateJSONRequestBody defines body for V1SandboxProviderCreate for application/json ContentType.
 type V1SandboxProviderCreateJSONRequestBody = V1CreateSandboxProviderRequest
 
@@ -4480,6 +4518,17 @@ type ClientInterface interface {
 
 	// V1TenantLogLineList request
 	V1TenantLogLineList(ctx context.Context, tenant openapi_types.UUID, params *V1TenantLogLineListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1OutboundWebhookList request
+	V1OutboundWebhookList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1OutboundWebhookCreateWithBody request with any body
+	V1OutboundWebhookCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	V1OutboundWebhookCreate(ctx context.Context, tenant openapi_types.UUID, body V1OutboundWebhookCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1OutboundWebhookDelete request
+	V1OutboundWebhookDelete(ctx context.Context, tenant openapi_types.UUID, outboundWebhook string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// V1SandboxProviderList request
 	V1SandboxProviderList(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -5556,6 +5605,54 @@ func (c *Client) V1TenantLogLineGetPointMetrics(ctx context.Context, tenant open
 
 func (c *Client) V1TenantLogLineList(ctx context.Context, tenant openapi_types.UUID, params *V1TenantLogLineListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewV1TenantLogLineListRequest(c.Server, tenant, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1OutboundWebhookList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1OutboundWebhookListRequest(c.Server, tenant)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1OutboundWebhookCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1OutboundWebhookCreateRequestWithBody(c.Server, tenant, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1OutboundWebhookCreate(ctx context.Context, tenant openapi_types.UUID, body V1OutboundWebhookCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1OutboundWebhookCreateRequest(c.Server, tenant, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1OutboundWebhookDelete(ctx context.Context, tenant openapi_types.UUID, outboundWebhook string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1OutboundWebhookDeleteRequest(c.Server, tenant, outboundWebhook)
 	if err != nil {
 		return nil, err
 	}
@@ -10070,6 +10167,128 @@ func NewV1TenantLogLineListRequest(server string, tenant openapi_types.UUID, par
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1OutboundWebhookListRequest generates requests for V1OutboundWebhookList
+func NewV1OutboundWebhookListRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/outbound-webhooks", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1OutboundWebhookCreateRequest calls the generic V1OutboundWebhookCreate builder with application/json body
+func NewV1OutboundWebhookCreateRequest(server string, tenant openapi_types.UUID, body V1OutboundWebhookCreateJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewV1OutboundWebhookCreateRequestWithBody(server, tenant, "application/json", bodyReader)
+}
+
+// NewV1OutboundWebhookCreateRequestWithBody generates requests for V1OutboundWebhookCreate with any type of body
+func NewV1OutboundWebhookCreateRequestWithBody(server string, tenant openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/outbound-webhooks", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewV1OutboundWebhookDeleteRequest generates requests for V1OutboundWebhookDelete
+func NewV1OutboundWebhookDeleteRequest(server string, tenant openapi_types.UUID, outboundWebhook string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "outbound-webhook", runtime.ParamLocationPath, outboundWebhook)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/outbound-webhooks/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -17443,6 +17662,17 @@ type ClientWithResponsesInterface interface {
 	// V1TenantLogLineListWithResponse request
 	V1TenantLogLineListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1TenantLogLineListParams, reqEditors ...RequestEditorFn) (*V1TenantLogLineListResponse, error)
 
+	// V1OutboundWebhookListWithResponse request
+	V1OutboundWebhookListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1OutboundWebhookListResponse, error)
+
+	// V1OutboundWebhookCreateWithBodyWithResponse request with any body
+	V1OutboundWebhookCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1OutboundWebhookCreateResponse, error)
+
+	V1OutboundWebhookCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1OutboundWebhookCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1OutboundWebhookCreateResponse, error)
+
+	// V1OutboundWebhookDeleteWithResponse request
+	V1OutboundWebhookDeleteWithResponse(ctx context.Context, tenant openapi_types.UUID, outboundWebhook string, reqEditors ...RequestEditorFn) (*V1OutboundWebhookDeleteResponse, error)
+
 	// V1SandboxProviderListWithResponse request
 	V1SandboxProviderListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*V1SandboxProviderListResponse, error)
 
@@ -19010,6 +19240,82 @@ func (r V1TenantLogLineListResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r V1TenantLogLineListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1OutboundWebhookListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1OutboundWebhookList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1OutboundWebhookListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1OutboundWebhookListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1OutboundWebhookCreateResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1OutboundWebhook
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1OutboundWebhookCreateResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1OutboundWebhookCreateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1OutboundWebhookDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1OutboundWebhook
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1OutboundWebhookDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1OutboundWebhookDeleteResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -22622,6 +22928,41 @@ func (c *ClientWithResponses) V1TenantLogLineListWithResponse(ctx context.Contex
 	return ParseV1TenantLogLineListResponse(rsp)
 }
 
+// V1OutboundWebhookListWithResponse request returning *V1OutboundWebhookListResponse
+func (c *ClientWithResponses) V1OutboundWebhookListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1OutboundWebhookListResponse, error) {
+	rsp, err := c.V1OutboundWebhookList(ctx, tenant, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1OutboundWebhookListResponse(rsp)
+}
+
+// V1OutboundWebhookCreateWithBodyWithResponse request with arbitrary body returning *V1OutboundWebhookCreateResponse
+func (c *ClientWithResponses) V1OutboundWebhookCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1OutboundWebhookCreateResponse, error) {
+	rsp, err := c.V1OutboundWebhookCreateWithBody(ctx, tenant, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1OutboundWebhookCreateResponse(rsp)
+}
+
+func (c *ClientWithResponses) V1OutboundWebhookCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1OutboundWebhookCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1OutboundWebhookCreateResponse, error) {
+	rsp, err := c.V1OutboundWebhookCreate(ctx, tenant, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1OutboundWebhookCreateResponse(rsp)
+}
+
+// V1OutboundWebhookDeleteWithResponse request returning *V1OutboundWebhookDeleteResponse
+func (c *ClientWithResponses) V1OutboundWebhookDeleteWithResponse(ctx context.Context, tenant openapi_types.UUID, outboundWebhook string, reqEditors ...RequestEditorFn) (*V1OutboundWebhookDeleteResponse, error) {
+	rsp, err := c.V1OutboundWebhookDelete(ctx, tenant, outboundWebhook, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1OutboundWebhookDeleteResponse(rsp)
+}
+
 // V1SandboxProviderListWithResponse request returning *V1SandboxProviderListResponse
 func (c *ClientWithResponses) V1SandboxProviderListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*V1SandboxProviderListResponse, error) {
 	rsp, err := c.V1SandboxProviderList(ctx, tenant, params, reqEditors...)
@@ -26137,6 +26478,154 @@ func ParseV1TenantLogLineListResponse(rsp *http.Response) (*V1TenantLogLineListR
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1OutboundWebhookListResponse parses an HTTP response from a V1OutboundWebhookListWithResponse call
+func ParseV1OutboundWebhookListResponse(rsp *http.Response) (*V1OutboundWebhookListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1OutboundWebhookListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1OutboundWebhookList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1OutboundWebhookCreateResponse parses an HTTP response from a V1OutboundWebhookCreateWithResponse call
+func ParseV1OutboundWebhookCreateResponse(rsp *http.Response) (*V1OutboundWebhookCreateResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1OutboundWebhookCreateResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1OutboundWebhook
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1OutboundWebhookDeleteResponse parses an HTTP response from a V1OutboundWebhookDeleteWithResponse call
+func ParseV1OutboundWebhookDeleteResponse(rsp *http.Response) (*V1OutboundWebhookDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1OutboundWebhookDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1OutboundWebhook
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest TooManyRequests

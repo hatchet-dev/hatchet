@@ -238,6 +238,12 @@ export const queries = createQueryKeyStore({
       queryFn: async () => (await api.v1WebhookList(tenant, params)).data,
     }),
   },
+  v1OutboundWebhooks: {
+    list: (tenant: string) => ({
+      queryKey: ['v1:outbound-webhook:list', tenant],
+      queryFn: async () => (await api.v1OutboundWebhookList(tenant)).data,
+    }),
+  },
   v1SandboxProviders: {
     list: (tenant: string, query: { offset: number; limit: number }) => ({
       queryKey: ['v1:sandbox-provider:list', tenant, query],
