@@ -1,8 +1,12 @@
 package signal
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -716,7 +720,7 @@ func (s *OLAPSignaler) SendInternalEvents(ctx context.Context, tenantId uuid.UUI
 	)
 }
 
-func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, events []v1.InternalTaskEvent) error {
+func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, eventName sqlcv1.V1OutboundWebhookEventType, events []v1.InternalTaskEvent) error {
 	ctx, span := telemetry.NewSpan(ctx, "OLAPSignaler.SendOutboundWebhooks")
 	defer span.End()
 
@@ -726,7 +730,39 @@ func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.U
 		return nil
 	}
 
-	return nil
+	webhooks, err := s.repo.OutboundWebhooks().GetOutboundWebhooks(ctx, tenantId)
+
+	if err != nil {
+		return fmt.Errorf("failed to look up outbound webhooks: %w", err)
+	}
+
+	for _, event := range events {
+		fmt.Println(event.EventType, event.EventKey)
+	}
+
+	eg := &errgroup.Group{}
+
+	for _, webhook := range webhooks {
+		if slices.Contains(webhook.Subscriptions, eventName) {
+			eg.Go(func() error {
+				data, _ := json.Marshal(map[string]string{"task": "completed"})
+				req, _ := http.NewRequest(http.MethodPost, webhook.DestinationUrl, bytes.NewReader(data))
+				req.Header.Set("Content-Type", "application/json")
+				client := &http.Client{Timeout: 10 * time.Second}
+				resp, err := client.Do(req)
+
+				if err != nil {
+					return err
+				}
+
+				defer resp.Body.Close()
+
+				return nil
+			})
+		}
+	}
+
+	return eg.Wait()
 }
 
 func (s *OLAPSignaler) SignalEventsCreated(ctx context.Context, tenantId uuid.UUID, eventIdToOpts map[uuid.UUID]v1.EventTriggerOpts, eventIdsToRuns map[uuid.UUID][]*v1.Run) error {

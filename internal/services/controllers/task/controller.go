@@ -740,7 +740,7 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
-	if err := tc.signaler.SendOutboundWebhooks(ctx, tenantId, res.InternalEvents); err != nil {
+	if err := tc.signaler.SendOutboundWebhooks(ctx, tenantId, sqlcv1.V1OutboundWebhookEventTypeTaskCompleted, res.InternalEvents); err != nil {
 		return err
 	}
 

@@ -46,7 +46,7 @@ func (q *Queries) ListOutboundWebhooksForTenant(ctx context.Context, db DBTX, te
 const upsertOutboundWebhook = `-- name: UpsertOutboundWebhook :one
 INSERT INTO v1_outbound_webhook (tenant_id, name, subscriptions, destination_url)
 VALUES ($1::UUID, $2::TEXT, $3::v1_outbound_webhook_event_type[], $4::TEXT)
-ON CONFLICT DO UPDATE
+ON CONFLICT (tenant_id, name) DO UPDATE
 SET
     subscriptions = EXCLUDED.subscriptions,
     destination_url = EXCLUDED.destination_url
