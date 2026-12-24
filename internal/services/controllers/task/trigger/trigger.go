@@ -9,8 +9,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/olap/signal"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
@@ -153,6 +155,20 @@ func (tw *TriggerWriter) TriggerFromWorkflowNamesWaiting(ctx context.Context, te
 	return tw.triggerFromWorkflowNames(ctx, tenantId, opts, true)
 }
 
+func taskStartedWebhookPayload(t *v1.V1TaskWithPayload) v1.OutboundWebhookPayload {
+	return v1.OutboundWebhookPayload{
+		EventType: enums.V1OutboundWebhookEventTypeTaskCompleted,
+		TaskStarted: &v1.TaskStartedOutboundWebhookPayload{
+			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
+				TaskExternalId: t.ExternalID,
+			},
+			WorkflowID: t.WorkflowID,
+			RetryCount: t.RetryCount,
+			WorkerID:   *t.Runtime.WorkerID,
+		},
+	}
+}
+
 func (tw *TriggerWriter) triggerFromWorkflowNames(ctx context.Context, tenantId uuid.UUID, opts []*v1.WorkflowNameTriggerOpts, waitForSlot bool) ([]v1.IdempotencyCollision, error) {
 	release, err := tw.acquireSlot(ctx, waitForSlot)
 	if err != nil {
@@ -183,6 +199,10 @@ func (tw *TriggerWriter) triggerFromWorkflowNames(ctx context.Context, tenantId 
 		if err := tw.signaler.SignalCELEvaluationFailures(ctx, tenantId, celEvaluationFailures); err != nil {
 			tw.l.Error().Ctx(ctx).Err(err).Msg("failed to signal CEL evaluation failures in TriggerFromWorkflowNames")
 		}
+	}
+
+	if err := tw.repo.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(tasks, taskStartedWebhookPayload)); err != nil {
+		return nil, err
 	}
 
 	return idempotencyKeyCollisions, nil

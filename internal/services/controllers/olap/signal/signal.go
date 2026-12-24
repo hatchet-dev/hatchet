@@ -1,12 +1,8 @@
 package signal
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -718,65 +714,6 @@ func (s *OLAPSignaler) SendInternalEvents(ctx context.Context, tenantId uuid.UUI
 		msgqueue.TASK_PROCESSING_QUEUE,
 		msg,
 	)
-}
-
-func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, events []v1.OutboundWebhookPayload) error {
-	// todo: this whole thing probably needs to run non-blocking, and also maybe just log on failure
-	// instead of erroring and blocking
-
-	ctx, span := telemetry.NewSpan(ctx, "OLAPSignaler.SendOutboundWebhooks")
-	defer span.End()
-
-	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
-
-	if len(events) == 0 {
-		return nil
-	}
-
-	webhooks, err := s.repo.OutboundWebhooks().GetOutboundWebhooks(ctx, tenantId)
-
-	if err != nil {
-		return fmt.Errorf("failed to look up outbound webhooks: %w", err)
-	}
-
-	eg := &errgroup.Group{}
-	client := &http.Client{Timeout: 10 * time.Second}
-
-	for _, webhook := range webhooks {
-		for _, event := range events {
-			if !slices.Contains(webhook.Subscriptions, event.EventType) {
-				continue
-			}
-
-			eg.Go(func() error {
-				data, err := json.Marshal(event)
-
-				if err != nil {
-					return fmt.Errorf("failed to marshal outbound webhook payload: %w", err)
-				}
-
-				req, err := http.NewRequest(http.MethodPost, webhook.DestinationUrl, bytes.NewReader(data))
-
-				if err != nil {
-					return fmt.Errorf("failed to create http request for outbound webhook: %w", err)
-				}
-
-				req.Header.Set("Content-Type", "application/json")
-
-				resp, err := client.Do(req)
-
-				if err != nil {
-					return err
-				}
-
-				defer resp.Body.Close()
-
-				return nil
-			})
-		}
-	}
-
-	return eg.Wait()
 }
 
 func (s *OLAPSignaler) SignalEventsCreated(ctx context.Context, tenantId uuid.UUID, eventIdToOpts map[uuid.UUID]v1.EventTriggerOpts, eventIdsToRuns map[uuid.UUID][]*v1.Run) error {
