@@ -718,24 +718,12 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 
 	// instrumentation
 	tenantMetricsEnabled := tc.promGate.Enabled(ctx, tenantId)
-	webhookPayloads := make([]v1.OutboundWebhookPayload, 0)
 
-	for _, t := range res.ReleasedTasks {
+	for range res.ReleasedTasks {
 		prometheus.SucceededTasks.Inc()
 		if tenantMetricsEnabled {
 			prometheus.TenantSucceededTasks.WithLabelValues(tenantId.String()).Inc()
 		}
-
-		webhookPayloads = append(webhookPayloads, v1.OutboundWebhookPayload{
-			EventType: enums.V1OutboundWebhookEventTypeTaskCompleted,
-			TaskCompleted: &v1.TaskCompletedOutboundWebhookPayload{
-				BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
-					TaskExternalId: t.ExternalID,
-				},
-				WorkflowID: t.WorkflowID,
-				WorkerID:   t.WorkerID,
-				RetryCount: t.RetryCount,
-			}})
 	}
 
 	tc.notifyQueuesOnCompletion(ctx, tenantId, res.ReleasedTasks)
@@ -752,13 +740,27 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
-	if err := tc.signaler.SendOutboundWebhooks(ctx, tenantId, enums.V1OutboundWebhookEventTypeTaskCompleted, webhookPayloads); err != nil {
+	if err := tc.signaler.SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedWebhookPayload)); err != nil {
 		return err
 	}
 
 	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
 
 	return nil
+}
+
+func taskCompletedWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	return v1.OutboundWebhookPayload{
+		EventType: enums.V1OutboundWebhookEventTypeTaskCompleted,
+		TaskCompleted: &v1.TaskCompletedOutboundWebhookPayload{
+			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
+				TaskExternalId: t.ExternalID,
+			},
+			WorkflowID: t.WorkflowID,
+			WorkerID:   t.WorkerID,
+			RetryCount: t.RetryCount,
+		},
+	}
 }
 
 // dispatchSatisfiedDurableEntries delivers entries that operator step children satisfied in their
