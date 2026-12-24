@@ -237,11 +237,13 @@ func (w *workerRepository) ListWorkers(ctx context.Context, tenantId uuid.UUID, 
 	}
 
 	queryParams := sqlcv1.ListWorkersParams{
-		Tenantid: tenantId,
+		Internaloperatorkinds: InternalOperatorKinds,
+		Tenantid:              tenantId,
 	}
 
 	countParams := sqlcv1.CountWorkersParams{
-		Tenantid: tenantId,
+		Internaloperatorkinds: InternalOperatorKinds,
+		Tenantid:              tenantId,
 	}
 
 	if opts.Action != nil {
@@ -335,7 +337,7 @@ type TenantIdSlotTypeTuple struct {
 }
 
 func (w *workerRepository) ListActiveSDKsPerTenant(ctx context.Context) (map[TenantIdSDKTuple]int64, error) {
-	sdks, err := w.queries.ListActiveSDKsPerTenant(ctx, w.pool.ForShared())
+	sdks, err := w.queries.ListActiveSDKsPerTenant(ctx, w.pool.ForShared(), InternalOperatorKinds)
 
 	if err != nil {
 		return nil, fmt.Errorf("could not list active sdks per tenant: %w", err)
@@ -397,7 +399,7 @@ func (w *workerRepository) ListActiveSlotsPerTenantAndSlotType(ctx context.Conte
 }
 
 func (w *workerRepository) CountActiveWorkersPerTenant(ctx context.Context) (map[uuid.UUID]int64, error) {
-	workers, err := w.queries.ListActiveWorkersPerTenant(ctx, w.pool.ForShared())
+	workers, err := w.queries.ListActiveWorkersPerTenant(ctx, w.pool.ForShared(), InternalOperatorKinds)
 
 	if err != nil {
 		return nil, fmt.Errorf("could not list active workers per tenant: %w", err)

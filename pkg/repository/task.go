@@ -2245,8 +2245,8 @@ func (r *TaskRepositoryImpl) GetQueueSizes(ctx context.Context, tenantId uuid.UU
 	db := r.pool.ForTenant(tenantId)
 
 	return r.queries.GetQueueSizes(ctx, db, sqlcv1.GetQueueSizesParams{
-		Tenantid:                   tenantId,
-		Bulkrunactionworkflownames: BulkRunActionWorkflowNames,
+		Tenantid:              tenantId,
+		Internalworkflownames: InternalWorkflowNames,
 	})
 }
 
