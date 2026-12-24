@@ -721,6 +721,9 @@ func (s *OLAPSignaler) SendInternalEvents(ctx context.Context, tenantId uuid.UUI
 }
 
 func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, eventName enums.V1OutboundWebhookEventType, events []v1.InternalTaskEvent) error {
+	// todo: this whole thing probably needs to run non-blocking, and also maybe just log on failure
+	// instead of erroring and blocking
+
 	ctx, span := telemetry.NewSpan(ctx, "OLAPSignaler.SendOutboundWebhooks")
 	defer span.End()
 
