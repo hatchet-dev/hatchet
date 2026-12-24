@@ -3675,6 +3675,7 @@ type V1OtelTraceOlap struct {
 type V1OutboundWebhook struct {
 	TenantID               uuid.UUID                          `json:"tenant_id"`
 	Name                   string                             `json:"name"`
+	WorkflowID             uuid.UUID                          `json:"workflow_id"`
 	Subscriptions          []enums.V1OutboundWebhookEventType `json:"subscriptions"`
 	DestinationUrl         string                             `json:"destination_url"`
 	EncryptedSigningSecret []byte                             `json:"encrypted_signing_secret"`
