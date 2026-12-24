@@ -156,7 +156,7 @@ func NewRepository(
 		serverless:          newServerlessRepository(shared),
 		sandbox:             newSandboxRepository(shared),
 		incomingWebhooks:    newIncomingWebhookRepository(shared),
-		outboundWebhooks:    newOutboundWebhookRepository(shared),
+		outboundWebhooks:    newOutboundWebhookRepository(shared, cacheDuration),
 		payloadStore:        shared.payloadStore,
 		idempotency:         newIdempotencyRepository(shared),
 		intervals:           newIntervalSettingsRepository(shared),

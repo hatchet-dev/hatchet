@@ -17,7 +17,7 @@ type OutboundWebhookRepository interface {
 	ListOutboundWebhooks(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.V1OutboundWebhook, error)
 	DeleteOutboundWebhook(ctx context.Context, tenantId uuid.UUID, name string) (*sqlcv1.V1OutboundWebhook, error)
 
-	// GetOutboundWebhooks caches its result for up to a minute per process, so webhooks created or
+	// GetOutboundWebhooks caches its result per process for the configured cache duration, so webhooks created or
 	// deleted through another process are not seen immediately. Use ListOutboundWebhooks for current data.
 	GetOutboundWebhooks(ctx context.Context, tenantId uuid.UUID) (map[string]sqlcv1.V1OutboundWebhook, error)
 }
@@ -28,10 +28,10 @@ type outboundWebhookRepository struct {
 	tenantIdToOutboundWebhooks *expirable.LRU[uuid.UUID, map[string]sqlcv1.V1OutboundWebhook]
 }
 
-func newOutboundWebhookRepository(shared *sharedRepository) OutboundWebhookRepository {
+func newOutboundWebhookRepository(shared *sharedRepository, cacheDuration time.Duration) OutboundWebhookRepository {
 	return &outboundWebhookRepository{
 		sharedRepository:           shared,
-		tenantIdToOutboundWebhooks: expirable.NewLRU[uuid.UUID, map[string]sqlcv1.V1OutboundWebhook](1000, nil, time.Minute),
+		tenantIdToOutboundWebhooks: expirable.NewLRU[uuid.UUID, map[string]sqlcv1.V1OutboundWebhook](1000, nil, cacheDuration),
 	}
 }
 
