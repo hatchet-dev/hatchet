@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v4"
@@ -11,6 +12,7 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v1"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator/safeclient"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -51,6 +53,28 @@ func (w *V1WebhooksService) V1OutboundWebhookCreate(ctx echo.Context, request ge
 	// a webhook on the workflow that sends webhooks would trigger itself in a loop
 	if err != nil || workflow.Workflow.TenantId != tenant.ID || workflow.Workflow.Name == v1.OutboundWebhookWorkflowName {
 		return gen.V1OutboundWebhookCreate400JSONResponse(apierrors.NewAPIErrors("workflow not found")), nil
+	}
+
+	existingWebhooks, err := w.config.V1.OutboundWebhooks().ListOutboundWebhooks(ctx.Request().Context(), tenant.ID)
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to list outbound webhooks: %w", err)
+	}
+
+	isOverwrite := slices.ContainsFunc(existingWebhooks, func(existing *sqlcv1.V1OutboundWebhook) bool {
+		return existing.Name == request.Body.Name
+	})
+
+	if !isOverwrite {
+		canCreate, _, err := w.config.V1.TenantLimit().CanCreate(ctx.Request().Context(), enums.LimitResourceOUTBOUNDWEBHOOK, tenant.ID, 1)
+
+		if err != nil {
+			return nil, fmt.Errorf("failed to check if outbound webhook can be created: %w", err)
+		}
+
+		if !canCreate {
+			return gen.V1OutboundWebhookCreate400JSONResponse(apierrors.NewAPIErrors("outbound webhook limit reached")), nil
+		}
 	}
 
 	encryptedSigningSecret, err := w.config.Encryption.Encrypt([]byte(request.Body.SigningSecret), v1.OutboundWebhookSigningSecretDataId)

@@ -16,6 +16,7 @@ const (
 	LimitResourceCRON            LimitResource = "CRON"
 	LimitResourceSCHEDULE        LimitResource = "SCHEDULE"
 	LimitResourceINCOMINGWEBHOOK LimitResource = "INCOMING_WEBHOOK"
+	LimitResourceOUTBOUNDWEBHOOK LimitResource = "OUTBOUND_WEBHOOK"
 	LimitResourceSTREAMTOPIC     LimitResource = "STREAM_TOPIC"
 	LimitResourceSTREAMMESSAGE   LimitResource = "STREAM_MESSAGE"
 	LimitResourceSTREAMRETENTION LimitResource = "STREAM_RETENTION"
@@ -42,6 +43,7 @@ func (e LimitResource) Valid() bool {
 		LimitResourceCRON,
 		LimitResourceSCHEDULE,
 		LimitResourceINCOMINGWEBHOOK,
+		LimitResourceOUTBOUNDWEBHOOK,
 		LimitResourceSTREAMTOPIC,
 		LimitResourceSTREAMMESSAGE,
 		LimitResourceSTREAMRETENTION:
@@ -59,6 +61,7 @@ func AllLimitResourceValues() []LimitResource {
 		LimitResourceCRON,
 		LimitResourceSCHEDULE,
 		LimitResourceINCOMINGWEBHOOK,
+		LimitResourceOUTBOUNDWEBHOOK,
 		LimitResourceSTREAMTOPIC,
 		LimitResourceSTREAMMESSAGE,
 		LimitResourceSTREAMRETENTION,

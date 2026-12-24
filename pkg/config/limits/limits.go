@@ -24,6 +24,9 @@ type LimitConfigFile struct {
 	DefaultIncomingWebhookLimit      int32 `mapstructure:"defaultIncomingWebhookLimit" json:"defaultIncomingWebhookLimit,omitempty" default:"5"`
 	DefaultIncomingWebhookAlarmLimit int32 `mapstructure:"defaultIncomingWebhookAlarmLimit" json:"defaultIncomingWebhookALarmLimit,omitempty" default:"4"`
 
+	DefaultOutboundWebhookLimit      int32 `mapstructure:"defaultOutboundWebhookLimit" json:"defaultOutboundWebhookLimit,omitempty" default:"5"`
+	DefaultOutboundWebhookAlarmLimit int32 `mapstructure:"defaultOutboundWebhookAlarmLimit" json:"defaultOutboundWebhookAlarmLimit,omitempty" default:"4"`
+
 	DefaultStreamTopicLimit      int32 `mapstructure:"defaultStreamTopicLimit" json:"defaultStreamTopicLimit,omitempty" default:"100000"`
 	DefaultStreamTopicAlarmLimit int32 `mapstructure:"defaultStreamTopicAlarmLimit" json:"defaultStreamTopicAlarmLimit,omitempty" default:"80000"`
 

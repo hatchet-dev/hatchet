@@ -684,33 +684,11 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 		return err
 	}
 
-	if err := tc.triggerOutboundWebhookDeliveries(ctx, tenantId, enumerables.Map(acks, taskStartedWebhookPayload)); err != nil {
-		return err
-	}
+	tc.triggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
+		return enumerables.Map(acks, taskStartedWebhookPayload)
+	})
 
 	return nil
-}
-
-func taskStartedWebhookPayload(t *sqlcv1.MarkTaskRuntimesAckedRow) v1.OutboundWebhookPayload {
-	var assignedAt *time.Time
-
-	if t.AssignedAt.Valid {
-		assignedAt = &t.AssignedAt.Time
-	}
-
-	return v1.OutboundWebhookPayload{
-		EventType:  enums.V1OutboundWebhookEventTypeTaskStarted,
-		WorkflowID: t.WorkflowID,
-		TaskStarted: &v1.TaskStartedOutboundWebhookPayload{
-			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
-				TaskExternalId: t.ExternalID,
-				RetryCount:     t.RetryCount,
-			},
-			WorkerID:   t.WorkerID,
-			AckedAt:    t.AckedAt.Time,
-			AssignedAt: assignedAt,
-		},
-	}
 }
 
 func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId uuid.UUID, payloads [][]byte) error {
@@ -768,46 +746,13 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
-	if err := tc.triggerOutboundWebhookDeliveries(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedWebhookPayload)); err != nil {
-		return err
-	}
+	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return taskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
+	})
 
 	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
 
 	return nil
-}
-
-func taskCompletedCancelledWebhookPayload(t *sqlcv1.ReleaseTasksRow, eventType enums.V1OutboundWebhookEventType) v1.OutboundWebhookPayload {
-	return v1.OutboundWebhookPayload{
-		EventType:  eventType,
-		WorkflowID: t.WorkflowID,
-		TaskFinished: &v1.TaskFinishedOutboundWebhookPayload{
-			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
-				TaskExternalId: t.ExternalID,
-				RetryCount:     t.RetryCount,
-			},
-		},
-	}
-}
-
-func taskCompletedWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-	return taskCompletedCancelledWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
-}
-func taskCancelledWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-	return taskCompletedCancelledWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
-}
-func taskFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow, reason v1.OutboundWebhookTaskFailedReason) v1.OutboundWebhookPayload {
-	return v1.OutboundWebhookPayload{
-		EventType:  enums.V1OutboundWebhookEventTypeTaskFailed,
-		WorkflowID: t.WorkflowID,
-		TaskFailed: &v1.TaskFailedOutboundWebhookPayload{
-			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
-				TaskExternalId: t.ExternalID,
-				RetryCount:     t.RetryCount,
-			},
-			Reason: reason,
-		},
-	}
 }
 
 // dispatchSatisfiedDurableEntries delivers entries that operator step children satisfied in their
@@ -923,13 +868,9 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 		return err
 	}
 
-	failedWebhookPayloads := enumerables.Map(res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
 		return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
 	})
-
-	if err := tc.triggerOutboundWebhookDeliveries(ctx, tenantId, failedWebhookPayloads); err != nil {
-		return err
-	}
 
 	// a retried task is still running, so only orchestrators that reached terminal FAILED get the
 	// reliable OLAP publish
@@ -1166,17 +1107,13 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 	}
 
 	// scheduling timeouts are published as cancellations, but the task's status is FAILED
-	webhookPayloads := enumerables.Map(res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
 		if schedulingTimedOut[t.ID] {
 			return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonSchedulingTimeout)
 		}
 
-		return taskCancelledWebhookPayload(t)
+		return taskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
 	})
-
-	if err := tc.triggerOutboundWebhookDeliveries(ctx, tenantId, webhookPayloads); err != nil {
-		return err
-	}
 
 	// outerErr accumulates every per-task publish failure above (including the orchestrator
 	// terminal events and the child cancellations); returning it lets the source message
