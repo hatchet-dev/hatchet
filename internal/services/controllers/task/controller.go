@@ -777,7 +777,7 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 	return nil
 }
 
-func taskCompletedCancelledFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow, eventType enums.V1OutboundWebhookEventType) v1.OutboundWebhookPayload {
+func taskCompletedCancelledWebhookPayload(t *sqlcv1.ReleaseTasksRow, eventType enums.V1OutboundWebhookEventType) v1.OutboundWebhookPayload {
 	return v1.OutboundWebhookPayload{
 		EventType:  eventType,
 		WorkflowID: t.WorkflowID,
@@ -791,13 +791,23 @@ func taskCompletedCancelledFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow, event
 }
 
 func taskCompletedWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-	return taskCompletedCancelledFailedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
+	return taskCompletedCancelledWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
 }
 func taskCancelledWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-	return taskCompletedCancelledFailedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
+	return taskCompletedCancelledWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
 }
-func taskFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-	return taskCompletedCancelledFailedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskFailed)
+func taskFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow, reason v1.OutboundWebhookTaskFailedReason) v1.OutboundWebhookPayload {
+	return v1.OutboundWebhookPayload{
+		EventType:  enums.V1OutboundWebhookEventTypeTaskFailed,
+		WorkflowID: t.WorkflowID,
+		TaskFailed: &v1.TaskFailedOutboundWebhookPayload{
+			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
+				TaskExternalId: t.ExternalID,
+				RetryCount:     t.RetryCount,
+			},
+			Reason: reason,
+		},
+	}
 }
 
 // dispatchSatisfiedDurableEntries delivers entries that operator step children satisfied in their
@@ -913,7 +923,11 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 		return err
 	}
 
-	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskFailedWebhookPayload)); err != nil {
+	failedWebhookPayloads := enumerables.Map(res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
+	})
+
+	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, failedWebhookPayloads); err != nil {
 		return err
 	}
 
@@ -1026,6 +1040,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 	msgs := msgqueue.JSONConvert[tasktypes.CancelledTaskPayload](payloads)
 	shouldTasksNotify := make(map[int64]bool)
 	cancelMsgByTaskId := make(map[int64]string)
+	schedulingTimedOut := make(map[int64]bool)
 
 	for _, msg := range msgs {
 		opts = append(opts, v1.TaskIdInsertedAtRetryCount{
@@ -1036,6 +1051,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 
 		shouldTasksNotify[msg.TaskId] = msg.ShouldNotify
 		cancelMsgByTaskId[msg.TaskId] = msg.EventMessage
+		schedulingTimedOut[msg.TaskId] = msg.EventType == enums.V1EventTypeOlapSCHEDULINGTIMEDOUT
 	}
 
 	res, err := tc.repov1.Tasks().CancelTasks(ctx, tenantId, opts)
@@ -1149,7 +1165,16 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 		}
 	}
 
-	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCancelledWebhookPayload)); err != nil {
+	// scheduling timeouts are published as cancellations, but the task's status is FAILED
+	webhookPayloads := enumerables.Map(res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		if schedulingTimedOut[t.ID] {
+			return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonSchedulingTimeout)
+		}
+
+		return taskCancelledWebhookPayload(t)
+	})
+
+	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, webhookPayloads); err != nil {
 		return err
 	}
 

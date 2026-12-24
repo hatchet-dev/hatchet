@@ -12,6 +12,7 @@ import (
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -94,6 +95,14 @@ func (tc *TasksControllerImpl) processTaskTimeouts(ctx context.Context, tenantId
 				err)
 
 		}
+	}
+
+	webhookPayloads := enumerables.Map(res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonExecutionTimeout)
+	})
+
+	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantIdUUID, webhookPayloads); err != nil {
+		tc.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId).Msg("could not send outbound webhooks for timed out tasks")
 	}
 
 	return shouldContinue, nil

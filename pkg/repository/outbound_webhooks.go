@@ -77,6 +77,19 @@ type TaskFinishedOutboundWebhookPayload struct {
 	*BaseOutboundWebhookPayload
 }
 
+type OutboundWebhookTaskFailedReason string
+
+const (
+	OutboundWebhookTaskFailedReasonError             OutboundWebhookTaskFailedReason = "error"
+	OutboundWebhookTaskFailedReasonExecutionTimeout  OutboundWebhookTaskFailedReason = "execution-timed-out"
+	OutboundWebhookTaskFailedReasonSchedulingTimeout OutboundWebhookTaskFailedReason = "scheduling-timed-out"
+)
+
+type TaskFailedOutboundWebhookPayload struct {
+	*BaseOutboundWebhookPayload
+	Reason OutboundWebhookTaskFailedReason `json:"reason"`
+}
+
 type TaskStartedOutboundWebhookPayload struct {
 	*BaseOutboundWebhookPayload
 	WorkerID   *uuid.UUID `json:"worker_id"`
@@ -90,14 +103,17 @@ type OutboundWebhookPayload struct {
 
 	TaskStarted  *TaskStartedOutboundWebhookPayload
 	TaskFinished *TaskFinishedOutboundWebhookPayload
+	TaskFailed   *TaskFailedOutboundWebhookPayload
 }
 
 func (p OutboundWebhookPayload) toRequestBody(sentAtUnixSeconds int64) ([]byte, error) {
 	var data any
 
 	switch p.EventType {
-	case enums.V1OutboundWebhookEventTypeTaskCompleted, enums.V1OutboundWebhookEventTypeTaskFailed, enums.V1OutboundWebhookEventTypeTaskCancelled:
+	case enums.V1OutboundWebhookEventTypeTaskCompleted, enums.V1OutboundWebhookEventTypeTaskCancelled:
 		data = p.TaskFinished
+	case enums.V1OutboundWebhookEventTypeTaskFailed:
+		data = p.TaskFailed
 	case enums.V1OutboundWebhookEventTypeTaskStarted:
 		data = p.TaskStarted
 	default:
