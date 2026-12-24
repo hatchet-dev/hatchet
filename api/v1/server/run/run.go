@@ -810,7 +810,7 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid tenant id")
 		}
 
-		webhook, err := t.config.V1.Webhooks().GetWebhook(
+		webhook, err := t.config.V1.IncomingWebhooks().GetWebhook(
 			context.Background(),
 			parentIdUuid,
 			id,

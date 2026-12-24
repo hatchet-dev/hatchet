@@ -51,7 +51,7 @@ func (w *V1WebhooksService) V1WebhookReceive(ctx echo.Context, request gen.V1Web
 		}, nil
 	}
 
-	webhook, err := w.config.V1.Webhooks().GetWebhook(ctx.Request().Context(), tenantId, webhookName)
+	webhook, err := w.config.V1.IncomingWebhooks().GetWebhook(ctx.Request().Context(), tenantId, webhookName)
 
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("failed to look up webhook")

@@ -52,7 +52,7 @@ func (w *V1WebhooksService) V1WebhookCreate(ctx echo.Context, request gen.V1Webh
 		}, nil
 	}
 
-	webhook, err := w.config.V1.Webhooks().CreateWebhook(
+	webhook, err := w.config.V1.IncomingWebhooks().CreateWebhook(
 		ctx.Request().Context(),
 		tenant.ID,
 		params,
