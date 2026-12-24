@@ -42,7 +42,6 @@ type BaseOutboundWebhookPayload struct {
 type TaskCompletedOutboundWebhookPayload struct {
 	*BaseOutboundWebhookPayload
 	WorkflowID uuid.UUID `json:"workflow_id"`
-	WorkerID   uuid.UUID `json:"worker_id"`
 	RetryCount int32     `json:"retry_count"`
 }
 
