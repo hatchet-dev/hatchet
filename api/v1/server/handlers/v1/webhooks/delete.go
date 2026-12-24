@@ -13,7 +13,7 @@ import (
 func (w *V1WebhooksService) V1WebhookDelete(ctx echo.Context, request gen.V1WebhookDeleteRequestObject) (gen.V1WebhookDeleteResponseObject, error) {
 	webhook := ctx.Get("v1-webhook").(*sqlcv1.V1IncomingWebhook)
 
-	webhook, err := w.config.V1.Webhooks().DeleteWebhook(
+	webhook, err := w.config.V1.IncomingWebhooks().DeleteWebhook(
 		ctx.Request().Context(),
 		webhook.TenantID,
 		webhook.Name,
