@@ -46,7 +46,7 @@ type BaseOutboundWebhookPayload struct {
 	TaskExternalId uuid.UUID `json:"task_id"`
 }
 
-type TaskCompletedCancelledOutboundWebhookPayload struct {
+type TaskFinishedOutboundWebhookPayload struct {
 	*BaseOutboundWebhookPayload
 	WorkflowID uuid.UUID `json:"workflow_id"`
 	RetryCount int32     `json:"retry_count"`
@@ -64,21 +64,18 @@ type TaskStartedOutboundWebhookPayload struct {
 type OutboundWebhookPayload struct {
 	EventType enums.V1OutboundWebhookEventType
 
-	TaskCompleted *TaskCompletedCancelledOutboundWebhookPayload
-	TaskStarted   *TaskStartedOutboundWebhookPayload
-	TaskCancelled *TaskCompletedCancelledOutboundWebhookPayload
+	TaskStarted  *TaskStartedOutboundWebhookPayload
+	TaskFinished *TaskFinishedOutboundWebhookPayload
 }
 
 func (p OutboundWebhookPayload) MarshalJSON() ([]byte, error) {
 	var data any
 
 	switch p.EventType {
-	case enums.V1OutboundWebhookEventTypeTaskCompleted:
-		data = p.TaskCompleted
+	case enums.V1OutboundWebhookEventTypeTaskCompleted, enums.V1OutboundWebhookEventTypeTaskFailed, enums.V1OutboundWebhookEventTypeTaskCancelled:
+		data = p.TaskFinished
 	case enums.V1OutboundWebhookEventTypeTaskStarted:
 		data = p.TaskStarted
-	case enums.V1OutboundWebhookEventTypeTaskCancelled:
-		data = p.TaskCancelled
 	default:
 		return nil, fmt.Errorf("unsupported outbound webhook event type: %s", p.EventType)
 	}

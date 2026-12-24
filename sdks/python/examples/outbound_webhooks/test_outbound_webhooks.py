@@ -1,17 +1,32 @@
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 import pytest
 from aiohttp import web
 from pydantic import TypeAdapter
 
+from examples.idempotency.worker import (
+    IdempotencyInput,
+    idempotent_status_based_task,
+)
+from examples.return_exceptions.worker import Input, return_exceptions_task
 from examples.simple.worker import simple
 from hatchet_sdk import (
+    CancelledRunError,
+    FailedTaskRunExceptionGroup,
     Hatchet,
+    OutboundWebhookEventType,
     OutboundWebhookPayload,
-    TaskCompletedWebhookData,
-    TaskStartedWebhookData,
+    TaskCancelledWebhookPayload,
+    TaskCompletedWebhookPayload,
+    TaskFailedWebhookPayload,
+    TaskStartedWebhookPayload,
+)
+
+FinishedPayload = (
+    TaskCompletedWebhookPayload | TaskFailedWebhookPayload | TaskCancelledWebhookPayload
 )
 
 payload_adapter: TypeAdapter[OutboundWebhookPayload] = TypeAdapter(
@@ -42,60 +57,102 @@ async def webhook_receiver() -> (
         await runner.cleanup()
 
 
-async def receive_started_and_completed(
-    received: asyncio.Queue[OutboundWebhookPayload], task_id: str
-) -> tuple[TaskStartedWebhookData, TaskCompletedWebhookData]:
-    started: TaskStartedWebhookData | None = None
-    completed: TaskCompletedWebhookData | None = None
+async def run_completing_task() -> str:
+    ref = await simple.aio_run(wait_for_result=False)
+    await ref.aio_result()
 
-    while started is None or completed is None:
+    return ref.workflow_run_id
+
+
+async def run_failing_task() -> str:
+    ref = await return_exceptions_task.aio_run(Input(index=0), wait_for_result=False)
+
+    with pytest.raises(FailedTaskRunExceptionGroup):
+        await ref.aio_result()
+
+    return ref.workflow_run_id
+
+
+async def run_cancelled_task() -> str:
+    ref = await idempotent_status_based_task.aio_run(
+        IdempotencyInput(id=str(uuid4()), desired_status="cancel"),
+        wait_for_result=False,
+    )
+
+    with pytest.raises(CancelledRunError):
+        await ref.aio_result()
+
+    return ref.workflow_run_id
+
+
+async def receive_started_and_finished(
+    received: asyncio.Queue[OutboundWebhookPayload], task_id: str
+) -> tuple[TaskStartedWebhookPayload, FinishedPayload]:
+    started: TaskStartedWebhookPayload | None = None
+    finished: FinishedPayload | None = None
+
+    while started is None or finished is None:
         payload = await received.get()
 
         if payload.data.task_id != task_id:
             continue
 
         if payload.event_type == "task-started":
-            started = payload.data
+            started = payload
         else:
-            completed = payload.data
+            finished = payload
 
-    return started, completed
+    return started, finished
 
 
-async def run_simple_until_events_received(
+async def run_until_events_received(
+    run_task: Callable[[], Awaitable[str]],
     received: asyncio.Queue[OutboundWebhookPayload],
-) -> tuple[TaskStartedWebhookData, TaskCompletedWebhookData]:
+) -> tuple[TaskStartedWebhookPayload, FinishedPayload]:
     # The engine caches each tenant's webhooks for a few seconds, so the first
     # runs can finish before it knows about a webhook that was just created.
     while True:
-        ref = await simple.aio_run(wait_for_result=False)
-        await ref.aio_result()
+        task_id = await run_task()
 
         try:
             return await asyncio.wait_for(
-                receive_started_and_completed(received, ref.workflow_run_id),
-                timeout=1,
+                receive_started_and_finished(received, task_id), timeout=1
             )
         except TimeoutError:
             continue
 
 
+@pytest.mark.parametrize(
+    ("run_task", "finished_event_type"),
+    [
+        (run_completing_task, "task-completed"),
+        (run_failing_task, "task-failed"),
+        (run_cancelled_task, "task-cancelled"),
+    ],
+)
 @pytest.mark.asyncio(loop_scope="session")
-async def test_outbound_webhook_create_send(hatchet: Hatchet, test_run_id: str) -> None:
-    name = f"test-outbound-{test_run_id}"
+async def test_outbound_webhook_create_send(
+    hatchet: Hatchet,
+    run_task: Callable[[], Awaitable[str]],
+    finished_event_type: OutboundWebhookEventType,
+) -> None:
+    name = f"test-outbound-{uuid4()}"
 
     async with webhook_receiver() as (url, received):
         await hatchet.webhooks.aio_create_outbound(
-            name, destination_url=url, subscriptions=["task-completed", "task-started"]
+            name,
+            destination_url=url,
+            subscriptions=["task-started", finished_event_type],
         )
 
         try:
-            started, completed = await asyncio.wait_for(
-                run_simple_until_events_received(received), timeout=20
+            started, finished = await asyncio.wait_for(
+                run_until_events_received(run_task, received), timeout=20
             )
         finally:
             await hatchet.webhooks.aio_delete_outbound(name)
 
-    assert started.workflow_id == completed.workflow_id
-    assert started.retry_count == completed.retry_count == 0
-    assert started.acked_at.year > 1
+    assert finished.event_type == finished_event_type
+    assert started.data.workflow_id == finished.data.workflow_id
+    assert started.data.retry_count == finished.data.retry_count == 0
+    assert started.data.acked_at.year > 1
