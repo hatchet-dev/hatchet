@@ -48,7 +48,7 @@ type Repository interface {
 	Operators() OperatorRepository
 	Serverless() ServerlessRepository
 	Sandbox() SandboxRepository
-	Webhooks() WebhookRepository
+	Webhooks() IncomingWebhookRepository
 	Idempotency() IdempotencyRepository
 	IntervalSettings() IntervalSettingsRepository
 	PGHealth() PGHealthRepository
@@ -88,7 +88,7 @@ type repositoryImpl struct {
 	operators           OperatorRepository
 	serverless          ServerlessRepository
 	sandbox             SandboxRepository
-	webhooks            WebhookRepository
+	webhooks            IncomingWebhookRepository
 	payloadStore        PayloadStoreRepository
 	idempotency         IdempotencyRepository
 	intervals           IntervalSettingsRepository
@@ -153,7 +153,7 @@ func NewRepository(
 		operators:           newOperatorRepository(shared),
 		serverless:          newServerlessRepository(shared),
 		sandbox:             newSandboxRepository(shared),
-		webhooks:            newWebhookRepository(shared),
+		webhooks:            newIncomingWebhookRepository(shared),
 		payloadStore:        shared.payloadStore,
 		idempotency:         newIdempotencyRepository(shared),
 		intervals:           newIntervalSettingsRepository(shared),
@@ -291,7 +291,7 @@ func (r *repositoryImpl) Sandbox() SandboxRepository {
 	return r.sandbox
 }
 
-func (r *repositoryImpl) Webhooks() WebhookRepository {
+func (r *repositoryImpl) Webhooks() IncomingWebhookRepository {
 	return r.webhooks
 }
 

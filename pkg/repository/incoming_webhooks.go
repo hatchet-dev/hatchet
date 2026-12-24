@@ -12,7 +12,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
-type WebhookRepository interface {
+type IncomingWebhookRepository interface {
 	CreateWebhook(ctx context.Context, tenantId uuid.UUID, params CreateWebhookOpts) (*sqlcv1.V1IncomingWebhook, error)
 	ListWebhooks(ctx context.Context, tenantId uuid.UUID, params ListWebhooksOpts) ([]*sqlcv1.V1IncomingWebhook, error)
 	DeleteWebhook(ctx context.Context, tenantId uuid.UUID, webhookId string) (*sqlcv1.V1IncomingWebhook, error)
@@ -31,7 +31,7 @@ type webhookRepository struct {
 	allocatedChangeCallbacks []TenantScopedCallback[struct{}]
 }
 
-func newWebhookRepository(shared *sharedRepository) WebhookRepository {
+func newIncomingWebhookRepository(shared *sharedRepository) IncomingWebhookRepository {
 	return &webhookRepository{
 		sharedRepository: shared,
 	}
