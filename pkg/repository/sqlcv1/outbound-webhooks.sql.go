@@ -17,7 +17,7 @@ DELETE FROM v1_outbound_webhook
 WHERE
     tenant_id = $1::UUID
     AND name = $2::TEXT
-RETURNING tenant_id, name, subscriptions, destination_url
+RETURNING tenant_id, name, subscriptions, destination_url, auth_method, auth__basic__username, auth__basic__password, auth__api_key__header_name, auth__api_key__key, auth__hmac__algorithm, auth__hmac__encoding, auth__hmac__signature_header_name, auth__hmac__webhook_signing_secret, inserted_at, updated_at
 `
 
 type DeleteOutboundWebhookParams struct {
@@ -33,12 +33,23 @@ func (q *Queries) DeleteOutboundWebhook(ctx context.Context, db DBTX, arg Delete
 		&i.Name,
 		&i.Subscriptions,
 		&i.DestinationUrl,
+		&i.AuthMethod,
+		&i.AuthBasicUsername,
+		&i.AuthBasicPassword,
+		&i.AuthApiKeyHeaderName,
+		&i.AuthApiKeyKey,
+		&i.AuthHmacAlgorithm,
+		&i.AuthHmacEncoding,
+		&i.AuthHmacSignatureHeaderName,
+		&i.AuthHmacWebhookSigningSecret,
+		&i.InsertedAt,
+		&i.UpdatedAt,
 	)
 	return &i, err
 }
 
 const listOutboundWebhooksForTenant = `-- name: ListOutboundWebhooksForTenant :many
-SELECT tenant_id, name, subscriptions, destination_url
+SELECT tenant_id, name, subscriptions, destination_url, auth_method, auth__basic__username, auth__basic__password, auth__api_key__header_name, auth__api_key__key, auth__hmac__algorithm, auth__hmac__encoding, auth__hmac__signature_header_name, auth__hmac__webhook_signing_secret, inserted_at, updated_at
 FROM v1_outbound_webhook
 WHERE
     tenant_id = $1::UUID
@@ -58,6 +69,17 @@ func (q *Queries) ListOutboundWebhooksForTenant(ctx context.Context, db DBTX, te
 			&i.Name,
 			&i.Subscriptions,
 			&i.DestinationUrl,
+			&i.AuthMethod,
+			&i.AuthBasicUsername,
+			&i.AuthBasicPassword,
+			&i.AuthApiKeyHeaderName,
+			&i.AuthApiKeyKey,
+			&i.AuthHmacAlgorithm,
+			&i.AuthHmacEncoding,
+			&i.AuthHmacSignatureHeaderName,
+			&i.AuthHmacWebhookSigningSecret,
+			&i.InsertedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -76,7 +98,7 @@ ON CONFLICT (tenant_id, name) DO UPDATE
 SET
     subscriptions = EXCLUDED.subscriptions,
     destination_url = EXCLUDED.destination_url
-RETURNING tenant_id, name, subscriptions, destination_url
+RETURNING tenant_id, name, subscriptions, destination_url, auth_method, auth__basic__username, auth__basic__password, auth__api_key__header_name, auth__api_key__key, auth__hmac__algorithm, auth__hmac__encoding, auth__hmac__signature_header_name, auth__hmac__webhook_signing_secret, inserted_at, updated_at
 `
 
 type UpsertOutboundWebhookParams struct {
@@ -99,6 +121,17 @@ func (q *Queries) UpsertOutboundWebhook(ctx context.Context, db DBTX, arg Upsert
 		&i.Name,
 		&i.Subscriptions,
 		&i.DestinationUrl,
+		&i.AuthMethod,
+		&i.AuthBasicUsername,
+		&i.AuthBasicPassword,
+		&i.AuthApiKeyHeaderName,
+		&i.AuthApiKeyKey,
+		&i.AuthHmacAlgorithm,
+		&i.AuthHmacEncoding,
+		&i.AuthHmacSignatureHeaderName,
+		&i.AuthHmacWebhookSigningSecret,
+		&i.InsertedAt,
+		&i.UpdatedAt,
 	)
 	return &i, err
 }
