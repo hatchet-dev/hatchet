@@ -7,15 +7,40 @@ package sqlcv1
 
 import (
 	"context"
+
+	"github.com/google/uuid"
 )
 
-const testOutboundWebhook = `-- name: TestOutboundWebhook :one
-SELECT 1
+const createOutboundWebhook = `-- name: CreateOutboundWebhook :one
+INSERT INTO v1_outbound_webhook (tenant_id, name, subscriptions, destination_url)
+VALUES ($1::UUID, $2::TEXT, $3::v1_outbound_webhook_event_type[], $4::TEXT)
+ON CONFLICT DO UPDATE
+SET
+    subscriptions = EXCLUDED.subscriptions,
+    destination_url = EXCLUDED.destination_url
+RETURNING tenant_id, name, subscriptions, destination_url
 `
 
-func (q *Queries) TestOutboundWebhook(ctx context.Context, db DBTX) (int32, error) {
-	row := db.QueryRow(ctx, testOutboundWebhook)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
+type CreateOutboundWebhookParams struct {
+	Tenantid       uuid.UUID                    `json:"tenantid"`
+	Name           string                       `json:"name"`
+	Subscriptions  []V1OutboundWebhookEventType `json:"subscriptions"`
+	Destinationurl string                       `json:"destinationurl"`
+}
+
+func (q *Queries) CreateOutboundWebhook(ctx context.Context, db DBTX, arg CreateOutboundWebhookParams) (*V1OutboundWebhook, error) {
+	row := db.QueryRow(ctx, createOutboundWebhook,
+		arg.Tenantid,
+		arg.Name,
+		arg.Subscriptions,
+		arg.Destinationurl,
+	)
+	var i V1OutboundWebhook
+	err := row.Scan(
+		&i.TenantID,
+		&i.Name,
+		&i.Subscriptions,
+		&i.DestinationUrl,
+	)
+	return &i, err
 }

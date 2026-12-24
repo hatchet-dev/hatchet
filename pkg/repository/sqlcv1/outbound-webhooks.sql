@@ -1,2 +1,10 @@
--- name: TestOutboundWebhook :one
-SELECT 1;
+-- name: UpsertOutboundWebhook :one
+INSERT INTO v1_outbound_webhook (tenant_id, name, subscriptions, destination_url)
+VALUES (@tenantId::UUID, @name::TEXT, @subscriptions::v1_outbound_webhook_event_type[], @destinationUrl::TEXT)
+ON CONFLICT DO UPDATE
+SET
+    subscriptions = EXCLUDED.subscriptions,
+    destination_url = EXCLUDED.destination_url
+RETURNING *
+;
+
