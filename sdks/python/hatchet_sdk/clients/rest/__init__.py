@@ -372,18 +372,6 @@ if TYPE_CHECKING:
     from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request import (
         V1CreateOutboundWebhookRequest,
     )
-    from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_api_key import (
-        V1CreateOutboundWebhookRequestAPIKey,
-    )
-    from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_base import (
-        V1CreateOutboundWebhookRequestBase,
-    )
-    from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_basic_auth import (
-        V1CreateOutboundWebhookRequestBasicAuth,
-    )
-    from hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_hmac import (
-        V1CreateOutboundWebhookRequestHMAC,
-    )
     from hatchet_sdk.clients.rest.models.v1_create_sandbox_provider_request import (
         V1CreateSandboxProviderRequest,
     )
@@ -863,10 +851,6 @@ _LAZY_IMPORTS: dict[str, str] = {
     "V1CreateDynamicDagRequest": "hatchet_sdk.clients.rest.models.v1_create_dynamic_dag_request",
     "V1CreateFilterRequest": "hatchet_sdk.clients.rest.models.v1_create_filter_request",
     "V1CreateOutboundWebhookRequest": "hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request",
-    "V1CreateOutboundWebhookRequestAPIKey": "hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_api_key",
-    "V1CreateOutboundWebhookRequestBase": "hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_base",
-    "V1CreateOutboundWebhookRequestBasicAuth": "hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_basic_auth",
-    "V1CreateOutboundWebhookRequestHMAC": "hatchet_sdk.clients.rest.models.v1_create_outbound_webhook_request_hmac",
     "V1CreateSandboxProviderRequest": "hatchet_sdk.clients.rest.models.v1_create_sandbox_provider_request",
     "V1CreateServerlessEndpointRequest": "hatchet_sdk.clients.rest.models.v1_create_serverless_endpoint_request",
     "V1CreateWebhookRequest": "hatchet_sdk.clients.rest.models.v1_create_webhook_request",

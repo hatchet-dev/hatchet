@@ -2,12 +2,12 @@ package repository
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,10 +17,13 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/encryption"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator/safeclient"
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/serverlessoperator/contract"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
+
+// OutboundWebhookSigningSecretDataId is bound to the encrypted secrets, so changing it makes existing ones undecryptable.
+const OutboundWebhookSigningSecretDataId = "v1_outbound_webhook_signing_secret" // #nosec G101 -- not a credential
 
 type OutboundWebhookRepository interface {
 	CreateOutboundWebhook(ctx context.Context, tenantId uuid.UUID, opts CreateOutboundWebhookOpts) (*sqlcv1.V1OutboundWebhook, error)
@@ -42,11 +45,10 @@ type outboundWebhookRepository struct {
 type outboundWebhookWithSecret struct {
 	*sqlcv1.V1OutboundWebhook
 
-	// decryptedSecret is the basic auth password, API key or HMAC signing secret, depending on AuthMethod
-	decryptedSecret []byte
+	decryptedSigningSecret string
 }
 
-// ConfigureOutboundWebhookSending installs the service that decrypts webhook credentials and the client that sends
+// ConfigureOutboundWebhookSending installs the service that decrypts signing secrets and the client that sends
 // requests. Both depend on config that is loaded after the repositories, so they can't be passed to the constructor.
 func ConfigureOutboundWebhookSending(repo OutboundWebhookRepository, enc encryption.EncryptionService, sender *safeclient.Sender) {
 	outboundRepo, ok := repo.(*outboundWebhookRepository)
@@ -92,7 +94,7 @@ type OutboundWebhookPayload struct {
 	TaskFinished *TaskFinishedOutboundWebhookPayload
 }
 
-func (p OutboundWebhookPayload) MarshalJSON() ([]byte, error) {
+func (p OutboundWebhookPayload) toRequestBody(sentAtUnixSeconds int64) ([]byte, error) {
 	var data any
 
 	switch p.EventType {
@@ -105,16 +107,17 @@ func (p OutboundWebhookPayload) MarshalJSON() ([]byte, error) {
 	}
 
 	return json.Marshal(struct {
-		EventType enums.V1OutboundWebhookEventType `json:"event_type"`
-		Data      any                              `json:"data"`
-	}{p.EventType, data})
+		EventType            enums.V1OutboundWebhookEventType `json:"event_type"`
+		TimestampUnixSeconds int64                            `json:"timestamp_unix_seconds"`
+		Data                 any                              `json:"data"`
+	}{p.EventType, sentAtUnixSeconds, data})
 }
 
 type CreateOutboundWebhookOpts struct {
-	Name           string                             `validate:"required"`
-	Subscriptions  []enums.V1OutboundWebhookEventType `validate:"required,min=1"`
-	DestinationUrl string                             `validate:"required"`
-	AuthConfig     AuthConfig
+	Name                   string                             `validate:"required"`
+	Subscriptions          []enums.V1OutboundWebhookEventType `validate:"required,min=1"`
+	DestinationUrl         string                             `validate:"required"`
+	EncryptedSigningSecret []byte                             `validate:"required"`
 }
 
 func (w *outboundWebhookRepository) CreateOutboundWebhook(ctx context.Context, tenantId uuid.UUID, opts CreateOutboundWebhookOpts) (*sqlcv1.V1OutboundWebhook, error) {
@@ -122,35 +125,13 @@ func (w *outboundWebhookRepository) CreateOutboundWebhook(ctx context.Context, t
 		return nil, err
 	}
 
-	if err := opts.AuthConfig.Validate(); err != nil {
-		return nil, err
-	}
-
-	params := sqlcv1.UpsertOutboundWebhookParams{
-		Tenantid:       tenantId,
-		Name:           opts.Name,
-		Subscriptions:  opts.Subscriptions,
-		Destinationurl: opts.DestinationUrl,
-		Authmethod:     opts.AuthConfig.Type,
-	}
-
-	switch opts.AuthConfig.Type {
-	case enums.V1IncomingWebhookAuthTypeBASIC:
-		params.AuthBasicUsername = sqlchelpers.TextFromStr(opts.AuthConfig.BasicAuth.Username)
-		params.Authbasicpassword = opts.AuthConfig.BasicAuth.EncryptedPassword
-	case enums.V1IncomingWebhookAuthTypeAPIKEY:
-		params.AuthApiKeyHeaderName = sqlchelpers.TextFromStr(opts.AuthConfig.APIKeyAuth.HeaderName)
-		params.Authapikeykey = opts.AuthConfig.APIKeyAuth.EncryptedKey
-	case enums.V1IncomingWebhookAuthTypeHMAC:
-		params.AuthHmacAlgorithm = &opts.AuthConfig.HMACAuth.Algorithm
-		params.AuthHmacEncoding = &opts.AuthConfig.HMACAuth.Encoding
-		params.AuthHmacSignatureHeaderName = sqlchelpers.TextFromStr(opts.AuthConfig.HMACAuth.SignatureHeaderName)
-		params.Authhmacwebhooksigningsecret = opts.AuthConfig.HMACAuth.EncryptedWebhookSigningSecret
-	default:
-		return nil, fmt.Errorf("unsupported auth type: %s", opts.AuthConfig.Type)
-	}
-
-	webhook, err := w.queries.UpsertOutboundWebhook(ctx, w.pool.ForTenant(tenantId), params)
+	webhook, err := w.queries.UpsertOutboundWebhook(ctx, w.pool.ForTenant(tenantId), sqlcv1.UpsertOutboundWebhookParams{
+		Tenantid:               tenantId,
+		Name:                   opts.Name,
+		Subscriptions:          opts.Subscriptions,
+		Destinationurl:         opts.DestinationUrl,
+		Encryptedsigningsecret: opts.EncryptedSigningSecret,
+	})
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create outbound webhook: %w", err)
@@ -190,6 +171,10 @@ func (w *outboundWebhookRepository) getOutboundWebhooksWithSecrets(ctx context.C
 		return cached, nil
 	}
 
+	if w.enc == nil {
+		return nil, fmt.Errorf("outbound webhook sending is not configured")
+	}
+
 	webhooks, err := w.ListOutboundWebhooks(ctx, tenantId)
 
 	if err != nil {
@@ -199,64 +184,23 @@ func (w *outboundWebhookRepository) getOutboundWebhooksWithSecrets(ctx context.C
 	webhooksWithSecrets := make([]outboundWebhookWithSecret, 0, len(webhooks))
 
 	for _, webhook := range webhooks {
-		secret, err := w.decryptSecret(webhook)
+		secret, err := w.enc.Decrypt(webhook.EncryptedSigningSecret, OutboundWebhookSigningSecretDataId)
 
 		if err != nil {
-			// returning an error would redeliver the task message, which can't fix a credential that doesn't decrypt
-			w.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId.String()).Str("webhook", webhook.Name).Msg("skipping outbound webhook because its credentials could not be decrypted")
+			// returning an error would redeliver the task message, which can't fix a secret that doesn't decrypt
+			w.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId.String()).Str("webhook", webhook.Name).Msg("skipping outbound webhook because its signing secret could not be decrypted")
 			continue
 		}
 
 		webhooksWithSecrets = append(webhooksWithSecrets, outboundWebhookWithSecret{
-			V1OutboundWebhook: webhook,
-			decryptedSecret:   secret,
+			V1OutboundWebhook:      webhook,
+			decryptedSigningSecret: string(secret),
 		})
 	}
 
 	w.tenantIdToOutboundWebhooks.Add(tenantId, webhooksWithSecrets)
 
 	return webhooksWithSecrets, nil
-}
-
-func (w *outboundWebhookRepository) decryptSecret(webhook *sqlcv1.V1OutboundWebhook) ([]byte, error) {
-	if w.enc == nil {
-		return nil, fmt.Errorf("outbound webhook sending is not configured")
-	}
-
-	switch webhook.AuthMethod {
-	case enums.V1IncomingWebhookAuthTypeBASIC:
-		return w.enc.Decrypt(webhook.AuthBasicPassword, WebhookBasicAuthPasswordDataId)
-	case enums.V1IncomingWebhookAuthTypeAPIKEY:
-		return w.enc.Decrypt(webhook.AuthApiKeyKey, WebhookAPIKeyDataId)
-	case enums.V1IncomingWebhookAuthTypeHMAC:
-		return w.enc.Decrypt(webhook.AuthHmacWebhookSigningSecret, WebhookHMACSigningSecretDataId)
-	default:
-		return nil, fmt.Errorf("unsupported auth type: %s", webhook.AuthMethod)
-	}
-}
-
-func (w outboundWebhookWithSecret) authHeaders(body []byte) (http.Header, error) {
-	headers := http.Header{}
-
-	switch w.AuthMethod {
-	case enums.V1IncomingWebhookAuthTypeBASIC:
-		credentials := w.AuthBasicUsername.String + ":" + string(w.decryptedSecret)
-		headers.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(credentials)))
-	case enums.V1IncomingWebhookAuthTypeAPIKEY:
-		headers.Set(w.AuthApiKeyHeaderName.String, string(w.decryptedSecret))
-	case enums.V1IncomingWebhookAuthTypeHMAC:
-		signature, err := encryption.ComputeHMACSignature(body, w.decryptedSecret, *w.AuthHmacAlgorithm, *w.AuthHmacEncoding)
-
-		if err != nil {
-			return nil, err
-		}
-
-		headers.Set(w.AuthHmacSignatureHeaderName.String, signature)
-	default:
-		return nil, fmt.Errorf("unsupported auth type: %s", w.AuthMethod)
-	}
-
-	return headers, nil
 }
 
 func (s *outboundWebhookRepository) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, events []OutboundWebhookPayload) error {
@@ -287,22 +231,27 @@ func (s *outboundWebhookRepository) SendOutboundWebhooks(ctx context.Context, te
 			}
 
 			eg.Go(func() error {
-				data, err := event.MarshalJSON()
+				sentAt := time.Now().Unix()
+				body, err := event.toRequestBody(sentAt)
 
 				if err != nil {
 					return fmt.Errorf("failed to marshal outbound webhook payload: %w", err)
 				}
 
-				headers, err := webhook.authHeaders(data)
+				signature, err := contract.Sign(string(body), webhook.decryptedSigningSecret)
 
 				if err != nil {
-					return fmt.Errorf("failed to create auth headers for outbound webhook: %w", err)
+					return fmt.Errorf("failed to sign outbound webhook payload: %w", err)
 				}
+
+				headers := http.Header{}
+				headers.Set(contract.SignatureHeader, signature)
+				headers.Set(contract.TimestampHeader, strconv.FormatInt(sentAt, 10))
 
 				deliverCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				defer cancel()
 
-				_, err = s.sender.Deliver(deliverCtx, http.MethodPost, webhook.DestinationUrl, data, headers)
+				_, err = s.sender.Deliver(deliverCtx, http.MethodPost, webhook.DestinationUrl, body, headers)
 
 				// the destination already received the request, and we don't use its response
 				if errors.Is(err, safeclient.ErrResponseTooLarge) {

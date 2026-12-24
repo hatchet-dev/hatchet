@@ -15,15 +15,11 @@ V1OutboundWebhook:
     destinationUrl:
       type: string
       description: The URL that requests are sent to
-    authType:
-      $ref: "webhook.yaml#/V1WebhookAuthType"
-      description: The type of authentication used for requests to the destination URL
   required:
     - tenantId
     - name
     - subscriptions
     - destinationUrl
-    - authType
 
 V1OutboundWebhookList:
   type: object
@@ -47,7 +43,7 @@ V1OutboundWebhookEventType:
   x-go-type-import:
     path: github.com/hatchet-dev/hatchet/pkg/enums
 
-V1CreateOutboundWebhookRequestBase:
+V1CreateOutboundWebhookRequest:
   type: object
   properties:
     name:
@@ -64,61 +60,14 @@ V1CreateOutboundWebhookRequestBase:
       type: string
       description: The https URL to send requests to
       minLength: 1
+    signingSecret:
+      type: string
+      minLength: 32
+      description: >-
+        The secret used to HMAC-sign requests sent to the destination URL. At least 32 characters.
+        Write-only: it is stored encrypted and never returned in responses.
   required:
     - name
     - subscriptions
     - destinationUrl
-
-V1CreateOutboundWebhookRequestBasicAuth:
-  allOf:
-    - $ref: "#/V1CreateOutboundWebhookRequestBase"
-    - type: object
-      properties:
-        authType:
-          type: string
-          enum:
-            - BASIC
-          description: The type of authentication to use for requests to the destination URL
-        auth:
-          $ref: "webhook.yaml#/V1WebhookBasicAuth"
-      required:
-        - authType
-        - auth
-
-V1CreateOutboundWebhookRequestAPIKey:
-  allOf:
-    - $ref: "#/V1CreateOutboundWebhookRequestBase"
-    - type: object
-      properties:
-        authType:
-          type: string
-          enum:
-            - API_KEY
-          description: The type of authentication to use for requests to the destination URL
-        auth:
-          $ref: "webhook.yaml#/V1WebhookAPIKeyAuth"
-      required:
-        - authType
-        - auth
-
-V1CreateOutboundWebhookRequestHMAC:
-  allOf:
-    - $ref: "#/V1CreateOutboundWebhookRequestBase"
-    - type: object
-      properties:
-        authType:
-          type: string
-          enum:
-            - HMAC
-          description: The type of authentication to use for requests to the destination URL
-        auth:
-          $ref: "webhook.yaml#/V1WebhookHMACAuth"
-      required:
-        - authType
-        - auth
-
-V1CreateOutboundWebhookRequest:
-  oneOf:
-    - $ref: "#/V1CreateOutboundWebhookRequestBasicAuth"
-    - $ref: "#/V1CreateOutboundWebhookRequestAPIKey"
-    - $ref: "#/V1CreateOutboundWebhookRequestHMAC"
+    - signingSecret
