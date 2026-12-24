@@ -768,7 +768,7 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
-	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedCancelledWebhookPayload)); err != nil {
+	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedWebhookPayload)); err != nil {
 		return err
 	}
 
@@ -777,9 +777,9 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 	return nil
 }
 
-func taskCompletedCancelledWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+func taskCompletedCancelledFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow, eventType enums.V1OutboundWebhookEventType) v1.OutboundWebhookPayload {
 	return v1.OutboundWebhookPayload{
-		EventType: enums.V1OutboundWebhookEventTypeTaskCompleted,
+		EventType: eventType,
 		TaskCompleted: &v1.TaskCompletedCancelledOutboundWebhookPayload{
 			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
 				TaskExternalId: t.ExternalID,
@@ -788,6 +788,16 @@ func taskCompletedCancelledWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.Outbound
 			RetryCount: t.RetryCount,
 		},
 	}
+}
+
+func taskCompletedWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	return taskCompletedCancelledFailedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
+}
+func taskCancelledWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	return taskCompletedCancelledFailedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
+}
+func taskFailedWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	return taskCompletedCancelledFailedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskFailed)
 }
 
 // dispatchSatisfiedDurableEntries delivers entries that operator step children satisfied in their
@@ -900,6 +910,10 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 		err = fmt.Errorf("could not process fail tasks response: %w", err)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "could not process fail tasks response")
+		return err
+	}
+
+	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskFailedWebhookPayload)); err != nil {
 		return err
 	}
 
@@ -1135,7 +1149,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 		}
 	}
 
-	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedCancelledWebhookPayload)); err != nil {
+	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCancelledWebhookPayload)); err != nil {
 		return err
 	}
 
