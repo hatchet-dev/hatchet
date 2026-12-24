@@ -64,6 +64,10 @@ OutboundWebhookEventType = Literal[
 class TaskWebhookData(BaseModel):
     task_id: str
     retry_count: int
+    task_name: str
+    step_id: str
+    action_id: str
+    workflow_run_id: str
 
 
 class TaskStartedWebhookData(TaskWebhookData):

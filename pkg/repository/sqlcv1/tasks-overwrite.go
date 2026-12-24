@@ -905,7 +905,9 @@ SELECT
     t.parent_task_external_id,
     t.parent_task_id,
     t.parent_task_inserted_at,
-	t.workflow_id
+    t.workflow_id,
+    t.step_id,
+    t.action_id
 FROM
     v1_task t
 JOIN
@@ -944,6 +946,8 @@ type ReleaseTasksRow struct {
 	ParentTaskID           pgtype.Int8        `json:"parent_task_id"`
 	ParentTaskInsertedAt   pgtype.Timestamptz `json:"parent_task_inserted_at"`
 	WorkflowID             uuid.UUID          `json:"workflow_id"`
+	StepID                 uuid.UUID          `json:"step_id"`
+	ActionID               string             `json:"action_id"`
 }
 
 func (q *Queries) ReleaseTasks(ctx context.Context, db DBTX, arg ReleaseTasksParams) ([]*ReleaseTasksRow, error) {
@@ -1032,6 +1036,8 @@ func queueReleaseTasksFirstStatements(batch *pgx.Batch, arg ReleaseTasksParams) 
 				&i.ParentTaskID,
 				&i.ParentTaskInsertedAt,
 				&i.WorkflowID,
+				&i.StepID,
+				&i.ActionID,
 			); err != nil {
 				return err
 			}
