@@ -47,16 +47,14 @@ async def test_exponential_backoff_fails_when_retries_exhausted(
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_retry_after_overrides_configured_backoff(hatchet: Hatchet) -> None:
-    ref = await retry_after_overrides_backoff.aio_run(
-        UpstreamInput(failing_attempts=2), wait_for_result=False
+    result, workflow_run_id = await retry_after_overrides_backoff.aio_run(
+        UpstreamInput(failing_attempts=2), return_workflow_run_id=True
     )
-
-    result = await ref.aio_result()
 
     assert result["attempt"] == 2
 
     with hatchet.runs.client() as client:
-        events = TaskApi(client).v1_task_event_list(task=ref.workflow_run_id, limit=100)
+        events = TaskApi(client).v1_task_event_list(task=workflow_run_id, limit=100)
 
     retrying = [
         e.message for e in events.rows or [] if e.event_type == V1TaskEventType.RETRYING

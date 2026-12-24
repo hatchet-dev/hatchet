@@ -49,6 +49,14 @@ The **Event Key Expression** is a [CEL](/v1/cel-expressions) expression that you
   created events in the previous example.
 </Callout>
 
+<Callout type="info">
+  `input` is always an object. If the webhook sender posts a JSON array as the
+  request body, Hatchet wraps it as `{"items": [...]}`, so you'd use something
+  like `input.items[0].type` in your expressions, and your workflows receive the
+  whole array under `items`. Any other JSON value that isn't an object, like a
+  string or a number, is wrapped as `{"value": ...}`.
+</Callout>
+
 #### Scope Expression (Optional)
 
 The **Scope Expression** is an optional [CEL](/v1/cel-expressions) expression that evaluates to a string used to filter which workflows to trigger. This is useful when you have multiple workflows listening to the same event key but want to route to specific workflows based on the webhook content.

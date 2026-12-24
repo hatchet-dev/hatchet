@@ -32,17 +32,17 @@ async def test_durable_dag_status_based_idempotency_key_is_released_on_completio
 ) -> None:
     workflow_input = IdempotencyHangPayload(key=str(uuid4()))
 
-    first_ref = await durable_dag_status_based_idempotency_wf.aio_run(
+    first_result, first_run_id = await durable_dag_status_based_idempotency_wf.aio_run(
         workflow_input,
-        wait_for_result=False,
+        return_workflow_run_id=True,
     )
-    first_result = await first_ref.aio_result()
 
-    second_ref = await durable_dag_status_based_idempotency_wf.aio_run(
-        workflow_input,
-        wait_for_result=False,
+    second_result, second_run_id = (
+        await durable_dag_status_based_idempotency_wf.aio_run(
+            workflow_input,
+            return_workflow_run_id=True,
+        )
     )
-    second_result = await second_ref.aio_result()
 
-    assert first_ref.workflow_run_id != second_ref.workflow_run_id
+    assert first_run_id != second_run_id
     assert first_result == second_result

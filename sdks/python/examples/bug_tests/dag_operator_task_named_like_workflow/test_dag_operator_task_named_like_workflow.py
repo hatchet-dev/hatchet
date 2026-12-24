@@ -23,8 +23,8 @@ from examples.bug_tests.dag_operator_task_named_like_workflow.worker import (
 )
 @pytest.mark.asyncio(loop_scope="session")
 async def test_dag_with_task_named_like_workflow(on_demand_worker: Popen[Any]) -> None:
-    ref = await task_named_like_workflow_dag.aio_run(wait_for_result=False)
+    _, workflow_run_id = await task_named_like_workflow_dag.aio_run(
+        return_workflow_run_id=True
+    )
 
-    assert ref.workflow_run_id
-
-    await ref.aio_result()
+    assert workflow_run_id
