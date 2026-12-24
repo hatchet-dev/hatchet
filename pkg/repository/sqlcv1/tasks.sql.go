@@ -3265,14 +3265,14 @@ func (q *Queries) ManualSlotRelease(ctx context.Context, db DBTX, arg ManualSlot
 const markTaskRuntimesAcked = `-- name: MarkTaskRuntimesAcked :many
 WITH input AS (
     SELECT
-        unnest($2::bigint[]) AS task_id,
-        unnest($3::timestamptz[]) AS task_inserted_at,
-        unnest($4::integer[]) AS retry_count
+        unnest($3::bigint[]) AS task_id,
+        unnest($4::timestamptz[]) AS task_inserted_at,
+        unnest($5::integer[]) AS retry_count
 ), locked_runtimes AS (
     SELECT task_id, task_inserted_at, retry_count
     FROM v1_task_runtime
     WHERE
-        tenant_id = $5::uuid
+        tenant_id = $6::uuid
         AND acked_at IS NULL
         AND (task_id, task_inserted_at, retry_count) IN (
             SELECT task_id, task_inserted_at, retry_count
@@ -3298,13 +3298,14 @@ WHERE
         FROM input
     )
     AND t.inserted_at >= $1::TIMESTAMPTZ
-    AND t.inserted_at <= $1::TIMESTAMPTZ
+    AND t.inserted_at <= $2::TIMESTAMPTZ
     AND r.task_inserted_at >= $1::TIMESTAMPTZ
-    AND r.task_inserted_at <= $1::TIMESTAMPTZ
+    AND r.task_inserted_at <= $2::TIMESTAMPTZ
 `
 
 type MarkTaskRuntimesAckedParams struct {
 	Mintaskinsertedat pgtype.Timestamptz   `json:"mintaskinsertedat"`
+	Maxtaskinsertedat pgtype.Timestamptz   `json:"maxtaskinsertedat"`
 	Taskids           []int64              `json:"taskids"`
 	Taskinsertedats   []pgtype.Timestamptz `json:"taskinsertedats"`
 	Retrycounts       []int32              `json:"retrycounts"`
@@ -3324,6 +3325,7 @@ type MarkTaskRuntimesAckedRow struct {
 func (q *Queries) MarkTaskRuntimesAcked(ctx context.Context, db DBTX, arg MarkTaskRuntimesAckedParams) ([]*MarkTaskRuntimesAckedRow, error) {
 	rows, err := db.Query(ctx, markTaskRuntimesAcked,
 		arg.Mintaskinsertedat,
+		arg.Maxtaskinsertedat,
 		arg.Taskids,
 		arg.Taskinsertedats,
 		arg.Retrycounts,

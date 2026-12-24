@@ -700,7 +700,7 @@ func taskStartedWebhookPayload(t *sqlcv1.MarkTaskRuntimesAckedRow) v1.OutboundWe
 			},
 			WorkflowID: t.WorkflowID,
 			RetryCount: t.RetryCount,
-			WorkerID:   *t.WorkerID,
+			WorkerID:   t.WorkerID,
 			AckedAt:    t.AckedAt.Time,
 			AssignedAt: t.AssignedAt.Time,
 		},

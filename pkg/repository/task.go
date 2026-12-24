@@ -2048,11 +2048,15 @@ func (r *TaskRepositoryImpl) MarkTaskRuntimesAcked(ctx context.Context, tenantId
 		retryCounts[i] = task.RetryCount
 	}
 
+	bounds := sqlchelpers.PartitionPruningTimeBounds(taskInsertedAts)
+
 	return r.queries.MarkTaskRuntimesAcked(ctx, r.pool.ForTenant(tenantId), sqlcv1.MarkTaskRuntimesAckedParams{
-		Tenantid:        tenantId,
-		Taskids:         taskIds,
-		Taskinsertedats: taskInsertedAts,
-		Retrycounts:     retryCounts,
+		Tenantid:          tenantId,
+		Taskids:           taskIds,
+		Taskinsertedats:   taskInsertedAts,
+		Retrycounts:       retryCounts,
+		Mintaskinsertedat: bounds.Min,
+		Maxtaskinsertedat: bounds.Max,
 	})
 }
 

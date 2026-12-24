@@ -280,9 +280,9 @@ WHERE
         FROM input
     )
     AND t.inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
-    AND t.inserted_at <= @minTaskInsertedAt::TIMESTAMPTZ
+    AND t.inserted_at <= @maxTaskInsertedAt::TIMESTAMPTZ
     AND r.task_inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
-    AND r.task_inserted_at <= @minTaskInsertedAt::TIMESTAMPTZ
+    AND r.task_inserted_at <= @maxTaskInsertedAt::TIMESTAMPTZ
 ;
 
 -- name: FailTaskAppFailure :many
