@@ -3287,20 +3287,15 @@ WITH input AS (
         SELECT task_id, task_inserted_at, retry_count
         FROM locked_runtimes
     )
+    RETURNING task_id, task_inserted_at, retry_count, worker_id, assigned_at, acked_at, timeout_at
 )
 
-SELECT t.external_id, t.workflow_id, r.worker_id, r.retry_count, r.assigned_at, r.acked_at, r.timeout_at
-FROM v1_task t
-JOIN v1_task_runtime r ON (t.id, t.inserted_at, t.retry_count) = (r.task_id, r.task_inserted_at, r.retry_count)
+SELECT t.external_id, t.workflow_id, a.worker_id, a.retry_count, a.assigned_at, a.acked_at, a.timeout_at
+FROM acks a
+JOIN v1_task t ON (t.id, t.inserted_at, t.retry_count) = (a.task_id, a.task_inserted_at, a.retry_count)
 WHERE
-    (t.id, t.inserted_at, t.retry_count) IN (
-        SELECT task_id, task_inserted_at, retry_count
-        FROM input
-    )
-    AND t.inserted_at >= $1::TIMESTAMPTZ
+    t.inserted_at >= $1::TIMESTAMPTZ
     AND t.inserted_at <= $2::TIMESTAMPTZ
-    AND r.task_inserted_at >= $1::TIMESTAMPTZ
-    AND r.task_inserted_at <= $2::TIMESTAMPTZ
 `
 
 type MarkTaskRuntimesAckedParams struct {

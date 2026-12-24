@@ -703,7 +703,7 @@ func taskStartedWebhookPayload(t *sqlcv1.MarkTaskRuntimesAckedRow) v1.OutboundWe
 	}
 
 	return v1.OutboundWebhookPayload{
-		EventType: enums.V1OutboundWebhookEventTypeTaskCompleted,
+		EventType: enums.V1OutboundWebhookEventTypeTaskStarted,
 		TaskStarted: &v1.TaskStartedOutboundWebhookPayload{
 			BaseOutboundWebhookPayload: &v1.BaseOutboundWebhookPayload{
 				TaskExternalId: t.ExternalID,
