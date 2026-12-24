@@ -744,21 +744,25 @@ func (s *OLAPSignaler) SendOutboundWebhooks(ctx context.Context, tenantId uuid.U
 
 	for _, webhook := range webhooks {
 		if slices.Contains(webhook.Subscriptions, eventName) {
-			eg.Go(func() error {
-				data, _ := json.Marshal(map[string]string{"task": "completed"})
-				req, _ := http.NewRequest(http.MethodPost, webhook.DestinationUrl, bytes.NewReader(data))
-				req.Header.Set("Content-Type", "application/json")
-				client := &http.Client{Timeout: 10 * time.Second}
-				resp, err := client.Do(req)
+			for _, event := range events {
+				fmt.Println("sending webhook for event", string(event.Data))
 
-				if err != nil {
-					return err
-				}
+				eg.Go(func() error {
+					data, _ := json.Marshal(map[string]string{"task": "completed"})
+					req, _ := http.NewRequest(http.MethodPost, webhook.DestinationUrl, bytes.NewReader(data))
+					req.Header.Set("Content-Type", "application/json")
+					client := &http.Client{Timeout: 10 * time.Second}
+					resp, err := client.Do(req)
 
-				defer resp.Body.Close()
+					if err != nil {
+						return err
+					}
 
-				return nil
-			})
+					defer resp.Body.Close()
+
+					return nil
+				})
+			}
 		}
 	}
 
