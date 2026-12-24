@@ -35,6 +35,22 @@ func newOutboundWebhookRepository(shared *sharedRepository, cacheDuration time.D
 	}
 }
 
+type BaseOutboundWebhookPayload struct {
+	TaskExternalId uuid.UUID
+}
+
+type TaskCompletedOutboundWebhookPayload struct {
+	*BaseOutboundWebhookPayload
+	WorkflowID uuid.UUID
+	WorkerID   uuid.UUID
+	RetryCount int32
+}
+
+type OutboundWebhookPayload struct {
+	EventType     enums.V1OutboundWebhookEventType
+	TaskCompleted *TaskCompletedOutboundWebhookPayload
+}
+
 type CreateOutboundWebhookOpts struct {
 	Name           string                             `validate:"required"`
 	Subscriptions  []enums.V1OutboundWebhookEventType `validate:"required,min=1"`
