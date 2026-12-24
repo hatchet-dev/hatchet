@@ -1,11 +1,16 @@
 import { AuthMethod } from './components/auth-method';
 import { AuthSetup } from './components/auth-setup';
+import { CreateOutboundWebhookModal } from './components/outbound-webhooks';
+import { SourceName, webhookSourceLabels } from './components/source-name';
+import type { WebhookRow } from './components/webhook-columns';
 import {
-  CreateOutboundWebhookModal,
-  OutboundWebhooksTable,
-} from './components/outbound-webhooks';
-import { SourceName } from './components/source-name';
-import { WebhookActionsCell } from './components/webhook-columns';
+  nameKey,
+  sourceKey,
+  typeKey,
+  WebhookColumn,
+  webhookColumns,
+  webhookTypeLabels,
+} from './components/webhook-columns';
 import { useOutboundWebhooks } from './hooks/use-outbound-webhooks';
 import type {
   WebhookFormData,
@@ -16,9 +21,10 @@ import {
   webhookFormSchema,
   webhookUpdateFormSchema,
 } from './hooks/use-webhooks';
+import { DataTable } from '@/components/v1/molecules/data-table/data-table';
+import { ToolbarType } from '@/components/v1/molecules/data-table/data-table-toolbar';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { WorkflowsGuard } from '@/components/v1/molecules/empty-state/workflows-guard';
-import { SimpleTable } from '@/components/v1/molecules/simple-table/simple-table';
 import { Button } from '@/components/v1/ui/button';
 import {
   Dialog,
@@ -39,6 +45,9 @@ import {
 } from '@/components/v1/ui/select';
 import { Switch } from '@/components/v1/ui/switch';
 import useCanWrite from '@/hooks/use-can-write';
+import { useLocalStorageState } from '@/hooks/use-local-storage-state';
+import { usePagination } from '@/hooks/use-pagination';
+import { useZodColumnFilters } from '@/hooks/use-zod-column-filters';
 import type { V1CreateWebhookRequest, V1Webhook } from '@/lib/api';
 import {
   V1WebhookAuthType,
@@ -49,6 +58,7 @@ import {
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { docsPages } from '@/lib/generated/docs';
 import { zodResolver } from '@hookform/resolvers/zod';
+import type { VisibilityState } from '@tanstack/react-table';
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -58,8 +68,9 @@ import {
   Lightbulb,
   Webhook,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
+import { z } from 'zod';
 
 export default function WebhooksPage() {
   return (
@@ -76,108 +87,125 @@ export default function WebhooksPage() {
   );
 }
 
+const webhookFiltersSchema = z
+  .object({
+    n: z.string().optional(), // name
+    t: z.array(z.enum(['incoming', 'outgoing'])).optional(), // type
+    s: z.array(z.nativeEnum(V1WebhookSourceName)).optional(), // source
+  })
+  .default({})
+  .transform((data) => ({ n: data.n, t: data.t ?? [], s: data.s ?? [] }));
+
+const webhookFilterColumns = { n: nameKey, t: typeKey, s: sourceKey };
+
 function Webhooks() {
-  const { data, isLoading } = useWebhooks();
+  const {
+    data: incomingWebhooks,
+    isLoading: isIncomingLoading,
+    error,
+  } = useWebhooks();
   const { data: outboundWebhooks, isLoading: isOutboundLoading } =
     useOutboundWebhooks();
 
-  const webhookColumns = useMemo(
-    () => [
-      {
-        columnLabel: 'Name',
-        cellRenderer: (webhook: V1Webhook) => (
-          <div className="w-full">{webhook.name}</div>
-        ),
-      },
-      {
-        columnLabel: 'Source',
-        cellRenderer: (webhook: V1Webhook) => (
-          <div className="w-full">
-            <SourceName sourceName={webhook.sourceName} />
-          </div>
-        ),
-      },
-      {
-        columnLabel: 'Event Key',
-        cellRenderer: (webhook: V1Webhook) => {
-          const text = webhook.eventKeyExpression || '';
-          const truncated = text.length > 25 ? `${text.slice(0, 25)}...` : text;
-          return (
-            <code className="rounded bg-muted px-2 py-1 text-xs" title={text}>
-              {truncated}
-            </code>
-          );
-        },
-      },
-      {
-        columnLabel: 'Scope',
-        cellRenderer: (webhook: V1Webhook) => {
-          if (!webhook.scopeExpression) {
-            return <span className="text-xs text-muted-foreground">—</span>;
-          }
-          const text = webhook.scopeExpression;
-          const truncated = text.length > 25 ? `${text.slice(0, 25)}...` : text;
-          return (
-            <code className="rounded bg-muted px-2 py-1 text-xs" title={text}>
-              {truncated}
-            </code>
-          );
-        },
-      },
-      {
-        columnLabel: 'Auth Method',
-        cellRenderer: (webhook: V1Webhook) => (
-          <div className="w-full">
-            <AuthMethod authMethod={webhook.authType} />
-          </div>
-        ),
-      },
-      {
-        columnLabel: 'Actions',
-        cellRenderer: (webhook: V1Webhook) => (
-          <WebhookActionsCell webhook={webhook} />
-        ),
-      },
-    ],
-    [],
+  const paramKey = 'webhooks-table';
+  const {
+    state: { n: name = '', t: types, s: sources },
+    columnFilters,
+    setColumnFilters,
+    resetFilters,
+  } = useZodColumnFilters(
+    webhookFiltersSchema,
+    paramKey,
+    webhookFilterColumns,
+    { replaceHistoryEntryOnChange: true },
   );
 
-  if (isLoading || isOutboundLoading) {
-    return <div>Loading...</div>;
-  }
+  const { pagination, setPagination, setPageSize, limit, offset } =
+    usePagination({
+      key: paramKey,
+      resetPageOnChange: [name, types, sources],
+    });
+
+  const [columnVisibility, setColumnVisibility] =
+    useLocalStorageState<VisibilityState>('hatchet:columns:webhooks', {});
+
+  const rows: WebhookRow[] = [
+    ...incomingWebhooks.map((webhook) => ({
+      metadata: { id: `incoming:${webhook.name}` },
+      type: 'incoming' as const,
+      webhook,
+    })),
+    ...outboundWebhooks.map((webhook) => ({
+      metadata: { id: `outgoing:${webhook.name}` },
+      type: 'outgoing' as const,
+      webhook,
+    })),
+  ];
+
+  const matchingRows = rows.filter(
+    (row) =>
+      row.webhook.name.toLowerCase().includes(name.trim().toLowerCase()) &&
+      (types.length === 0 || types.includes(row.type)) &&
+      (sources.length === 0 ||
+        (row.type === 'incoming' && sources.includes(row.webhook.sourceName))),
+  );
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="mb-4 flex w-full shrink-0 flex-row justify-end">
-        <CreateWebhookButton />
-      </div>
-      {data.length > 0 && (
-        <div className="mb-8 space-y-2">
-          <h3 className="text-sm font-medium">Incoming</h3>
-          <SimpleTable
-            columns={webhookColumns}
-            data={data}
-            rowKey={(row) => row.metadata.id}
-          />
-        </div>
-      )}
-      {outboundWebhooks.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="text-sm font-medium">Outbound</h3>
-          <OutboundWebhooksTable webhooks={outboundWebhooks} />
-        </div>
-      )}
-      {data.length === 0 && outboundWebhooks.length === 0 && (
-        <div className="flex flex-1 items-center justify-center">
-          <EmptyState
-            title="No webhooks found"
-            description="Incoming webhooks let external services trigger your workflows via HTTP requests. Outbound webhooks send HTTP requests to your services when tasks change state."
-            docPage={docsPages.v1.webhooks}
-            docLabel="Learn about webhooks"
-          />
-        </div>
-      )}
-    </div>
+    <DataTable
+      columns={webhookColumns}
+      data={matchingRows.slice(offset, offset + limit)}
+      error={error}
+      isLoading={isIncomingLoading || isOutboundLoading}
+      getRowId={(row) => row.metadata.id}
+      filters={[
+        {
+          columnId: nameKey,
+          title: WebhookColumn.name,
+          type: ToolbarType.Search,
+        },
+        {
+          columnId: typeKey,
+          title: WebhookColumn.type,
+          type: ToolbarType.Checkbox,
+          options: Object.entries(webhookTypeLabels).map(([value, label]) => ({
+            value,
+            label,
+          })),
+        },
+        {
+          columnId: sourceKey,
+          title: WebhookColumn.source,
+          type: ToolbarType.Checkbox,
+          options: Object.entries(webhookSourceLabels).map(
+            ([value, label]) => ({ value, label }),
+          ),
+        },
+      ]}
+      columnFilters={columnFilters}
+      setColumnFilters={setColumnFilters}
+      onResetFilters={resetFilters}
+      showColumnToggle
+      columnVisibility={columnVisibility}
+      setColumnVisibility={setColumnVisibility}
+      columnKeyToName={WebhookColumn}
+      endActions={[<CreateWebhookButton key="create-webhook" />]}
+      showSelectedRows={false}
+      pagination={pagination}
+      setPagination={setPagination}
+      onSetPageSize={setPageSize}
+      pageCount={Math.ceil(matchingRows.length / limit)}
+      emptyState={
+        <EmptyState
+          filterHint={
+            rows.length > 0 ? 'Try changing your filters.' : undefined
+          }
+          title="No webhooks found"
+          description="Incoming webhooks let external services trigger your workflows via HTTP requests. Outbound webhooks send HTTP requests to your services when tasks change state."
+          docPage={docsPages.v1.webhooks}
+          docLabel="Learn about webhooks"
+        />
+      }
+    />
   );
 }
 

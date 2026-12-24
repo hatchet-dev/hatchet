@@ -3,8 +3,6 @@ import {
   outboundWebhookFormSchema,
   useOutboundWebhooks,
 } from '../hooks/use-outbound-webhooks';
-import { SimpleTable } from '@/components/v1/molecules/simple-table/simple-table';
-import { Badge } from '@/components/v1/ui/badge';
 import { Button } from '@/components/v1/ui/button';
 import { Checkbox } from '@/components/v1/ui/checkbox';
 import {
@@ -24,14 +22,14 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { Trash2 } from 'lucide-react';
 import { Controller, useForm } from 'react-hook-form';
 
-const eventTypeLabels: Record<V1OutboundWebhookEventType, string> = {
+export const eventTypeLabels: Record<V1OutboundWebhookEventType, string> = {
   [V1OutboundWebhookEventType.TaskStarted]: 'Task started',
   [V1OutboundWebhookEventType.TaskCompleted]: 'Task completed',
   [V1OutboundWebhookEventType.TaskFailed]: 'Task failed',
   [V1OutboundWebhookEventType.TaskCancelled]: 'Task cancelled',
 };
 
-const DeleteOutboundWebhookButton = ({
+export const DeleteOutboundWebhookButton = ({
   webhook,
 }: {
   webhook: V1OutboundWebhook;
@@ -55,51 +53,6 @@ const DeleteOutboundWebhookButton = ({
     </Button>
   );
 };
-
-const outboundWebhookColumns = [
-  {
-    columnLabel: 'Name',
-    cellRenderer: (webhook: V1OutboundWebhook) => webhook.name,
-  },
-  {
-    columnLabel: 'Destination URL',
-    cellRenderer: (webhook: V1OutboundWebhook) => (
-      <code className="break-all rounded bg-muted px-2 py-1 text-xs">
-        {webhook.destinationUrl}
-      </code>
-    ),
-  },
-  {
-    columnLabel: 'Events',
-    cellRenderer: (webhook: V1OutboundWebhook) => (
-      <div className="flex flex-wrap gap-1">
-        {webhook.subscriptions.map((eventType) => (
-          <Badge key={eventType} variant="secondary">
-            {eventTypeLabels[eventType]}
-          </Badge>
-        ))}
-      </div>
-    ),
-  },
-  {
-    columnLabel: 'Actions',
-    cellRenderer: (webhook: V1OutboundWebhook) => (
-      <DeleteOutboundWebhookButton webhook={webhook} />
-    ),
-  },
-];
-
-export const OutboundWebhooksTable = ({
-  webhooks,
-}: {
-  webhooks: V1OutboundWebhook[];
-}) => (
-  <SimpleTable
-    columns={outboundWebhookColumns}
-    data={webhooks}
-    rowKey={(webhook) => webhook.name}
-  />
-);
 
 export const CreateOutboundWebhookModal = ({
   open,
