@@ -558,7 +558,7 @@ func (t *MessageQueueImpl) initQueue(ch *amqp.Channel, q msgqueue.Queue) (string
 	}
 
 	args := make(amqp.Table)
-	args["x-consumer-timeout"] = consumerTimeout.Milliseconds()
+	t.subChannels.setConsumerTimeout(args)
 	name := q.Name()
 
 	if !q.IsDLQ() && q.DLQ() != nil && q.DLQ().IsAutoDLQ() {

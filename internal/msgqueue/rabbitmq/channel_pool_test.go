@@ -1,6 +1,10 @@
 package rabbitmq
 
-import "testing"
+import (
+	"testing"
+
+	amqp "github.com/rabbitmq/amqp091-go"
+)
 
 func TestRedactURL(t *testing.T) {
 	tests := []struct {
@@ -48,6 +52,32 @@ func TestRedactURL(t *testing.T) {
 
 			if got != tt.want {
 				t.Errorf("redactURL(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRejectsConsumerTimeout(t *testing.T) {
+	tests := []struct {
+		name  string
+		props amqp.Table
+		want  bool
+	}{
+		{"3.13", amqp.Table{"product": "RabbitMQ", "version": "3.13.7"}, false},
+		{"4.2", amqp.Table{"product": "RabbitMQ", "version": "4.2.9"}, false},
+		{"4.3 pre-release", amqp.Table{"product": "RabbitMQ", "version": "4.3.0-rc.1"}, true},
+		{"4.3", amqp.Table{"product": "RabbitMQ", "version": "4.3.0"}, true},
+		{"4.10", amqp.Table{"product": "RabbitMQ", "version": "4.10.0"}, true},
+		{"5.0", amqp.Table{"product": "RabbitMQ", "version": "5.0.0"}, true},
+		{"other product", amqp.Table{"product": "LavinMQ", "version": "5.0.0"}, false},
+		{"unreadable version", amqp.Table{"product": "RabbitMQ", "version": "unknown"}, false},
+		{"no properties", nil, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := rejectsConsumerTimeout(tt.props); got != tt.want {
+				t.Errorf("rejectsConsumerTimeout(%v) = %v, want %v", tt.props, got, tt.want)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/queueutils"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/jackc/puddle/v2"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/rs/zerolog"
@@ -76,6 +77,38 @@ func (p *channelPool) hasActiveConnection() bool {
 	defer p.connMu.Unlock()
 
 	return p.conn != nil && !p.conn.IsClosed()
+}
+
+// setConsumerTimeout adds x-consumer-timeout to the arguments of a queue, unless
+// the connected broker would reject the declaration because of it.
+func (p *channelPool) setConsumerTimeout(args amqp.Table) {
+	conn := p.getConnection()
+
+	if conn != nil && rejectsConsumerTimeout(conn.Properties) {
+		return
+	}
+
+	args["x-consumer-timeout"] = consumerTimeout.Milliseconds()
+}
+
+// rejectsConsumerTimeout reports whether a broker, identified by its server
+// properties, refuses x-consumer-timeout on classic queues. RabbitMQ does from
+// 4.3.0 on (PRECONDITION_FAILED), where classic queues no longer have a consumer
+// timeout. Other products and unreadable versions are assumed to accept it.
+func rejectsConsumerTimeout(props amqp.Table) bool {
+	if product, _ := props["product"].(string); product != "RabbitMQ" {
+		return false
+	}
+
+	version, _ := props["version"].(string)
+	v, err := semver.NewVersion(version)
+
+	if err != nil {
+		return false
+	}
+
+	// compared by number, so that 4.3 pre-releases count as 4.3
+	return v.Major() > 4 || (v.Major() == 4 && v.Minor() >= 3)
 }
 
 func (p *channelPool) Close() {
