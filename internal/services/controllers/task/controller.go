@@ -684,7 +684,7 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 		return err
 	}
 
-	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(acks, taskStartedWebhookPayload)); err != nil {
+	if err := tc.triggerOutboundWebhookDeliveries(ctx, tenantId, enumerables.Map(acks, taskStartedWebhookPayload)); err != nil {
 		return err
 	}
 
@@ -768,7 +768,7 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
-	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedWebhookPayload)); err != nil {
+	if err := tc.triggerOutboundWebhookDeliveries(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedWebhookPayload)); err != nil {
 		return err
 	}
 
@@ -927,7 +927,7 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 		return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
 	})
 
-	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, failedWebhookPayloads); err != nil {
+	if err := tc.triggerOutboundWebhookDeliveries(ctx, tenantId, failedWebhookPayloads); err != nil {
 		return err
 	}
 
@@ -1174,7 +1174,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 		return taskCancelledWebhookPayload(t)
 	})
 
-	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, webhookPayloads); err != nil {
+	if err := tc.triggerOutboundWebhookDeliveries(ctx, tenantId, webhookPayloads); err != nil {
 		return err
 	}
 

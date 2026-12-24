@@ -1038,7 +1038,7 @@ func getPartitionName() pgtype.Text {
 
 func (r *tenantRepository) CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error) {
 	return r.queries.CountTenantFeatureUsage(ctx, r.pool.ForShared(), sqlcv1.CountTenantFeatureUsageParams{
-		Tenantids:                  tenantIds,
-		Bulkrunactionworkflownames: BulkRunActionWorkflowNames,
+		Tenantids:             tenantIds,
+		Internalworkflownames: InternalWorkflowNames,
 	})
 }

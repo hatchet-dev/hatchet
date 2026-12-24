@@ -3349,7 +3349,7 @@ CREATE TABLE v1_durable_event_log_branch_point (
 -- written against pkg/operator, hostable in process or out of process. HTTP_API is retained
 -- only because Postgres cannot drop enum values; the engine never instantiates operators of
 -- that kind.
-CREATE TYPE v1_operator_kind AS ENUM ('HTTP_API', 'DAG', 'GRPC', 'BULK_RUN_ACTIONS');
+CREATE TYPE v1_operator_kind AS ENUM ('HTTP_API', 'DAG', 'GRPC', 'BULK_RUN_ACTIONS', 'OUTBOUND_WEBHOOK');
 
 -- Who keeps an operator alive: for a DISPATCHER row the dispatcher claims the row through
 -- ClaimOperators and builds the operator from a factory inside the engine; SELF rows keep

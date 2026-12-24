@@ -614,8 +614,8 @@ GROUP BY
 `
 
 type GetQueueSizesParams struct {
-	Bulkrunactionworkflownames []string  `json:"bulkrunactionworkflownames"`
-	Tenantid                   uuid.UUID `json:"tenantid"`
+	Internalworkflownames []string  `json:"internalworkflownames"`
+	Tenantid              uuid.UUID `json:"tenantid"`
 }
 
 type GetQueueSizesRow struct {
@@ -625,7 +625,7 @@ type GetQueueSizesRow struct {
 }
 
 func (q *Queries) GetQueueSizes(ctx context.Context, db DBTX, arg GetQueueSizesParams) ([]*GetQueueSizesRow, error) {
-	rows, err := db.Query(ctx, getQueueSizes, arg.Bulkrunactionworkflownames, arg.Tenantid)
+	rows, err := db.Query(ctx, getQueueSizes, arg.Internalworkflownames, arg.Tenantid)
 	if err != nil {
 		return nil, err
 	}

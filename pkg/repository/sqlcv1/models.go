@@ -1367,10 +1367,11 @@ func AllV1MatchKindValues() []V1MatchKind {
 type V1OperatorKind string
 
 const (
-	V1OperatorKindHTTPAPI        V1OperatorKind = "HTTP_API"
-	V1OperatorKindDAG            V1OperatorKind = "DAG"
-	V1OperatorKindGRPC           V1OperatorKind = "GRPC"
-	V1OperatorKindBULKRUNACTIONS V1OperatorKind = "BULK_RUN_ACTIONS"
+	V1OperatorKindHTTPAPI         V1OperatorKind = "HTTP_API"
+	V1OperatorKindDAG             V1OperatorKind = "DAG"
+	V1OperatorKindGRPC            V1OperatorKind = "GRPC"
+	V1OperatorKindBULKRUNACTIONS  V1OperatorKind = "BULK_RUN_ACTIONS"
+	V1OperatorKindOUTBOUNDWEBHOOK V1OperatorKind = "OUTBOUND_WEBHOOK"
 )
 
 func (e *V1OperatorKind) Scan(src interface{}) error {
@@ -1413,7 +1414,8 @@ func (e V1OperatorKind) Valid() bool {
 	case V1OperatorKindHTTPAPI,
 		V1OperatorKindDAG,
 		V1OperatorKindGRPC,
-		V1OperatorKindBULKRUNACTIONS:
+		V1OperatorKindBULKRUNACTIONS,
+		V1OperatorKindOUTBOUNDWEBHOOK:
 		return true
 	}
 	return false
@@ -1425,6 +1427,7 @@ func AllV1OperatorKindValues() []V1OperatorKind {
 		V1OperatorKindDAG,
 		V1OperatorKindGRPC,
 		V1OperatorKindBULKRUNACTIONS,
+		V1OperatorKindOUTBOUNDWEBHOOK,
 	}
 }
 

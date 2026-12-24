@@ -133,6 +133,8 @@ func NewRepository(
 
 	durableEvents, cleanupDurableEvents := newDurableEventsRepository(shared, durableEventBufferOpts)
 
+	workflows := newWorkflowRepository(shared)
+
 	impl := &repositoryImpl{
 		apiToken:            newAPITokenRepository(shared, cacheDuration),
 		dispatcher:          newDispatcherRepository(shared),
@@ -148,7 +150,7 @@ func NewRepository(
 		logs:                newLogLineRepository(shared),
 		streams:             newStreamsRepository(shared),
 		workers:             newWorkerRepository(shared),
-		workflows:           newWorkflowRepository(shared),
+		workflows:           workflows,
 		ticker:              newTickerRepository(shared),
 		filters:             newFilterRepository(shared),
 		concurrencyOverview: concurrencyOverview,
@@ -156,7 +158,7 @@ func NewRepository(
 		serverless:          newServerlessRepository(shared),
 		sandbox:             newSandboxRepository(shared),
 		incomingWebhooks:    newIncomingWebhookRepository(shared),
-		outboundWebhooks:    newOutboundWebhookRepository(shared, cacheDuration),
+		outboundWebhooks:    newOutboundWebhookRepository(shared, workflows, cacheDuration),
 		payloadStore:        shared.payloadStore,
 		idempotency:         newIdempotencyRepository(shared),
 		intervals:           newIntervalSettingsRepository(shared),

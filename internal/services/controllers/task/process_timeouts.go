@@ -101,8 +101,8 @@ func (tc *TasksControllerImpl) processTaskTimeouts(ctx context.Context, tenantId
 		return taskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonExecutionTimeout)
 	})
 
-	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantIdUUID, webhookPayloads); err != nil {
-		tc.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId).Msg("could not send outbound webhooks for timed out tasks")
+	if err := tc.triggerOutboundWebhookDeliveries(ctx, tenantIdUUID, webhookPayloads); err != nil {
+		tc.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId).Msg("could not trigger outbound webhook deliveries for timed out tasks")
 	}
 
 	return shouldContinue, nil

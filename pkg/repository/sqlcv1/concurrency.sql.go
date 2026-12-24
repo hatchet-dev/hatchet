@@ -1154,8 +1154,8 @@ ORDER BY
 `
 
 type ListTaskConcurrencyStrategiesForTenantParams struct {
-	Tenantid                   uuid.UUID `json:"tenantid"`
-	Bulkrunactionworkflownames []string  `json:"bulkrunactionworkflownames"`
+	Tenantid              uuid.UUID `json:"tenantid"`
+	Internalworkflownames []string  `json:"internalworkflownames"`
 }
 
 type ListTaskConcurrencyStrategiesForTenantRow struct {
@@ -1176,7 +1176,7 @@ type ListTaskConcurrencyStrategiesForTenantRow struct {
 // of a workflow strategy and references to a tenant strategy. is_active is not checked:
 // DeactivateStaleStepConcurrency also clears it on idle strategies of the latest version.
 func (q *Queries) ListTaskConcurrencyStrategiesForTenant(ctx context.Context, db DBTX, arg ListTaskConcurrencyStrategiesForTenantParams) ([]*ListTaskConcurrencyStrategiesForTenantRow, error) {
-	rows, err := db.Query(ctx, listTaskConcurrencyStrategiesForTenant, arg.Tenantid, arg.Bulkrunactionworkflownames)
+	rows, err := db.Query(ctx, listTaskConcurrencyStrategiesForTenant, arg.Tenantid, arg.Internalworkflownames)
 	if err != nil {
 		return nil, err
 	}

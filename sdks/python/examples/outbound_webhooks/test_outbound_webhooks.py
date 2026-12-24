@@ -126,7 +126,7 @@ async def run_until_events_received(
 
         try:
             return await asyncio.wait_for(
-                receive_started_and_finished(received, task_id), timeout=1
+                receive_started_and_finished(received, task_id), timeout=5
             )
         except TimeoutError:
             continue
@@ -163,7 +163,7 @@ async def test_outbound_webhook_create_send(
 
         try:
             started, finished = await asyncio.wait_for(
-                run_until_events_received(run_task, received), timeout=20
+                run_until_events_received(run_task, received), timeout=30
             )
         finally:
             await hatchet.webhooks.aio_delete_outbound(name)

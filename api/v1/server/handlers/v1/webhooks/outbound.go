@@ -48,8 +48,8 @@ func (w *V1WebhooksService) V1OutboundWebhookCreate(ctx echo.Context, request ge
 		return nil, fmt.Errorf("failed to get workflow: %w", err)
 	}
 
-	// GetWorkflowById looks up workflows across all tenants
-	if err != nil || workflow.Workflow.TenantId != tenant.ID {
+	// a webhook on the workflow that sends webhooks would trigger itself in a loop
+	if err != nil || workflow.Workflow.TenantId != tenant.ID || workflow.Workflow.Name == v1.OutboundWebhookWorkflowName {
 		return gen.V1OutboundWebhookCreate400JSONResponse(apierrors.NewAPIErrors("workflow not found")), nil
 	}
 

@@ -9,7 +9,7 @@ WITH latest_versions AS (
     WHERE
         w."tenantId" = ANY(@tenantIds::uuid[])
         AND w."deletedAt" IS NULL
-        AND w."name" <> ALL(@bulkRunActionWorkflowNames::text[])
+        AND w."name" <> ALL(@internalWorkflowNames::text[])
         AND v."deletedAt" IS NULL
     ORDER BY w."id", v."order" DESC
 ),
