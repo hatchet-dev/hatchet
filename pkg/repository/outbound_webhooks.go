@@ -1,15 +1,21 @@
 package repository
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/hashicorp/golang-lru/v2/expirable"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
 type OutboundWebhookRepository interface {
@@ -20,6 +26,7 @@ type OutboundWebhookRepository interface {
 	// GetOutboundWebhooks caches its result per process for the configured cache duration, so webhooks created or
 	// deleted through another process are not seen immediately. Use ListOutboundWebhooks for current data.
 	GetOutboundWebhooks(ctx context.Context, tenantId uuid.UUID) (map[string]sqlcv1.V1OutboundWebhook, error)
+	SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, events []OutboundWebhookPayload) error
 }
 
 type outboundWebhookRepository struct {
@@ -45,9 +52,19 @@ type TaskCompletedOutboundWebhookPayload struct {
 	RetryCount int32     `json:"retry_count"`
 }
 
+type TaskStartedOutboundWebhookPayload struct {
+	*BaseOutboundWebhookPayload
+	WorkflowID uuid.UUID `json:"workflow_id"`
+	RetryCount int32     `json:"retry_count"`
+	WorkerID   uuid.UUID `json:"worker_id"`
+}
+
 type OutboundWebhookPayload struct {
-	EventType     enums.V1OutboundWebhookEventType     `json:"event_type"`
-	TaskCompleted *TaskCompletedOutboundWebhookPayload `json:"data"`
+	EventType enums.V1OutboundWebhookEventType `json:"event_type"`
+
+	// todo: fix linter here
+	TaskCompleted *TaskCompletedOutboundWebhookPayload `json:"data",omitnil,omitempty`
+	TaskStarted   *TaskStartedOutboundWebhookPayload   `json:"data",omitnil,omitempty`
 }
 
 type CreateOutboundWebhookOpts struct {
@@ -118,4 +135,63 @@ func (w *outboundWebhookRepository) GetOutboundWebhooks(ctx context.Context, ten
 	w.tenantIdToOutboundWebhooks.Add(tenantId, webhookNameToWebhook)
 
 	return webhookNameToWebhook, nil
+}
+
+func (s *outboundWebhookRepository) SendOutboundWebhooks(ctx context.Context, tenantId uuid.UUID, events []OutboundWebhookPayload) error {
+	// todo: this whole thing probably needs to run non-blocking, and also maybe just log on failure
+	// instead of erroring and blocking
+
+	ctx, span := telemetry.NewSpan(ctx, "OLAPSignaler.SendOutboundWebhooks")
+	defer span.End()
+
+	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
+
+	if len(events) == 0 {
+		return nil
+	}
+
+	webhooks, err := s.GetOutboundWebhooks(ctx, tenantId)
+
+	if err != nil {
+		return fmt.Errorf("failed to look up outbound webhooks: %w", err)
+	}
+
+	eg := &errgroup.Group{}
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	for _, webhook := range webhooks {
+		for _, event := range events {
+			if !slices.Contains(webhook.Subscriptions, event.EventType) {
+				continue
+			}
+
+			eg.Go(func() error {
+				data, err := json.Marshal(event)
+
+				if err != nil {
+					return fmt.Errorf("failed to marshal outbound webhook payload: %w", err)
+				}
+
+				req, err := http.NewRequest(http.MethodPost, webhook.DestinationUrl, bytes.NewReader(data))
+
+				if err != nil {
+					return fmt.Errorf("failed to create http request for outbound webhook: %w", err)
+				}
+
+				req.Header.Set("Content-Type", "application/json")
+
+				resp, err := client.Do(req)
+
+				if err != nil {
+					return err
+				}
+
+				defer resp.Body.Close()
+
+				return nil
+			})
+		}
+	}
+
+	return eg.Wait()
 }

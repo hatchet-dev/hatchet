@@ -740,7 +740,7 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
-	if err := tc.signaler.SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedWebhookPayload)); err != nil {
+	if err := tc.repov1.OutboundWebhooks().SendOutboundWebhooks(ctx, tenantId, enumerables.Map(res.ReleasedTasks, taskCompletedWebhookPayload)); err != nil {
 		return err
 	}
 
@@ -757,7 +757,6 @@ func taskCompletedWebhookPayload(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPa
 				TaskExternalId: t.ExternalID,
 			},
 			WorkflowID: t.WorkflowID,
-			WorkerID:   t.WorkerID,
 			RetryCount: t.RetryCount,
 		},
 	}
