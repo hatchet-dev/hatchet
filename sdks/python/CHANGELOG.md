@@ -5,6 +5,12 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-24
+
+### Added
+
+- `return_workflow_run_id` on `run` and `aio_run`. When `True`, they return a tuple of the result and the workflow run's ID, so you don't need to use `wait_for_result=False` and then wait on the ref to get both.
+
 ## [2.2.1] - 2026-12-24
 
 ### Fixed
