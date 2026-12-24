@@ -1486,6 +1486,70 @@ func AllV1OperatorLeasingManagerValues() []V1OperatorLeasingManager {
 	}
 }
 
+type V1OutboundWebhookEventType string
+
+const (
+	V1OutboundWebhookEventTypeTaskStarted   V1OutboundWebhookEventType = "task-started"
+	V1OutboundWebhookEventTypeTaskCompleted V1OutboundWebhookEventType = "task-completed"
+	V1OutboundWebhookEventTypeTaskFailed    V1OutboundWebhookEventType = "task-failed"
+	V1OutboundWebhookEventTypeTaskCancelled V1OutboundWebhookEventType = "task-cancelled"
+)
+
+func (e *V1OutboundWebhookEventType) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V1OutboundWebhookEventType(s)
+	case string:
+		*e = V1OutboundWebhookEventType(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V1OutboundWebhookEventType: %T", src)
+	}
+	return nil
+}
+
+type NullV1OutboundWebhookEventType struct {
+	V1OutboundWebhookEventType V1OutboundWebhookEventType `json:"v1_outbound_webhook_event_type"`
+	Valid                      bool                       `json:"valid"` // Valid is true if V1OutboundWebhookEventType is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV1OutboundWebhookEventType) Scan(value interface{}) error {
+	if value == nil {
+		ns.V1OutboundWebhookEventType, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V1OutboundWebhookEventType.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV1OutboundWebhookEventType) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V1OutboundWebhookEventType), nil
+}
+
+func (e V1OutboundWebhookEventType) Valid() bool {
+	switch e {
+	case V1OutboundWebhookEventTypeTaskStarted,
+		V1OutboundWebhookEventTypeTaskCompleted,
+		V1OutboundWebhookEventTypeTaskFailed,
+		V1OutboundWebhookEventTypeTaskCancelled:
+		return true
+	}
+	return false
+}
+
+func AllV1OutboundWebhookEventTypeValues() []V1OutboundWebhookEventType {
+	return []V1OutboundWebhookEventType{
+		V1OutboundWebhookEventTypeTaskStarted,
+		V1OutboundWebhookEventTypeTaskCompleted,
+		V1OutboundWebhookEventTypeTaskFailed,
+		V1OutboundWebhookEventTypeTaskCancelled,
+	}
+}
+
 type V1PayloadLocation string
 
 const (
@@ -3670,6 +3734,13 @@ type V1OtelTraceOlap struct {
 	WorkflowRunExternalID *uuid.UUID             `json:"workflow_run_external_id"`
 	RetryCount            int32                  `json:"retry_count"`
 	StartTime             pgtype.Timestamptz     `json:"start_time"`
+}
+
+type V1OutboundWebhook struct {
+	TenantID       uuid.UUID                    `json:"tenant_id"`
+	Name           string                       `json:"name"`
+	Subscriptions  []V1OutboundWebhookEventType `json:"subscriptions"`
+	DestinationUrl string                       `json:"destination_url"`
 }
 
 type V1PausedWorkflowQueueItem struct {
