@@ -1305,7 +1305,8 @@ CREATE TYPE v2_olap_run_status AS ENUM (
     'RUNNING',
     'COMPLETED',
     'FAILED',
-    'CANCELLED'
+    'CANCELLED',
+    'EVICTED'
 );
 
 -- v2_olap_run is a range-partitioned search index of all tenant runs. it doesn't store payloads, the columns
@@ -1766,18 +1767,18 @@ CREATE TABLE v2_rate_limit (
 ) WITH (fillfactor = 70);
 
 CREATE TABLE v2_idempotency_key (
-    tenant_id           uuid                NOT NULL,
-    namespace           hatchet_resource_id NOT NULL,
-    last_event_id       bigint              NOT NULL,
-    chunk_ranges        int8multirange      NOT NULL,
-    key                 hatchet_key         NOT NULL,
-    expires_at          timestamptz         NOT NULL,
-    claimed_by_task_id  uuid,
-    created_at          timestamptz         NOT NULL DEFAULT now(),
-    CONSTRAINT v2_idempotency_key_pkey PRIMARY KEY (tenant_id, namespace, key)
+    tenant_id            uuid           NOT NULL,
+    tenant_namespace_id  bigint         NOT NULL,
+    last_event_id        bigint         NOT NULL,
+    chunk_ranges         int8multirange NOT NULL,
+    key                  hatchet_key    NOT NULL,
+    expires_at           timestamptz    NOT NULL,
+    claimed_by_task_id   uuid,
+    created_at           timestamptz    NOT NULL DEFAULT now(),
+    CONSTRAINT v2_idempotency_key_pkey PRIMARY KEY (tenant_namespace_id, key)
 );
 
-CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_id, namespace, expires_at);
+CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_namespace_id, expires_at);
 
 -- -----------------------------------------------------------------------------------------------------
 -- 12. Tenants, users and auth
