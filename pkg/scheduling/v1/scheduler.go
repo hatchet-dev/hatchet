@@ -472,6 +472,11 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 		})
 	}()
 
+	if len(workerIds) == 0 {
+		telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "replenish.skipped_empty", Value: true})
+		return nil
+	}
+
 	s.l.Debug().Ctx(ctx).Msg("replenishing slots")
 
 	start := time.Now()
