@@ -94,6 +94,43 @@ func TestEnrolledMembership(t *testing.T) {
 	assertGrant(b, cloudOwner, localOwner)
 	assertGrant(a, localOwner, uuid.Nil)
 	assertGrant(a, cloudUser, uuid.Nil)
+	t.Run("create tenant with mapped owner", func(t *testing.T) {
+		id := uuid.New()
+		stamp := sqlchelpers.TimestampFromTime(now)
+		input := createShardTenantInput{
+			Tenant: sqlcv1.SyncCreateTenantParams{
+				ID: id, Createdat: stamp, Updatedat: stamp, Name: "test", Slug: id.String(),
+				Dataretentionperiod: "720h", Version: "V1", Uiversion: "V1",
+			},
+			TenantMembers: []tenantMemberInput{{
+				User: sqlcv1.SyncUpsertUserParams{ID: cloudOwner, Email: "owner@example.test"},
+				TenantMember: sqlcv1.SyncUpsertTenantMemberParams{
+					ID: uuid.New(), Tenantid: a, Userid: cloudOwner, Role: "OWNER",
+					CanViewPayloads: new(true), Createdat: stamp, Updatedat: stamp,
+				},
+			}},
+		}
+		_, err := h.createShardTenant(ctx, input)
+		require.ErrorContains(t, err, "different tenant")
+		_, err = q.GetTenantByID(ctx, pool, id)
+		require.ErrorIs(t, err, pgx.ErrNoRows)
+		input.TenantMembers[0].TenantMember.Tenantid = id
+		_, err = h.createShardTenant(ctx, input)
+		require.NoError(t, err)
+		_, err = h.confirmCreateTenant(ctx, input)
+		require.NoError(t, err)
+		mapped, err := repo.sync.AuthenticateShardCloudUser(ctx, id, cloudOwner)
+		require.NoError(t, err)
+		require.Equal(t, localOwner, mapped.ID)
+		input.TenantMembers[0].TenantMember.ID = uuid.New()
+		input.TenantMembers[0].TenantMember.Role = "VIEWER"
+		_, err = h.createShardTenant(ctx, input)
+		require.NoError(t, err)
+		rows, err := q.ListTenantMembers(ctx, pool, id)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.EqualValues(t, "OWNER", rows[0].Role)
+	})
 	owner, err := q.GetUserByID(ctx, pool, localOwner)
 	require.NoError(t, err)
 	require.False(t, owner.EmailVerified)

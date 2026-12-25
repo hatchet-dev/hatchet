@@ -55,10 +55,7 @@ import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { OFFICE_HOURS_URL, TRUST_CENTER_URL } from '@/lib/external-links';
 import { docsPages } from '@/lib/generated/docs';
 import { globalEmitter } from '@/lib/global-emitter';
-import {
-  formatShardDeploymentKey,
-  shardDeploymentKey,
-} from '@/lib/shard-deployment-key';
+import { shardDeploymentLabel } from '@/lib/shard-deployment-key';
 import { parseDuration, msToDurationString } from '@/lib/utils';
 import useApiMeta from '@/pages/auth/hooks/use-api-meta.ts';
 import { AuditLogSettings } from '@/pages/main/v1/tenant-settings/organization/audit-log-settings';
@@ -670,9 +667,7 @@ export function CloudOrganizationSettings({
     {
       columnLabel: 'Region',
       cellRenderer: (row: OrganizationAvailableShard) => (
-        <span className="font-mono text-sm">
-          {formatShardDeploymentKey(shardDeploymentKey(row)) ?? row.region}
-        </span>
+        <span className="font-mono text-sm">{shardDeploymentLabel(row)}</span>
       ),
     },
     {
@@ -1698,7 +1693,10 @@ function TenantsSection({
       columnLabel: 'Region',
       cellRenderer: (tenant: OrganizationTenant) =>
         tenant.region ? (
-          <TenantRegionBadge region={tenant.region} />
+          <TenantRegionBadge
+            region={tenant.region}
+            shardName={tenant.shardName}
+          />
         ) : (
           <span className="text-muted-foreground">—</span>
         ),

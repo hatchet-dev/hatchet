@@ -1,6 +1,7 @@
 import {
   formatShardDeploymentKey,
   shardDeploymentKey,
+  tenantDeploymentRegion,
 } from './shard-deployment-key';
 import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
 import { OrganizationAvailableShardClass } from '@/lib/api/generated/control-plane/data-contracts';
@@ -71,6 +72,7 @@ describe('shard-deployment-key rendering', () => {
     const cases: {
       name: string;
       region: string | undefined;
+      shardName?: string;
       want: string | undefined;
     }[] = [
       {
@@ -87,6 +89,12 @@ describe('shard-deployment-key rendering', () => {
         name: 'self-hosted shard',
         region: 'self-hosted:private-cluster',
         want: 'Self-hosted / private-cluster',
+      },
+      {
+        name: 'bound installation displays its name instead of its ID',
+        region: 'self-hosted:b22ad868-5aa0-44e5-bf58-904213ac8111',
+        shardName: 'Office: East',
+        want: 'Self-hosted / Office: East',
       },
       {
         name: 'self-hosted shard with a colon in its name',
@@ -106,7 +114,29 @@ describe('shard-deployment-key rendering', () => {
     ];
 
     for (const tc of cases) {
-      assert.strictEqual(formatShardDeploymentKey(tc.region), tc.want, tc.name);
+      assert.strictEqual(
+        formatShardDeploymentKey(tc.region, tc.shardName),
+        tc.want,
+        tc.name,
+      );
     }
   });
+});
+
+test('self-hosted placement requires an explicit, available installation', () => {
+  const privateShard = {
+    ...dedicatedShard,
+    provider: '',
+    region: 'self-hosted',
+    shardId: 'b22ad868-5aa0-44e5-bf58-904213ac8111',
+    shardName: 'Office: East',
+  };
+  const key = `self-hosted:${privateShard.shardId}`;
+  assert.strictEqual(tenantDeploymentRegion([privateShard]), undefined);
+  assert.strictEqual(
+    tenantDeploymentRegion([privateShard, sharedShard]),
+    'aws:us-west-2',
+  );
+  assert.strictEqual(tenantDeploymentRegion([privateShard], key), key);
+  assert.strictEqual(tenantDeploymentRegion([sharedShard], key), undefined);
 });
