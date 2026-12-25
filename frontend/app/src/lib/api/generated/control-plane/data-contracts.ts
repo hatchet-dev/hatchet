@@ -245,6 +245,8 @@ export interface Organization {
   inactivity_timeout?: number;
   /** The organization's current subscription. Omitted when the organization has no current subscription. */
   subscription?: OrganizationCurrentSubscription;
+  /** Environments defined in the organization, in display order */
+  environments: OrganizationEnvironment[];
 }
 
 export interface OrganizationCurrentSubscription {
@@ -260,6 +262,8 @@ export interface OrganizationForUser {
   tenants: OrganizationTenant[];
   /** Whether the user is the owner of the organization */
   isOwner: boolean;
+  /** Environments defined in the organization, in display order */
+  environments: OrganizationEnvironment[];
 }
 
 export interface OrganizationForUserList {
@@ -359,6 +363,11 @@ export interface OrganizationTenant {
   region?: ShardRegionKey;
   /** Tags applied to this tenant that control which org members can access it */
   tags?: string[];
+  /**
+   * ID of the organization environment the tenant belongs to. Omitted when the tenant has no environment.
+   * @format uuid
+   */
+  environmentId?: string;
 }
 
 export interface OrganizationTenantList {
@@ -1312,4 +1321,73 @@ export interface AddUserGroupMemberRequest {
    * @format uuid
    */
   organizationMemberId: string;
+}
+
+export interface OrganizationEnvironment {
+  metadata: APIResourceMeta;
+  /** Name of the environment, unique within the organization */
+  name: string;
+  /** Uppercase label shown on tenant badges */
+  shortName: string;
+  /** Badge color as a CSS color */
+  color: string;
+  /** Display order within the organization, starting at 0 */
+  position: number;
+}
+
+export type OrganizationEnvironmentList = OrganizationEnvironment[];
+
+export interface CreateOrganizationEnvironmentRequest {
+  /**
+   * Name of the environment, unique within the organization
+   * @minLength 1
+   * @maxLength 64
+   */
+  name: string;
+  /**
+   * Badge label. Stored uppercase.
+   * @minLength 1
+   * @maxLength 4
+   */
+  shortName: string;
+  /**
+   * Badge color. Only `#rrggbb` is accepted for now.
+   * @format css-color
+   * @maxLength 32
+   */
+  color: string;
+}
+
+export interface UpdateOrganizationEnvironmentRequest {
+  /**
+   * New name, unique within the organization
+   * @minLength 1
+   * @maxLength 64
+   */
+  name?: string;
+  /**
+   * New badge label. Stored uppercase.
+   * @minLength 1
+   * @maxLength 4
+   */
+  shortName?: string;
+  /**
+   * New badge color. Only `#rrggbb` is accepted for now.
+   * @format css-color
+   * @maxLength 32
+   */
+  color?: string;
+}
+
+export interface ReorderOrganizationEnvironmentsRequest {
+  /** Every environment ID of the organization, in the new display order */
+  environmentIds: string[];
+}
+
+export interface SetTenantEnvironmentRequest {
+  /**
+   * Environment to assign to the tenant
+   * @format uuid
+   */
+  environmentId: string;
 }

@@ -109,6 +109,16 @@ export function settingsNavGroups(opts: {
             to: appRoutes.organizationTenantsRoute.to,
             params,
           },
+          ...(opts.isControlPlaneEnabled
+            ? [
+                {
+                  key: 'organization-environments',
+                  name: 'Environments',
+                  to: appRoutes.organizationEnvironmentsRoute.to,
+                  params,
+                },
+              ]
+            : []),
           {
             key: 'organization-tokens',
             name: 'Management Tokens',

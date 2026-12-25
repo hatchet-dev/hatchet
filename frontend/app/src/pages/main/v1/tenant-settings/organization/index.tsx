@@ -5,8 +5,10 @@ import {
 } from '../components/member-primitives';
 import { SettingsPageHeader } from '../components/settings-page-header';
 import { SettingRow } from '../components/settings-row';
+import { EnvironmentsSection } from './components/environments-section';
 import { usePylon } from '@/components/support-chat';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
+import { EnvironmentBadge } from '@/components/v1/molecules/environments/environment-badge';
 import { TenantRegionBadge } from '@/components/v1/molecules/nav-bar/tenant-region-badge';
 import { SearchBarWithFilters } from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
 import type { SearchSuggestion } from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
@@ -44,6 +46,7 @@ import type {
   OrganizationInvite,
   OrganizationInviteTenant,
   OrganizationMember,
+  OrganizationEnvironment,
   OrganizationTenant,
 } from '@/lib/api/generated/control-plane/data-contracts';
 import {
@@ -130,7 +133,14 @@ function formatTimeoutMs(ms: number): string {
 }
 
 export type OrganizationSettingsSection =
-  'general' | 'tenants' | 'team' | 'tokens' | 'regions' | 'sso' | 'compliance';
+  | 'general'
+  | 'tenants'
+  | 'environments'
+  | 'team'
+  | 'tokens'
+  | 'regions'
+  | 'sso'
+  | 'compliance';
 
 const SECTION_HEADERS: Record<
   OrganizationSettingsSection,
@@ -143,6 +153,11 @@ const SECTION_HEADERS: Record<
   tenants: {
     title: 'Tenants',
     description: 'Manage the tenants associated with this organization.',
+  },
+  environments: {
+    title: 'Environments',
+    description:
+      'Labels such as Development or Production that group tenants in the tenant switcher.',
   },
   team: {
     title: 'Team',
@@ -903,6 +918,14 @@ export function CloudOrganizationSettings({
               }
               defaultOrganizationId={orgId}
               canManageOrganization={isOrganizationOwner}
+              environments={organization?.environments}
+            />
+          )}
+
+          {section === 'environments' && (
+            <EnvironmentsSection
+              organizationId={orgId}
+              canManage={isControlPlaneEnabled && isOrganizationOwner}
             />
           )}
 
@@ -1606,6 +1629,7 @@ function TenantsSection({
   onTransfer,
   defaultOrganizationId,
   canManageOrganization,
+  environments,
 }: {
   tenants: OrganizationTenant[];
   onArchive: (tenant: OrganizationTenant) => void;
@@ -1613,6 +1637,7 @@ function TenantsSection({
   onTransfer?: (tenant: OrganizationTenant) => void;
   defaultOrganizationId?: string;
   canManageOrganization: boolean;
+  environments?: OrganizationEnvironment[];
 }) {
   const navigate = useNavigate();
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
@@ -1666,6 +1691,26 @@ function TenantsSection({
         </p>
       ),
     },
+    ...(environments?.length
+      ? [
+          {
+            columnLabel: 'Environment',
+            cellRenderer: (tenant: OrganizationTenant) => {
+              const environment = environments.find(
+                (env) => env.metadata.id === tenant.environmentId,
+              );
+              return environment ? (
+                <span className="flex items-center gap-2">
+                  <EnvironmentBadge environment={environment} />
+                  <span className="truncate">{environment.name}</span>
+                </span>
+              ) : (
+                <span className="text-muted-foreground">—</span>
+              );
+            },
+          },
+        ]
+      : []),
     {
       columnLabel: 'ID',
       cellRenderer: (tenant: OrganizationTenant) => (
