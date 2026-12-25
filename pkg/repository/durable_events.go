@@ -3209,7 +3209,7 @@ func (r *sharedRepository) operatorStepChildrenCompletingDirectly(ctx context.Co
 		return completions, nil
 	}
 
-	completionConditions, err := r.queries.ListMatchConditionsForEventWithHint(ctx, tx, sqlcv1.ListMatchConditionsForEventWithHintParams{
+	completionConditions, _, err := r.queries.ListMatchConditionsForEventWithHint(ctx, tx, sqlcv1.ListMatchConditionsForEventWithHintParams{
 		Tenantid:  tenantId,
 		Eventtype: sqlcv1.V1EventTypeINTERNAL,
 		Eventkeys: enumerables.Map(childExternalIds, func(string) string {
