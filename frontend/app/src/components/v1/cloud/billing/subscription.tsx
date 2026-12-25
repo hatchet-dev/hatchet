@@ -1,4 +1,6 @@
 import { formatInvoiceAmount, formatInvoiceDate } from './invoice-formatters';
+import { formatRuns, formatTerm } from './reserved-runs/format';
+import { ReservedRunsPlan } from './reserved-runs/reserved-runs-plan';
 import {
   canSelfServePayAsYouGoUpgrade,
   isPayAsYouGoPlanCode,
@@ -307,7 +309,22 @@ export const Subscription: React.FC<SubscriptionProps> = ({
               </Card>
             )}
 
-            {currentPlanSummary && (
+            {currentPlanSummary && isUsageBasedCurrentPlan && organizationId ? (
+              <div className="mb-6">
+                <ReservedRunsPlan
+                  organizationId={organizationId}
+                  plans={plans}
+                  reservation={active?.reservation}
+                  periodToDateCents={nextInvoice?.totalCents}
+                  currency={nextInvoice?.currency}
+                  nextChargeAt={nextInvoice?.invoiceAt}
+                  endsAt={active?.endsAt}
+                  contactSalesUrl={enterpriseContactUrl}
+                  onManageBilling={manageClicked}
+                  onViewBreakdown={() => setInvoicePreviewOpen(true)}
+                />
+              </div>
+            ) : currentPlanSummary ? (
               <Card
                 variant="light"
                 className="mb-6 bg-transparent ring-1 ring-border/50 border-none"
@@ -408,7 +425,7 @@ export const Subscription: React.FC<SubscriptionProps> = ({
                   ) : null}
                 </CardContent>
               </Card>
-            )}
+            ) : null}
 
             {upcoming && upcoming.plan && (
               <Card
@@ -424,13 +441,15 @@ export const Subscription: React.FC<SubscriptionProps> = ({
                       <p className="text-sm text-foreground">
                         Switching to{' '}
                         <span className="font-semibold">
-                          {plans?.find(
-                            (p) =>
-                              p.planCode ===
-                              [upcoming.plan, upcoming.period]
-                                .filter((x) => !!x)
-                                .join('_'),
-                          )?.name || upcoming.plan}
+                          {upcoming.reservation
+                            ? `${formatRuns(upcoming.reservation.reservedRuns)} runs a month, ${formatTerm(upcoming.reservation.term)}`
+                            : plans?.find(
+                                (p) =>
+                                  p.planCode ===
+                                  [upcoming.plan, upcoming.period]
+                                    .filter((x) => !!x)
+                                    .join('_'),
+                              )?.name || upcoming.plan}
                         </span>
                       </p>
                       <p className="text-xs text-muted-foreground mt-0.5">
