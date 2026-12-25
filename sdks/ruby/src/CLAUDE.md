@@ -19,8 +19,7 @@ The SDK includes comprehensive documentation and type signatures for excellent I
 - `rubocop --safe-auto-correct` - Auto-fix safe lint issues
 
 **Development:**
-- `bin/setup` - Install dependencies after checkout
-- `bin/console` - Start interactive console with gem loaded
+- `bundle install` - Install dependencies after checkout
 - `bundle exec rake install` - Install gem locally
 - `rake` - Run default task (spec + rubocop)
 
@@ -35,9 +34,8 @@ The SDK includes comprehensive documentation and type signatures for excellent I
 - `rake api:generate` - Generate REST API client from OpenAPI specification
 - `rake api:clean` - Remove generated REST API client files
 - `rake api:regenerate` - Clean and regenerate REST API client
-- `rake api:validate` - Validate OpenAPI specification
-- `rake api:info` - Show OpenAPI specification information
-- `./scripts/generate.sh` - Alternative shell script for generation
+- `rake api:generate_if_missing` - Generate REST API client only if not already present
+- `bash ../generate.sh rest` - Alternative shell script for generation (`proto` or `rest`)
 
 ## Architecture
 
@@ -49,7 +47,7 @@ The SDK includes comprehensive documentation and type signatures for excellent I
 - `lib/hatchet/clients/rest/` - Generated REST API client (created via `rake api:generate`)
 - `spec/` - RSpec tests with monkey patching disabled (36+ test cases)
 - `sig/hatchet-sdk.rbs` - Ruby type signatures for IDE integration
-- `scripts/` - Code generation and maintenance scripts
+- `../generate.sh` - Code generation script for protobuf and REST clients
 
 **Key Classes:**
 - `Hatchet::Client` - Main client class that accepts JWT token for authentication
