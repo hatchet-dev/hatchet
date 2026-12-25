@@ -603,6 +603,26 @@ export type { AcceptTenantInviteRequest };
 import type { RejectInviteRequest as RejectTenantInviteRequest } from '@/lib/api/generated/data-contracts';
 export type { RejectTenantInviteRequest };
 
+export interface UserIncident {
+  id: string;
+  title: string;
+  /** The most severe current status among the shards that host the user's tenants */
+  status: "degraded" | "downtime" | "maintenance";
+  latestUpdateId: string;
+  /** The text of the latest update */
+  message: string;
+  /**
+   * When the latest update was published
+   * @format date-time
+   */
+  updatedAt: string;
+  statusPageUrl: string;
+}
+
+export interface UserIncidentList {
+  rows: UserIncident[];
+}
+
 import type { UserTenantMembershipsList } from '@/lib/api/generated/data-contracts';
 export type { UserTenantMembershipsList };
 

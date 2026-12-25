@@ -78,6 +78,7 @@ import {
   UserGroup,
   UserGroupList,
   UserGroupMemberList,
+  UserIncidentList,
   UserLoginRequest,
   UserRegisterRequest,
   UserTenantMembershipsList,
@@ -1425,6 +1426,23 @@ export class Api<
   tenantMembershipsList = (params: RequestParams = {}) =>
     this.request<UserTenantMembershipsList, APIErrors>({
       path: `/api/v1/control-plane/users/memberships`,
+      method: "GET",
+      secure: true,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Lists open status page incidents on the shards that host the current user's tenants
+   *
+   * @tags User
+   * @name UserListIncidents
+   * @summary List incidents affecting the current user
+   * @request GET:/api/v1/control-plane/users/incidents
+   * @secure
+   */
+  userListIncidents = (params: RequestParams = {}) =>
+    this.request<UserIncidentList, any>({
+      path: `/api/v1/control-plane/users/incidents`,
       method: "GET",
       secure: true,
       format: "json",
