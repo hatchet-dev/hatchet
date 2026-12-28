@@ -38,7 +38,7 @@ func newTestPool(t testing.TB, db *pgxpool.Pool, interval time.Duration) *Schedu
 	opts.OwnershipInterval = interval
 	opts.ChunkCheckInterval = time.Hour
 
-	return NewSchedulingPool(repov2.NewRepository(db, db, 30*24*time.Hour, &l), &memoryPubSub{}, &l, opts)
+	return NewSchedulingPool(repov2.NewRepository(db, db, 30*24*time.Hour, nil, &l), &memoryPubSub{}, &l, opts)
 }
 
 // memoryPubSub delivers each message to every subscriber of its topic.

@@ -24,7 +24,7 @@ func TestPutTaskConfig(t *testing.T) {
 	defer cleanup()
 
 	ctx := repository.TestContext(t)
-	configs, tenantID, namespace := repov2.NewRepository(pool, pool, 30*24*time.Hour, nil).Configs(), uuid.New(), repov2.DefaultNamespace
+	configs, tenantID, namespace := repov2.NewRepository(pool, pool, 30*24*time.Hour, nil, nil).Configs(), uuid.New(), repov2.DefaultNamespace
 
 	// define is a task with a checksum of its own; an empty version names none
 	define := func(name, version, action string) repov2.PutTaskConfigOpts {

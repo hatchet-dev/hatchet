@@ -3,8 +3,10 @@ sql:
   - engine: "postgresql"
     queries:
       - config.sql
+      - durable.sql
       - log.sql
       - partitions.sql
+      - tasks.sql
       - writes.sql
     schema:
       - ../../../sql/schema/v2.sql
