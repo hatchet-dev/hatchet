@@ -210,7 +210,7 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		tw:                    tw,
 		pubBuffer:             pubBuffer,
 		maxInternalRetryCount: opts.maxInternalRetryCount,
-		v2:                    adminv2.NewAdminService(opts.repov2),
+		v2:                    adminv2.NewAdminService(opts.repo, opts.repov2),
 	}, nil
 }
 

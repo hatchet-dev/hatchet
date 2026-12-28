@@ -8,19 +8,20 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/hatchet-dev/hatchet/internal/services/admin/contracts"
-	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("the v2 engine does not serve this RPC yet"))
 
-type WorkflowService struct{}
-
-func (s *WorkflowService) TriggerWorkflow(ctx context.Context, tenantID uuid.UUID, req *v1contracts.TriggerWorkflowRequest) (*contracts.TriggerWorkflowResponse, error) {
-	return nil, errUnimplemented
+type WorkflowService struct {
+	// repov1 counts the runs a sandbox's token has triggered.
+	repov1 v1.Repository
+	repo   repov2.Repository
 }
 
-func (s *WorkflowService) BulkTriggerWorkflow(ctx context.Context, tenantID uuid.UUID, req *contracts.BulkTriggerWorkflowRequest) (*contracts.BulkTriggerWorkflowResponse, error) {
-	return nil, errUnimplemented
+func NewWorkflowService(repov1 v1.Repository, repo repov2.Repository) *WorkflowService {
+	return &WorkflowService{repov1: repov1, repo: repo}
 }
 
 func (s *WorkflowService) PutWorkflow(ctx context.Context, tenantID uuid.UUID, req *contracts.PutWorkflowRequest) (*contracts.WorkflowVersion, error) {

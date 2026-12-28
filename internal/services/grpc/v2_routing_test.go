@@ -80,6 +80,11 @@ func TestEveryRPCSendsOptedInTenantsToV2(t *testing.T) {
 		"/Dispatcher/SubscribeToWorkflowRuns",
 		"/v1.V1Dispatcher/DurableTask",
 		"/v1.AdminService/GetRunDetails",
+		"/v1.AdminService/TriggerWorkflowRun",
+		"/EventsService/Push",
+		"/EventsService/BulkPush",
+		"/WorkflowService/TriggerWorkflow",
+		"/WorkflowService/BulkTriggerWorkflow",
 	}
 
 	for _, procedure := range procedures {

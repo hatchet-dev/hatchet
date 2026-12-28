@@ -8,18 +8,17 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/hatchet-dev/hatchet/internal/services/ingestor/contracts"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("the v2 engine does not serve this RPC yet"))
 
-type Ingestor struct{}
-
-func (i *Ingestor) Push(ctx context.Context, tenantID uuid.UUID, req *contracts.PushEventRequest) (*contracts.Event, error) {
-	return nil, errUnimplemented
+type Ingestor struct {
+	repo repov2.Repository
 }
 
-func (i *Ingestor) BulkPush(ctx context.Context, tenantID uuid.UUID, req *contracts.BulkPushEventRequest) (*contracts.Events, error) {
-	return nil, errUnimplemented
+func NewIngestor(repo repov2.Repository) *Ingestor {
+	return &Ingestor{repo: repo}
 }
 
 func (i *Ingestor) ReplaySingleEvent(ctx context.Context, tenantID uuid.UUID, req *contracts.ReplayEventRequest) (*contracts.Event, error) {
