@@ -551,6 +551,11 @@ func (s *DispatcherImpl) SubscribeToWorkflowEvents(ctx context.Context, request 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 
 	if routing.IsV2(ctx) {
+		// registered as the v1 session is, so that shutdown cancels it
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer s.streamSessions.Register(cancel)()
+
 		return s.v2.SubscribeToWorkflowEvents(ctx, tenant.ID, request, connectStream.Send)
 	}
 
@@ -665,6 +670,11 @@ func (s *DispatcherImpl) SubscribeToWorkflowRuns(ctx context.Context, connectStr
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 
 	if routing.IsV2(ctx) {
+		// registered as the v1 session is, so that shutdown cancels it
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer s.streamSessions.Register(cancel)()
+
 		return s.v2.SubscribeToWorkflowRuns(ctx, tenant.ID, connectStream.Receive, connectStream.Send)
 	}
 

@@ -33,10 +33,6 @@ func (s *AdminService) BranchDurableTask(ctx context.Context, tenantID uuid.UUID
 	return nil, errUnimplemented
 }
 
-func (s *AdminService) GetRunDetails(ctx context.Context, tenantID uuid.UUID, req *contracts.GetRunDetailsRequest) (*contracts.GetRunDetailsResponse, error) {
-	return nil, errUnimplemented
-}
-
 func (s *AdminService) CreateDynamicDag(ctx context.Context, tenantID uuid.UUID, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
 	return nil, errUnimplemented
 }
