@@ -72,6 +72,73 @@ func (b *AssertPartitionOwnerBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const getEventPayload = `-- name: GetEventPayload :batchone
+SELECT
+    kind,
+    payload
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = $1::bigint
+    AND topic_id = $2::uuid
+    AND id = $3::bigint
+`
+
+type GetEventPayloadBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type GetEventPayloadParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	ID                int64     `json:"id"`
+}
+
+type GetEventPayloadRow struct {
+	Kind    int16  `json:"kind"`
+	Payload []byte `json:"payload"`
+}
+
+// A body reference (chunk_id, tenant_namespace_id, topic_id, event_id) resolved in the same batch as a write.
+func (q *Queries) GetEventPayload(ctx context.Context, db DBTX, arg []GetEventPayloadParams) *GetEventPayloadBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.TopicID,
+			a.ID,
+		}
+		batch.Queue(getEventPayload, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &GetEventPayloadBatchResults{br, len(arg), false}
+}
+
+func (b *GetEventPayloadBatchResults) QueryRow(f func(int, *GetEventPayloadRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i GetEventPayloadRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.Kind, &i.Payload)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *GetEventPayloadBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const insertDAGStep = `-- name: InsertDAGStep :batchexec
 INSERT INTO v2_dag_step (
     dag_task_version_id,
@@ -139,6 +206,84 @@ func (b *InsertDAGStepBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *InsertDAGStepBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertEvent = `-- name: InsertEvent :batchone
+
+INSERT INTO v2_stream_event (
+    tenant_namespace_id,
+    topic_id,
+    kind,
+    payload
+) VALUES (
+    $1::bigint,
+    $2::uuid,
+    $3::smallint,
+    $4::bytea
+)
+RETURNING id, inserted_at
+`
+
+type InsertEventBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertEventParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
+}
+
+type InsertEventRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// The queries in this file are written against the v2_stream_event TEMPLATE table. A chunk-bound
+// DBTX (Pipeline.Chunk, ChunkDB) rewrites the table name to the chunk's own table
+// (v2_stream_event_c{chunk_id}) before the statement is sent.
+// The one write to the log. id comes from the chunk table's default (the partition sequence), so the
+// statements that follow it in the same batch read it back with currval; the writer reads the row
+// back for the wake-up it publishes once the batch has committed.
+func (q *Queries) InsertEvent(ctx context.Context, db DBTX, arg []InsertEventParams) *InsertEventBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.TopicID,
+			a.Kind,
+			a.Payload,
+		}
+		batch.Queue(insertEvent, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertEventBatchResults{br, len(arg), false}
+}
+
+func (b *InsertEventBatchResults) QueryRow(f func(int, *InsertEventRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i InsertEventRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *InsertEventBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -518,6 +663,273 @@ func (b *InsertTaskVersionWaitConditionBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *InsertTaskVersionWaitConditionBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const lockActiveRunsForWrite = `-- name: LockActiveRunsForWrite :batchmany
+SELECT
+    id,
+    status,
+    (retry_count + internal_retry_count)::integer AS attempt,
+    (idempotency_key IS NOT NULL)::boolean AS has_idempotency_key
+FROM
+    v2_active_runs
+WHERE
+    tenant_id = $1::uuid
+    AND id = ANY($2::uuid[])
+ORDER BY
+    id
+FOR UPDATE
+`
+
+type LockActiveRunsForWriteBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type LockActiveRunsForWriteParams struct {
+	TenantID uuid.UUID   `json:"tenant_id"`
+	Ids      []uuid.UUID `json:"ids"`
+}
+
+type LockActiveRunsForWriteRow struct {
+	ID                uuid.UUID         `json:"id"`
+	Status            V2RunActiveStatus `json:"status"`
+	Attempt           int32             `json:"attempt"`
+	HasIdempotencyKey bool              `json:"has_idempotency_key"`
+}
+
+func (q *Queries) LockActiveRunsForWrite(ctx context.Context, db DBTX, arg []LockActiveRunsForWriteParams) *LockActiveRunsForWriteBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Ids,
+		}
+		batch.Queue(lockActiveRunsForWrite, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &LockActiveRunsForWriteBatchResults{br, len(arg), false}
+}
+
+func (b *LockActiveRunsForWriteBatchResults) Query(f func(int, []*LockActiveRunsForWriteRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*LockActiveRunsForWriteRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i LockActiveRunsForWriteRow
+				if err := rows.Scan(
+					&i.ID,
+					&i.Status,
+					&i.Attempt,
+					&i.HasIdempotencyKey,
+				); err != nil {
+					return err
+				}
+				items = append(items, &i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *LockActiveRunsForWriteBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const lockDurableLogsForWrite = `-- name: LockDurableLogsForWrite :batchmany
+SELECT
+    task_id,
+    invocation_count,
+    latest_node_id
+FROM
+    v2_durable_task
+WHERE
+    tenant_id = $1::uuid
+    AND task_id = ANY($2::uuid[])
+ORDER BY
+    task_id
+FOR UPDATE
+`
+
+type LockDurableLogsForWriteBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type LockDurableLogsForWriteParams struct {
+	TenantID uuid.UUID   `json:"tenant_id"`
+	TaskIds  []uuid.UUID `json:"task_ids"`
+}
+
+type LockDurableLogsForWriteRow struct {
+	TaskID          uuid.UUID `json:"task_id"`
+	InvocationCount int32     `json:"invocation_count"`
+	LatestNodeID    int64     `json:"latest_node_id"`
+}
+
+func (q *Queries) LockDurableLogsForWrite(ctx context.Context, db DBTX, arg []LockDurableLogsForWriteParams) *LockDurableLogsForWriteBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.TaskIds,
+		}
+		batch.Queue(lockDurableLogsForWrite, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &LockDurableLogsForWriteBatchResults{br, len(arg), false}
+}
+
+func (b *LockDurableLogsForWriteBatchResults) Query(f func(int, []*LockDurableLogsForWriteRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*LockDurableLogsForWriteRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i LockDurableLogsForWriteRow
+				if err := rows.Scan(&i.TaskID, &i.InvocationCount, &i.LatestNodeID); err != nil {
+					return err
+				}
+				items = append(items, &i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *LockDurableLogsForWriteBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const lockWorkersForWrite = `-- name: LockWorkersForWrite :batchmany
+
+SELECT
+    id,
+    topic_id,
+    process_id,
+    durable_process_id,
+    is_active
+FROM
+    v2_worker
+WHERE
+    tenant_id = $1::uuid
+    AND id = ANY($2::uuid[])
+ORDER BY
+    id
+FOR UPDATE
+`
+
+type LockWorkersForWriteBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type LockWorkersForWriteParams struct {
+	TenantID uuid.UUID   `json:"tenant_id"`
+	Ids      []uuid.UUID `json:"ids"`
+}
+
+type LockWorkersForWriteRow struct {
+	ID               uuid.UUID  `json:"id"`
+	TopicID          uuid.UUID  `json:"topic_id"`
+	ProcessID        *uuid.UUID `json:"process_id"`
+	DurableProcessID *uuid.UUID `json:"durable_process_id"`
+	IsActive         bool       `json:"is_active"`
+}
+
+// The first round trip of every write (pkg/repository/v2/write.go): the rows the write's ops
+// touch, locked in one fixed order (workers, active runs, durable logs; by id within each) and
+// read for the ops' guards. Every writer locks in this order, so two writes never wait on each
+// other in a cycle. Locking a row before the write takes event ids from the partition sequence is
+// also what gives a topic its ids in commit order.
+// topic_id is what the ops append on: every worker event names the topic, never the id.
+func (q *Queries) LockWorkersForWrite(ctx context.Context, db DBTX, arg []LockWorkersForWriteParams) *LockWorkersForWriteBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Ids,
+		}
+		batch.Queue(lockWorkersForWrite, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &LockWorkersForWriteBatchResults{br, len(arg), false}
+}
+
+func (b *LockWorkersForWriteBatchResults) Query(f func(int, []*LockWorkersForWriteRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*LockWorkersForWriteRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i LockWorkersForWriteRow
+				if err := rows.Scan(
+					&i.ID,
+					&i.TopicID,
+					&i.ProcessID,
+					&i.DurableProcessID,
+					&i.IsActive,
+				); err != nil {
+					return err
+				}
+				items = append(items, &i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *LockWorkersForWriteBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
