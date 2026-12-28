@@ -30,6 +30,15 @@ func finalWrite(opts FinalizeTaskOpts) taskWrite {
 	return taskFinalize
 }
 
+// reportWorker is the worker a final event must come from: a worker's report that names its worker.
+func reportWorker(opts FinalizeTaskOpts) *uuid.UUID {
+	if !opts.FromWorker {
+		return nil
+	}
+
+	return opts.WorkerID
+}
+
 // finalizeOp writes the task's final event and its projections, and satisfies its waiter's entry
 // in the same batch, so there is no state in which the task is final and the entry is not. The
 // entry is filled in once the batch has run; delivery says whether the caller delivers it.
@@ -57,6 +66,10 @@ func (r *viewController) finalizeOp(ctx context.Context, tenantID uuid.UUID, pla
 	op.guard = func(s *lockedRows) error {
 		t, ok := s.tasks[opts.TaskID]
 		started = opts.StartedAt != nil && ok && t.status == sqlcv2.V2RunActiveStatusASSIGNED
+
+		if err := s.assignedTo(opts.TaskID, reportWorker(opts)); err != nil {
+			return err
+		}
 
 		if err := s.task(opts.TaskID, finalWrite(opts), opts.Attempt); err != nil {
 			return err
@@ -135,7 +148,7 @@ func (r *viewController) finalizeStandaloneOp(ctx context.Context, place Placeme
 		return nil, err
 	}
 
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{opts.TaskID}, durables: []uuid.UUID{opts.TaskID}}}
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{opts.TaskID}}}
 
 	var (
 		final, started *AppendedEvent
@@ -156,6 +169,7 @@ func (r *viewController) finalizeStandaloneOp(ctx context.Context, place Placeme
 			TenantID:          w.tenantID,
 			FromWorker:        opts.FromWorker,
 			Attempt:           nullInt4(opts.Attempt),
+			WorkerID:          reportWorker(opts),
 			StartedKind:       int16(EventKindTaskStarted),
 			Kind:              int16(kind),
 			Payload:           payload,
@@ -218,10 +232,10 @@ func (r *viewController) finalizeStandaloneOp(ctx context.Context, place Placeme
 			var found *lockedTask
 
 			if len(rows) > 0 {
-				found = &lockedTask{status: rows[0].Status, attempt: rows[0].Attempt}
+				found = &lockedTask{status: rows[0].Status, attempt: rows[0].Attempt, worker: rows[0].WorkerID}
 			}
 
-			op.err = refusal(opts.TaskID, finalWrite(opts), opts.Attempt, found)
+			op.err = refusal(opts.TaskID, finalWrite(opts), opts.Attempt, reportWorker(opts), found)
 
 			return nil
 		}
@@ -236,11 +250,15 @@ func (r *viewController) finalizeStandaloneOp(ctx context.Context, place Placeme
 
 // refusal is a guard in SQL's verdict, as the guard in Go (taskRules) would give it on the row the
 // statement found (nil: none).
-func refusal(id uuid.UUID, write taskWrite, attempt *int32, found *lockedTask) error {
+func refusal(id uuid.UUID, write taskWrite, attempt *int32, worker *uuid.UUID, found *lockedTask) error {
 	s := &lockedRows{tasks: map[uuid.UUID]*lockedTask{}}
 
 	if found != nil {
 		s.tasks[id] = found
+	}
+
+	if err := s.assignedTo(id, worker); err != nil {
+		return err
 	}
 
 	if err := s.task(id, write, attempt); err != nil {
@@ -367,13 +385,17 @@ func (r *viewController) retryOp(ctx context.Context, place Placement, opts Fina
 		opts.ErrorMessage = &msg
 	}
 
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{opts.TaskID}, durables: []uuid.UUID{opts.TaskID}}}
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{opts.TaskID}}}
 
 	var started bool
 
 	op.guard = func(s *lockedRows) error {
 		t, ok := s.tasks[opts.TaskID]
 		started = opts.StartedAt != nil && ok && t.status == sqlcv2.V2RunActiveStatusASSIGNED
+
+		if err := s.assignedTo(opts.TaskID, reportWorker(opts)); err != nil {
+			return err
+		}
 
 		return s.task(opts.TaskID, taskRetry, &attempt)
 	}
@@ -435,8 +457,8 @@ func (r *viewController) failOp(ctx context.Context, tenantID uuid.UUID, place P
 // startOp writes a worker's start report: TASK_STARTED, once, while the task is assigned, checked
 // and written by one statement (StartTaskGuarded). A start that is reported twice, or carried by a later request
 // after it was written, adds nothing.
-func (r *viewController) startOp(ctx context.Context, place Placement, taskID uuid.UUID, attempt *int32, at time.Time) *writeOp {
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}, dagSteps: []uuid.UUID{taskID}, durables: []uuid.UUID{taskID}}}
+func (r *viewController) startOp(ctx context.Context, place Placement, taskID uuid.UUID, attempt *int32, worker *uuid.UUID, at time.Time) *writeOp {
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}, dagSteps: []uuid.UUID{taskID}}}
 
 	var (
 		event *AppendedEvent
@@ -457,6 +479,7 @@ func (r *viewController) startOp(ctx context.Context, place Placement, taskID uu
 			ID:                taskID,
 			TenantID:          w.tenantID,
 			Attempt:           nullInt4(attempt),
+			WorkerID:          worker,
 			TenantNamespaceID: place.TenantNamespaceID,
 			Kind:              int16(EventKindTaskStarted),
 			Payload:           payload,
@@ -486,18 +509,18 @@ func (r *viewController) startOp(ctx context.Context, place Placement, taskID uu
 
 		op.events = nil
 
-		if row != nil && row.Status == sqlcv2.V2RunActiveStatusRUNNING && (attempt == nil || row.Attempt == *attempt) {
-			// already started on this attempt
+		if row != nil && row.Status == sqlcv2.V2RunActiveStatusRUNNING && (attempt == nil || row.Attempt == *attempt) && (worker == nil || (row.WorkerID != nil && *row.WorkerID == *worker)) {
+			// already started on this attempt, by this worker
 			return nil
 		}
 
 		var found *lockedTask
 
 		if row != nil {
-			found = &lockedTask{status: row.Status, attempt: row.Attempt}
+			found = &lockedTask{status: row.Status, attempt: row.Attempt, worker: row.WorkerID}
 		}
 
-		op.err = refusal(taskID, taskStart, attempt, found)
+		op.err = refusal(taskID, taskStart, attempt, worker, found)
 
 		return nil
 	}
@@ -530,7 +553,7 @@ func (r *viewController) queueTaskStarted(ctx context.Context, p *Pipeline, w *w
 // refreshTimeoutOp moves the deadline of the task's running attempt on by increment; timeoutAt is
 // the new deadline once the batch has run, nil when the attempt has none.
 func (r *viewController) refreshTimeoutOp(ctx context.Context, place Placement, taskID uuid.UUID, attempt int32, increment time.Duration) (*writeOp, **time.Time) {
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}, durables: []uuid.UUID{taskID}}}
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}}}
 	timeoutAt := new(*time.Time)
 
 	op.guard = func(s *lockedRows) error {

@@ -285,7 +285,7 @@ func (d *Dispatcher) CancelTaskWithReason(ctx context.Context, tenantID uuid.UUI
 
 	msg := request.EventPayload
 
-	if err := d.finalize(ctx, tenantID, taskID, info, request.RetryCount, repov2.TaskFinalStatusCancelled, []byte(msg), &msg); err != nil && !repov2.IsTaskNotActive(err) {
+	if err := d.finalize(ctx, tenantID, taskID, info, request.RetryCount, nil, repov2.TaskFinalStatusCancelled, []byte(msg), &msg); err != nil && !repov2.IsTaskNotActive(err) {
 		return nil, err
 	}
 

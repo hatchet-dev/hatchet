@@ -26,7 +26,7 @@ func groupTaskIDs(slots []Slot) []int64 {
 }
 
 func TestGroupRoundRobinFillsUpToMaxRuns(t *testing.T) {
-	g := NewGroup("k", enums.V1ConcurrencyStrategyGROUPROUNDROBIN, 2)
+	g := NewGroup("k", enums.V1ConcurrencyStrategyGROUPROUNDROBIN, 2, 0)
 
 	for id := int64(1); id <= 3; id++ {
 		g.Enqueue(groupSlot(id))
@@ -46,7 +46,7 @@ func TestGroupRoundRobinFillsUpToMaxRuns(t *testing.T) {
 }
 
 func TestGroupCancelInProgressEvictsTheOldestRunner(t *testing.T) {
-	g := NewGroup("k", enums.V1ConcurrencyStrategyCANCELINPROGRESS, 1)
+	g := NewGroup("k", enums.V1ConcurrencyStrategyCANCELINPROGRESS, 1, 0)
 	g.AddRunning(groupSlot(1))
 	g.Enqueue(groupSlot(2))
 
@@ -57,7 +57,7 @@ func TestGroupCancelInProgressEvictsTheOldestRunner(t *testing.T) {
 }
 
 func TestGroupAddRunningTakesTheSlotOutOfTheQueue(t *testing.T) {
-	g := NewGroup("k", enums.V1ConcurrencyStrategyCANCELNEWEST, 1)
+	g := NewGroup("k", enums.V1ConcurrencyStrategyCANCELNEWEST, 1, 0)
 	g.Enqueue(groupSlot(1))
 	g.AddRunning(groupSlot(1))
 
@@ -72,7 +72,7 @@ func TestGroupAddRunningTakesTheSlotOutOfTheQueue(t *testing.T) {
 }
 
 func TestGroupTimesOutQueuedSlots(t *testing.T) {
-	g := NewGroup("k", enums.V1ConcurrencyStrategyGROUPROUNDROBIN, 0)
+	g := NewGroup("k", enums.V1ConcurrencyStrategyGROUPROUNDROBIN, 0, 0)
 	s := groupSlot(1)
 	s.ScheduleTimeoutAt = groupT0.Add(time.Minute)
 	g.Enqueue(s)
@@ -86,7 +86,7 @@ func TestGroupTimesOutQueuedSlots(t *testing.T) {
 }
 
 func TestGroupObserveMaxRunsNewestWins(t *testing.T) {
-	g := NewGroup("k", enums.V1ConcurrencyStrategyGROUPROUNDROBIN, 1)
+	g := NewGroup("k", enums.V1ConcurrencyStrategyGROUPROUNDROBIN, 1, 0)
 	g.ObserveMaxRuns(3, groupT0.Add(2*time.Second))
 	g.ObserveMaxRuns(1, groupT0.Add(time.Second))
 

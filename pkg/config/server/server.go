@@ -370,6 +370,11 @@ type ConfigFileRuntime struct {
 	// report of a short task can write both in one batch. Zero writes start reports at once.
 	V2StartLinger time.Duration `mapstructure:"v2StartLinger" json:"v2StartLinger,omitempty" default:"2ms"`
 
+	// SchedulerHeapArity is how many children a node has in the schedulers' heaps (concurrency
+	// groups, worker picks, sleeps). Wider heaps sift through fewer levels but compare more
+	// children at each, so the best value depends on the processor. Below 2 is 4; above 16 is 16.
+	SchedulerHeapArity int `mapstructure:"schedulerHeapArity" json:"schedulerHeapArity,omitempty" default:"4"`
+
 	// V2StatementTimeout is the statement_timeout of the v2 engine's database connections. A
 	// long write transaction anywhere stalls the scheduler's applied position cluster-wide, so
 	// this stays below V2ChunkSealGrace.
@@ -1157,6 +1162,7 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.v2WaitHorizon", "SERVER_V2_WAIT_HORIZON")
 	_ = v.BindEnv("runtime.v2TailInterval", "SERVER_V2_TAIL_INTERVAL")
 	_ = v.BindEnv("runtime.v2TailPage", "SERVER_V2_TAIL_PAGE")
+	_ = v.BindEnv("runtime.schedulerHeapArity", "SERVER_SCHEDULER_HEAP_ARITY")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
 	_ = v.BindEnv("runtime.grpcOperatorMaxActionsPerOperator", "SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR")

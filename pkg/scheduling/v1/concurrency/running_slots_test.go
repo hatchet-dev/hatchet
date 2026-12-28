@@ -19,7 +19,7 @@ func TestRunningSlotsMatchWorstFirstIndex(t *testing.T) {
 				rng := rand.New(rand.NewPCG(1, 2))
 
 				var running runningSlots
-				ref := newInMemorySlotIndexWithCompare(false, reverseCompare(compare))
+				ref := newSlotIndex(false, slotOrder{compare: reverseCompare(compare)})
 
 				for i := 0; i < 20_000; i++ {
 					id := rng.Int64N(ids)
@@ -27,7 +27,7 @@ func TestRunningSlotsMatchWorstFirstIndex(t *testing.T) {
 					switch rng.IntN(3) {
 					case 0:
 						s := slot{taskId: id, priority: rng.Int32N(4), taskInsertedAtNs: rng.Int64N(16), taskRetryCount: rng.Int32N(3)}
-						running.insert(s, compare)
+						running.insert(s, &slotOrder{compare: compare})
 						ref.insert(s)
 					case 1:
 						got, gotOK := running.delete(id)

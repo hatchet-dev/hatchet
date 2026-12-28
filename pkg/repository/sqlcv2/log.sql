@@ -149,14 +149,15 @@ RETURNING e.id, e.inserted_at;
 -- name: StartTaskGuarded :batchmany
 -- A worker's TASK_STARTED with its guard in SQL (AssignTasksGuarded), so a batch of reports goes in
 -- one round trip: appended, and projected on the task's row and its DAG run's, only while the task
--- is ASSIGNED on the attempt the worker named. The row is the task's status and attempt as the
--- statement found them, with the event when it was written (event_id 0: refused, or already
--- started); no row: the task is not active.
+-- is ASSIGNED, to the worker named, on the attempt the worker named. The row is the task's status,
+-- attempt and worker as the statement found them, with the event when it was written (event_id 0:
+-- refused, or already started); no row: the task is not active.
 WITH cur AS (
     SELECT
         t.id,
         t.status,
         (t.retry_count + t.internal_retry_count)::integer AS attempt,
+        t.worker_id,
         t.parent_task_id,
         t.task_version_id
     FROM
@@ -172,6 +173,7 @@ WITH cur AS (
     WHERE
         cur.status = 'ASSIGNED'
         AND (sqlc.narg('attempt')::integer IS NULL OR cur.attempt = sqlc.narg('attempt')::integer)
+        AND (sqlc.narg('worker_id')::uuid IS NULL OR cur.worker_id = sqlc.narg('worker_id')::uuid)
 ), e AS (
     INSERT INTO v2_stream_event (
         tenant_namespace_id,
@@ -215,6 +217,7 @@ WITH cur AS (
 SELECT
     cur.status,
     cur.attempt,
+    cur.worker_id,
     COALESCE(e.id, 0)::bigint AS event_id,
     e.inserted_at
 FROM
@@ -225,14 +228,15 @@ LEFT JOIN
 -- name: FinalizeTaskGuarded :batchmany
 -- A task's final event with its guard in SQL (AssignTasksGuarded), for a task that is not durable
 -- and that nothing waits on: appended only while the task is active, with its worker when
--- from_worker, on the attempt named. The carried start (started_payload) goes ahead of it while
+-- from_worker (the worker named, when one is), on the attempt named. The carried start (started_payload) goes ahead of it while
 -- the task is still ASSIGNED. The idempotency key is released and the active row moved to the
 -- finalized view as ReleaseIdempotencyKey and FinalizeTask do. One row per event written, or one
 -- with event_id 0 when the guard refused; no row: the task is not active.
 WITH cur AS (
     SELECT
         t.status,
-        (t.retry_count + t.internal_retry_count)::integer AS attempt
+        (t.retry_count + t.internal_retry_count)::integer AS attempt,
+        t.worker_id
     FROM
         v2_active_runs t
     WHERE
@@ -246,6 +250,7 @@ WITH cur AS (
     WHERE
         (NOT @from_worker::boolean OR cur.status IN ('ASSIGNED', 'RUNNING'))
         AND (sqlc.narg('attempt')::integer IS NULL OR cur.attempt = sqlc.narg('attempt')::integer)
+        AND (sqlc.narg('worker_id')::uuid IS NULL OR cur.worker_id = sqlc.narg('worker_id')::uuid)
 ), input AS (
     SELECT
         1 AS ord,
@@ -368,6 +373,7 @@ WITH cur AS (
 SELECT
     cur.status,
     cur.attempt,
+    cur.worker_id,
     COALESCE(e.id, 0)::bigint AS event_id,
     COALESCE(e.kind, 0)::smallint AS event_kind,
     e.inserted_at

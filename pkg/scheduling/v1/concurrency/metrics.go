@@ -16,9 +16,9 @@ import (
 const (
 	keyBytes              = 145
 	runningSlotBytes      = 32
-	largeRunningSlotBytes = 70
-	queuedKeyBytes        = 400
-	queuedSlotBytes       = 88
+	largeRunningSlotBytes = 133
+	queuedKeyBytes        = 440
+	queuedSlotBytes       = 151
 )
 
 // residentSize is what one or more sub-queues hold in memory. largeRunning counts the running

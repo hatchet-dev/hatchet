@@ -220,7 +220,7 @@ func (d *viewControllerDriver) Assign(ctx context.Context, task uuid.UUID) error
 // Start is the dispatcher's start with no start linger: StartTask without an attempt (the SDK
 // may omit it).
 func (d *viewControllerDriver) Start(ctx context.Context, task uuid.UUID) error {
-	return notActive(d.repo.Views().StartTask(ctx, d.tenantID, namespace, task, nil))
+	return notActive(d.repo.Views().StartTask(ctx, d.tenantID, namespace, task, nil, nil))
 }
 
 func (d *viewControllerDriver) Complete(ctx context.Context, task uuid.UUID, output []byte) (*Satisfied, error) {

@@ -1,3 +1,5 @@
+//go:build !e2e && !load && !rampup && !integration
+
 package v2
 
 import (
@@ -25,7 +27,7 @@ func TestBatchedReportsEachGetTheirOwnResult(t *testing.T) {
 
 	start := func(id uuid.UUID) error {
 		attempt := int32(0)
-		return e.vc.reports.write(ctx, e.tenantID, e.place, id, e.vc.startOp(ctx, e.place, id, &attempt, time.Now()))
+		return e.vc.reports.write(ctx, e.tenantID, e.place, id, e.vc.startOp(ctx, e.place, id, &attempt, nil, time.Now()))
 	}
 
 	errs := make([]error, len(assigned))
@@ -73,7 +75,7 @@ func TestReportsCheckedByTheirStatements(t *testing.T) {
 
 	// the start and the end of one task in the same write
 	both := e.task(t, "ASSIGNED")
-	start, end := e.vc.startOp(ctx, e.place, both, nil, at), final(both, nil)
+	start, end := e.vc.startOp(ctx, e.place, both, nil, nil, at), final(both, nil)
 	require.NoError(t, e.vc.write(ctx, e.tenantID, e.place, nil, start, end))
 	require.NoError(t, start.err)
 	require.NoError(t, end.err)
@@ -100,7 +102,7 @@ func TestReportsCheckedByTheirStatements(t *testing.T) {
 	run, step := e.task(t, "ASSIGNED"), e.task(t, "ASSIGNED")
 	mustExec(t, e.pool, `UPDATE v2_active_runs SET parent_task_id = $1 WHERE id = $2`, run, step)
 	mustExec(t, e.pool, `INSERT INTO v2_dag_step (dag_task_version_id, readable_id, task_version_id, position) SELECT task_version_id, 'step', task_version_id, 0 FROM v2_active_runs WHERE id = $1`, step)
-	require.NoError(t, e.vc.write(ctx, e.tenantID, e.place, nil, e.vc.startOp(ctx, e.place, step, nil, at)))
+	require.NoError(t, e.vc.write(ctx, e.tenantID, e.place, nil, e.vc.startOp(ctx, e.place, step, nil, nil, at)))
 	require.True(t, queryOne[time.Time](t, e.pool, `SELECT first_step_started_at FROM v2_active_runs WHERE id = $1`, run).Equal(at))
 
 	// an end on a task already final is refused, and the rest of the write commits

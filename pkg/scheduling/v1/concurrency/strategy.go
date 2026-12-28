@@ -58,7 +58,7 @@ type ConcurrencyStrategy struct {
 	strategyId       int64
 	strategyTenantId uuid.UUID
 	l                *zerolog.Logger
-	compare          func(a, b slot) int
+	order            slotOrder
 	built            chan struct{}
 	buildStartedAt   time.Time
 	topic            string
@@ -147,6 +147,7 @@ func NewConcurrencyStrategy(
 	repo repository.ConcurrencyRepository,
 	strategy *sqlcv1.V1StepConcurrency,
 	outbox pgoutbox.Outbox,
+	heapArity int,
 	l *zerolog.Logger,
 ) *ConcurrencyStrategy {
 	c := &ConcurrencyStrategy{
@@ -156,7 +157,7 @@ func NewConcurrencyStrategy(
 		strategyTenantId: strategy.TenantID,
 		repo:             repo,
 		l:                l,
-		compare:          comparatorForStrategy(strategy.Strategy),
+		order:            slotOrder{compare: comparatorForStrategy(strategy.Strategy), arity: heapArity},
 		outbox:           outbox,
 		topic:            getTopic(strategy),
 		built:            make(chan struct{}),
@@ -704,7 +705,7 @@ func decideCancelInProgress(sq *subQueue) (toFill, toCancel []slot) {
 	// Trim running slots beyond capacity (e.g. the index hydrated more filled slots than maxRuns, or
 	// maxRuns was lowered, or maxRuns <= 0), dropping the least-preferred runners.
 	for sq.running.len() > maxRuns {
-		worst, _ := sq.running.worst(sq.compare)
+		worst, _ := sq.running.worst(sq.order.compare)
 		sq.removeRunning(worst.taskId)
 		toCancel = append(toCancel, worst)
 	}
@@ -722,7 +723,7 @@ func decideCancelInProgress(sq *subQueue) (toFill, toCancel []slot) {
 		}
 
 		// at capacity: the best queued slot only runs if it outranks the worst runner.
-		if worst, ok := sq.running.worst(sq.compare); ok && sq.compare(cand, worst) < 0 {
+		if worst, ok := sq.running.worst(sq.order.compare); ok && sq.order.compare(cand, worst) < 0 {
 			sq.removeRunning(worst.taskId) // evict the worst runner (in-progress cancellation)
 			toCancel = append(toCancel, worst)
 			sq.queued.pop(1)
@@ -1021,7 +1022,7 @@ func (c *ConcurrencyStrategy) getOrCreateSubQueue(key string) *subQueue {
 	if ok {
 		return sq
 	}
-	sq = newSubQueue(key, c.strategy.MaxConcurrency, c.compare)
+	sq = newSubQueue(key, c.strategy.MaxConcurrency, &c.order)
 	c.subQueues[key] = sq
 	return sq
 }

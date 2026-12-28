@@ -338,7 +338,7 @@ func TestDynamicMaxRuns_HydrationConvergesToNewestTask(t *testing.T) {
 // Equal timestamps stay last-write-wins so same-instant inserts behave like any other
 // insert order; older timestamps are rejected.
 func TestObserveMaxRunsTimestampGuard(t *testing.T) {
-	sq := newSubQueue("k", 1, priorityCompare)
+	sq := newSubQueue("k", 1, &slotOrder{compare: priorityCompare})
 
 	base := time.Now().UTC().UnixNano()
 

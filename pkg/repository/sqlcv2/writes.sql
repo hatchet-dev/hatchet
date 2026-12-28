@@ -1,8 +1,9 @@
 -- The first round trip of every write (pkg/repository/v2/write.go): the rows the write's ops
--- touch, locked in one fixed order (workers, active runs, finalized runs, durable logs; by id
--- within each) and read for the ops' guards. Every writer locks in this order, so two writes never
--- wait on each other in a cycle. Locking a row before the write takes event ids from the partition
--- sequence is also what gives a topic its ids in commit order.
+-- touch, locked in one fixed order (workers, active runs, finalized runs; by id within each) and
+-- read for the ops' guards. Every writer locks in this order, so two writes never wait on each
+-- other in a cycle. Locking a row before the write takes event ids from the partition sequence is
+-- also what gives a topic its ids in commit order. A durable task's log row is not locked: every
+-- write to it holds the task's active row, so it is read after that lock.
 
 -- name: LockWorkersForWrite :batchmany
 SELECT
@@ -50,7 +51,8 @@ WITH keys AS (
 SELECT
     t.id,
     t.status,
-    (t.retry_count + t.internal_retry_count)::integer AS attempt
+    (t.retry_count + t.internal_retry_count)::integer AS attempt,
+    t.worker_id
 FROM
     v2_active_runs t
 JOIN
@@ -74,7 +76,7 @@ ORDER BY
     id
 FOR UPDATE;
 
--- name: LockDurableLogsForWrite :batchmany
+-- name: ReadDurableLogsForWrite :batchmany
 SELECT
     task_id,
     invocation_count,
@@ -84,10 +86,7 @@ FROM
     v2_durable_task
 WHERE
     tenant_id = @tenant_id::uuid
-    AND task_id = ANY(@task_ids::uuid[])
-ORDER BY
-    task_id
-FOR UPDATE;
+    AND task_id = ANY(@task_ids::uuid[]);
 
 -- name: ListWaitNodesForWrite :batchmany
 -- The waits among (task_ids[i], node_ids[i]) that still have conditions. Their task's durable log

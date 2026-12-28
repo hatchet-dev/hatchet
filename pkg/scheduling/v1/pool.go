@@ -41,6 +41,9 @@ type sharedConfig struct {
 	schedulerAdvisoryLockTimeout time.Duration
 
 	concurrencyInMemoryIndexEnabled bool
+
+	// heapArity is the arity of the concurrency strategies' heaps (dheap)
+	heapArity int
 }
 
 // SchedulingPool is responsible for managing a pool of tenantManagers.
@@ -80,6 +83,7 @@ func NewSchedulingPool(
 	optimisticSchedulingEnabled bool,
 	optimisticSlots int,
 	concurrencyInMemoryIndexEnabled bool,
+	heapArity int,
 	promGate *prometheus.Gate,
 ) (*SchedulingPool, func() error, error) {
 	resultsCh := make(chan *QueueResults, 1000)
@@ -102,6 +106,7 @@ func NewSchedulingPool(
 			schedulerCheckActiveMaxInterval:        schedulerCheckActiveMaxInterval,
 			schedulerAdvisoryLockTimeout:           schedulerAdvisoryLockTimeout,
 			concurrencyInMemoryIndexEnabled:        concurrencyInMemoryIndexEnabled,
+			heapArity:                              heapArity,
 			taskRepo:                               taskRepo,
 		},
 		resultsCh:                   resultsCh,

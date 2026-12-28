@@ -35,7 +35,7 @@ func TestPickerPicksWhatTheScanPicks(t *testing.T) {
 			workers = append(workers, w)
 		}
 
-		p := newPicker(workers)
+		p := newPicker(workers, []int{2, 3, 4, 8}[round%4])
 
 		for n := range 60 {
 			task := &task{actionID: actions[rng.IntN(3)], slotType: slotTypes[rng.IntN(2)]}

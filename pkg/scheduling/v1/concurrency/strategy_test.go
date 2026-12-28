@@ -95,7 +95,7 @@ func newTestStrategyKind(repo repository.ConcurrencyRepository, maxConcurrency i
 		strategy:  &sqlcv1.V1StepConcurrency{MaxConcurrency: maxConcurrency, Strategy: kind},
 		repo:      repo,
 		l:         &l,
-		compare:   comparatorForStrategy(kind),
+		order:     slotOrder{compare: comparatorForStrategy(kind)},
 		built:     make(chan struct{}),
 	}
 }

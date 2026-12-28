@@ -139,7 +139,7 @@ func TestConcurrency_DynamicMaxRuns_PerGroupLimits(t *testing.T) {
 
 		l := zerolog.Nop()
 		outbox := newTestOutbox(t, conf)
-		cs := concurrency.NewConcurrencyStrategy(ctx, s.repo, s.strategy, outbox, &l)
+		cs := concurrency.NewConcurrencyStrategy(ctx, s.repo, s.strategy, outbox, 0, &l)
 
 		_, err := cs.Run(ctx)
 		require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestConcurrency_DynamicMaxRuns_ReplayCannotRegressLimit(t *testing.T) {
 
 		l := zerolog.Nop()
 		outbox := newTestOutbox(t, conf)
-		cs := concurrency.NewConcurrencyStrategy(ctx, s.repo, s.strategy, outbox, &l)
+		cs := concurrency.NewConcurrencyStrategy(ctx, s.repo, s.strategy, outbox, 0, &l)
 
 		_, err := cs.Run(ctx)
 		require.NoError(t, err)
@@ -285,8 +285,8 @@ func TestConcurrency_DynamicMaxRuns_ChainedSlotCarriesValue(t *testing.T) {
 
 		l := zerolog.Nop()
 		outbox := newTestOutbox(t, conf)
-		cs1 := concurrency.NewConcurrencyStrategy(ctx, conf.V1.Scheduler().Concurrency(), staticStrat, outbox, &l)
-		cs2 := concurrency.NewConcurrencyStrategy(ctx, conf.V1.Scheduler().Concurrency(), dynStrat, outbox, &l)
+		cs1 := concurrency.NewConcurrencyStrategy(ctx, conf.V1.Scheduler().Concurrency(), staticStrat, outbox, 0, &l)
+		cs2 := concurrency.NewConcurrencyStrategy(ctx, conf.V1.Scheduler().Concurrency(), dynStrat, outbox, 0, &l)
 
 		_, err = cs1.Run(ctx)
 		require.NoError(t, err)

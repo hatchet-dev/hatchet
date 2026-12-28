@@ -128,7 +128,7 @@ func (s *scheduler) queueRetries(now time.Time, d *decisions) {
 // assign gives the queued tasks the concurrency strategies admitted a free slot each.
 func (s *scheduler) assign(now time.Time, a admission, d *decisions) {
 	workers := inOrder(s.workers, func(w *worker) bool { return s.reachable(w, now) })
-	p := newPicker(workers)
+	p := newPicker(workers, s.heapArity)
 	free := freeSlots(workers)
 
 	for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {

@@ -864,11 +864,11 @@ func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*Dispa
 	return res, nil
 }
 
-func (r *viewController) StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32) error {
-	return r.retryOnSealedChunk(ctx, func() error { return r.startTask(ctx, tenantID, namespace, taskID, attempt) })
+func (r *viewController) StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32, workerID *uuid.UUID) error {
+	return r.retryOnSealedChunk(ctx, func() error { return r.startTask(ctx, tenantID, namespace, taskID, attempt, workerID) })
 }
 
-func (r *viewController) startTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32) error {
+func (r *viewController) startTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32, workerID *uuid.UUID) error {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-start-task")
 	defer span.End()
 
@@ -880,7 +880,7 @@ func (r *viewController) startTask(ctx context.Context, tenantID uuid.UUID, name
 
 	// a refusal (the task finished before its start was recorded, is not assigned, or the attempt
 	// is not the worker's) comes back as is: IsTaskNotActive
-	return r.reports.write(ctx, tenantID, place, taskID, r.startOp(ctx, place, taskID, attempt, time.Now()))
+	return r.reports.write(ctx, tenantID, place, taskID, r.startOp(ctx, place, taskID, attempt, workerID, time.Now()))
 }
 
 func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (entry *SatisfiedEntry, err error) {

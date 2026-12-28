@@ -268,7 +268,7 @@ func TestConcurrency_CancelInProgress_InMemory(t *testing.T) {
 
 		l := zerolog.Nop()
 		outbox := newTestOutbox(t, conf)
-		cs := concurrency.NewConcurrencyStrategy(ctx, s.concurrencyRepo, s.strategy, outbox, &l)
+		cs := concurrency.NewConcurrencyStrategy(ctx, s.concurrencyRepo, s.strategy, outbox, 0, &l)
 
 		// The first Run blocks until the async index build finishes (against the currently-empty slot
 		// table) and drains any pending WAL. Running it before inserting tasks guarantees the build
@@ -309,7 +309,7 @@ func TestConcurrency_CancelNewest_InMemory(t *testing.T) {
 
 		l := zerolog.Nop()
 		outbox := newTestOutbox(t, conf)
-		cs := concurrency.NewConcurrencyStrategy(ctx, s.concurrencyRepo, s.strategy, outbox, &l)
+		cs := concurrency.NewConcurrencyStrategy(ctx, s.concurrencyRepo, s.strategy, outbox, 0, &l)
 
 		// The first Run blocks until the async index build finishes (against the currently-empty slot
 		// table) and drains any pending WAL. Running it before inserting tasks guarantees the build
@@ -507,6 +507,7 @@ func TestConcurrency_MultipleStrategiesContention(t *testing.T) {
 			false,
 			1,
 			true,
+			0,
 			nil,
 		)
 		require.NoError(t, err)
@@ -703,6 +704,7 @@ func TestConcurrency_ColdStrategyScheduledPromptly(t *testing.T) {
 			false,
 			1,
 			true,
+			0,
 			nil,
 		)
 		require.NoError(t, err)
@@ -842,6 +844,7 @@ func TestConcurrency_TenantHandoffDoesNotWaitOutTopicLease(t *testing.T) {
 				false,
 				1,
 				true,
+				0,
 				nil,
 			)
 			require.NoError(t, err)

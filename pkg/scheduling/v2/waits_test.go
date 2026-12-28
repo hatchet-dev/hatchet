@@ -128,7 +128,7 @@ func TestWaitRegisteredAndReadFromTheDatabaseIsHeldOnce(t *testing.T) {
 	s.waits.load([]waitRow{{task: taskID(1), node: 1, kind: sqlcv2.V2WaitKindSLEEP, orGroupID: uuid.New(), key: "k", sleepUntil: &until, registeredAt: t0}})
 	s.apply(waitCreated(4, taskID(1), 1, sleep("k", uuid.New(), time.Minute)))
 
-	require.Len(t, s.waits.timers, 1)
+	require.Equal(t, 1, s.waits.timers.Len())
 	require.Len(t, s.pass(t0.Add(time.Minute)).Waits, 1)
 }
 

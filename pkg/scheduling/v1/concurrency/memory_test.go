@@ -15,6 +15,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/scheduling/dheap"
 )
 
 // measureHeap returns the live heap retained by an index of n slots.
@@ -65,12 +66,11 @@ func measureSingleHeap(t *testing.T, n int, usePointers bool) int64 {
 			}
 			m[s.taskId] = i
 		}
-		get := func(s *slot) (int, bool) { i, ok := m[s.taskId]; return i, ok }
 		cmp := func(a, b *slot) int { return cmp.Compare(b.priority, a.priority) }
-		h := newHeap(cmp, set, get)
+		h := dheap.New(2, cmp, set)
 		for i := 0; i < n; i++ {
 			s := mk(i)
-			h.insert(&s)
+			h.Push(&s)
 		}
 		keep = h
 	} else {
@@ -82,11 +82,10 @@ func measureSingleHeap(t *testing.T, n int, usePointers bool) int64 {
 			}
 			m[s.taskId] = i
 		}
-		get := func(s slot) (int, bool) { i, ok := m[s.taskId]; return i, ok }
 		cmp := func(a, b slot) int { return cmp.Compare(b.priority, a.priority) }
-		h := newHeap(cmp, set, get)
+		h := dheap.New(2, cmp, set)
 		for i := 0; i < n; i++ {
-			h.insert(mk(i))
+			h.Push(mk(i))
 		}
 		keep = h
 	}

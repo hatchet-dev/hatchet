@@ -25,11 +25,12 @@ func guardCode(err error) string {
 
 // IsTaskNotActive: a worker's report cannot apply because the task is finalized (or unknown to the
 // tenant), because it is not assigned to a worker (queued again after its assignment was lost), or
-// because the report comes from an attempt that has since been requeued. Either way it is a
-// duplicate or arrives too late, and is dropped rather than retried.
+// because the report comes from an attempt that has since been requeued, or from a worker the task
+// is no longer assigned to. Either way it is a duplicate or arrives too late, and is dropped rather
+// than retried.
 func IsTaskNotActive(err error) bool {
 	code := guardCode(err)
-	return code == codeTaskNotActive || code == codeTaskOtherStatus || code == codeTaskOtherAttempt
+	return code == codeTaskNotActive || code == codeTaskOtherStatus || code == codeTaskOtherAttempt || code == codeTaskOtherWorker
 }
 
 // IsStaleInvocation: a durable task request came from an invocation that has been superseded, or

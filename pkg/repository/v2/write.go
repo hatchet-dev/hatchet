@@ -303,6 +303,9 @@ func (r *viewController) queueLocks(ctx context.Context, p *Pipeline, fence *wri
 			alls[i].add(op.locks)
 		}
 
+		// a durable log is written only under its task's row
+		alls[i].tasks = append(alls[i].tasks, alls[i].durables...)
+
 		g.locked = &lockedRows{
 			workers:  make(map[uuid.UUID]*sqlcv2.LockWorkersForWriteRow),
 			tasks:    make(map[uuid.UUID]*lockedTask),
@@ -390,7 +393,7 @@ func (r *viewController) lockWaiting(ctx context.Context, p *Pipeline, groups []
 
 			reads = append(reads, func() error {
 				return readMany(res.Query, func(row *sqlcv2.LockActiveRunsForWriteRow) {
-					s.tasks[row.ID] = &lockedTask{status: row.Status, attempt: row.Attempt}
+					s.tasks[row.ID] = &lockedTask{status: row.Status, attempt: row.Attempt, worker: row.WorkerID}
 				})
 			})
 		}
@@ -409,11 +412,11 @@ func (r *viewController) lockWaiting(ctx context.Context, p *Pipeline, groups []
 
 	for i, g := range groups {
 		if ids := uniq(alls[i].durables); len(ids) > 0 {
-			res := r.queries.LockDurableLogsForWrite(ctx, p.GenericDB(), []sqlcv2.LockDurableLogsForWriteParams{{TenantID: g.tenantID, TaskIds: ids}})
+			res := r.queries.ReadDurableLogsForWrite(ctx, p.GenericDB(), []sqlcv2.ReadDurableLogsForWriteParams{{TenantID: g.tenantID, TaskIds: ids}})
 			s := g.locked
 
 			reads = append(reads, func() error {
-				return readMany(res.Query, func(row *sqlcv2.LockDurableLogsForWriteRow) {
+				return readMany(res.Query, func(row *sqlcv2.ReadDurableLogsForWriteRow) {
 					s.durables[row.TaskID] = &lockedDurable{invocation: row.InvocationCount, latestNode: row.LatestNodeID, satisfiedOrder: row.LatestSatisfiedOrder}
 				})
 			})

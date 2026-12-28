@@ -225,7 +225,7 @@ func TestConcurrency_SharedStrategy_CrossWorkflow(t *testing.T) {
 		// from BOTH workflows and confirm only maxRuns=1 is queued to run in total.
 		l := zerolog.Nop()
 		outbox := newTestOutbox(t, conf)
-		cs := concurrency.NewConcurrencyStrategy(ctx, s.repo, s.strategyDescriptor(), outbox, &l)
+		cs := concurrency.NewConcurrencyStrategy(ctx, s.repo, s.strategyDescriptor(), outbox, 0, &l)
 
 		_, err = cs.Run(ctx)
 		require.NoError(t, err)

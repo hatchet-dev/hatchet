@@ -6,8 +6,9 @@ type subQueue struct {
 	key     string
 	running runningSlots
 	// queued is created on the first enqueue and dropped when a committed batch leaves it empty.
-	queued  *inMemorySlotIndex
-	compare func(a, b slot) int
+	queued *inMemorySlotIndex
+	// order is shared by the strategy's sub-queues
+	order *slotOrder
 	// undo is set between begin and commit or rollback.
 	undo *subQueueUndo
 	// maxRunsFrom is the task-inserted-at (ns) of the observation that set maxRuns, so
@@ -27,11 +28,11 @@ type subQueueUndo struct {
 	maxRuns     int32
 }
 
-func newSubQueue(key string, maxRuns int32, compare func(a, b slot) int) *subQueue {
+func newSubQueue(key string, maxRuns int32, order *slotOrder) *subQueue {
 	return &subQueue{
 		key:     key,
 		maxRuns: maxRuns,
-		compare: compare,
+		order:   order,
 	}
 }
 
@@ -42,7 +43,7 @@ func (s *subQueue) slotsToRun() int32 {
 // addRunning adds a slot to the running set, replacing any slot for the same task.
 func (s *subQueue) addRunning(sl slot) {
 	s.removeRunning(sl.taskId)
-	s.running.insert(sl, s.compare)
+	s.running.insert(sl, s.order)
 	s.recordRunning(sl, true)
 }
 
@@ -64,7 +65,7 @@ func (s *subQueue) recordRunning(sl slot, added bool) {
 // enqueue adds a slot to the queued index, creating the index if the key had nothing queued.
 func (s *subQueue) enqueue(sl slot) {
 	if s.queued == nil {
-		s.queued = newInMemorySlotIndexWithCompare(true, s.compare)
+		s.queued = newSlotIndex(true, *s.order)
 	}
 
 	s.queued.insert(sl)
@@ -134,7 +135,7 @@ func (s *subQueue) rollback() residentSize {
 		if e := u.running[i]; e.added {
 			s.running.delete(e.value.taskId)
 		} else {
-			s.running.insert(e.value, s.compare)
+			s.running.insert(e.value, s.order)
 		}
 	}
 
