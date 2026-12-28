@@ -1154,8 +1154,8 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
             durable_spawn_result = durable_spawn_results[0]
 
             if not wait_for_result:
-                return self._client._admin_client.get_workflow_run(
-                    durable_spawn_result.workflow_run_external_id
+                return durable_ctx._ref_for_unawaited_child(
+                    durable_spawn_result, task_names=[t.name for t in self.tasks]
                 )
 
             result = await durable_ctx._aio_result_for_spawned_child(
@@ -1299,8 +1299,14 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
 
             if not wait_for_result:
                 return [
-                    self._client._admin_client.get_workflow_run(
-                        durable_spawn_result.workflow_run_external_id
+                    durable_ctx._ref_for_unawaited_child(
+                        durable_spawn_result,
+                        ## `workflows` can include runs of other workflows
+                        task_names=(
+                            [t.name for t in self.tasks]
+                            if durable_spawn_result.workflow_name == self._config.name
+                            else []
+                        ),
                     )
                     for durable_spawn_result in durable_spawn_results
                 ]

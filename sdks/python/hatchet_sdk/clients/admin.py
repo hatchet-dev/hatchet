@@ -1,8 +1,8 @@
 import asyncio
 import json
-from collections.abc import Generator
+from collections.abc import Callable, Coroutine, Generator
 from datetime import datetime
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 
 import grpc
 from google.protobuf import timestamp_pb2
@@ -595,9 +595,16 @@ class AdminClient:
 
         return refs
 
-    def get_workflow_run(self, workflow_run_id: str) -> WorkflowRunRef:
+    def get_workflow_run(
+        self,
+        workflow_run_id: str,
+        get_durable_result: (
+            Callable[[], Coroutine[None, None, dict[str, Any]]] | None
+        ) = None,
+    ) -> WorkflowRunRef:
         return WorkflowRunRef(
             admin_client=self,
+            get_durable_result=get_durable_result,
             workflow_run_id=workflow_run_id,
             workflow_run_event_listener=self.workflow_run_event_listener,
             workflow_run_listener=self.workflow_run_listener,

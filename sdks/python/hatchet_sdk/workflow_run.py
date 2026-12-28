@@ -1,5 +1,6 @@
 import asyncio
 import time
+from collections.abc import Callable, Coroutine
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -36,11 +37,15 @@ class WorkflowRunRef:
         workflow_run_listener: PooledWorkflowRunListener,
         workflow_run_event_listener: RunEventListenerClient,
         admin_client: "AdminClient",
+        get_durable_result: (
+            Callable[[], Coroutine[None, None, dict[str, Any]]] | None
+        ) = None,
     ) -> None:
         self._workflow_run_id = workflow_run_id
         self._workflow_run_listener = workflow_run_listener
         self._workflow_run_event_listener = workflow_run_event_listener
         self._admin_client = admin_client
+        self._get_durable_result = get_durable_result
 
     def __str__(self) -> str:
         return self.workflow_run_id
@@ -59,11 +64,17 @@ class WorkflowRunRef:
         """
         Wait for the workflow run to complete and return its result.
 
+        For a child spawned by a durable task, this returns the result recorded in the durable event log.
+
         :param timeout: The maximum time to wait for the run to complete. Waits indefinitely if not provided.
         :return: A dictionary mapping each task name in the run to its output.
         :raises TimeoutError: If the run does not complete within the timeout.
         """
-        coro = self._workflow_run_listener.aio_result(self.workflow_run_id)
+        coro = (
+            self._get_durable_result()
+            if self._get_durable_result
+            else self._workflow_run_listener.aio_result(self.workflow_run_id)
+        )
 
         if timeout is None:
             return await coro

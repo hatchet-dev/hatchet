@@ -798,17 +798,17 @@ class DurableEventListener:
             if not future.done():
                 future.set_result(result)
 
-    ## we need this so that a memo wait + satisfied entry before a wait doesn't cause a hang / deadlock
+    ## we need this so that a memo or an un-awaited child that is satisfied before a wait doesn't cause a hang / deadlock
     def consume_callback_without_blocking(
         self,
         durable_task_external_id: str,
         invocation_count: int,
         branch_id: int,
         node_id: int,
-    ) -> None:
+    ) -> asyncio.Future[DurableTaskEventLogEntryResult]:
         key = (durable_task_external_id, invocation_count, branch_id, node_id)
         if key in self._pending_callbacks:
-            return
+            return self._pending_callbacks[key]
 
         future: asyncio.Future[DurableTaskEventLogEntryResult] = asyncio.Future()
         future.add_done_callback(_swallow_future_result)
@@ -817,6 +817,17 @@ class DurableEventListener:
         self._deliver_ordered_satisfied_entries(
             (durable_task_external_id, invocation_count)
         )
+
+        return future
+
+    async def wait_for_consumed_callback(
+        self, future: asyncio.Future[DurableTaskEventLogEntryResult]
+    ) -> DurableTaskEventLogEntryResult:
+        if not future.done():
+            self._schedule_worker_status_send()
+
+        ## a timeout on one wait must not cancel the future for later waits on the same run
+        return await asyncio.shield(future)
 
     async def wait_for_callback(
         self,

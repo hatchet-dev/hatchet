@@ -48,6 +48,10 @@ from examples.bug_tests.durable_dag_idempotency_hang.worker import (
     durable_dag_status_based_idempotency_wf,
 )
 from examples.bug_tests.durable_dag_replay_satisfied_order_gap.worker import replay_gap
+from examples.bug_tests.durable_detached_child_replay.worker import (
+    detached_child,
+    reads_detached_child_result,
+)
 from examples.bug_tests.durable_evict_timeout.worker import evictable_durable
 from examples.bug_tests.durable_replay_child_input_key_order.worker import (
     durable_replay_child_input_key_order,
@@ -434,6 +438,8 @@ def main() -> None:
             evictable_durable,
             durable_stream_reconnect_mid_wait,
             replay_gap,
+            detached_child,
+            reads_detached_child_result,
             callback_ordering_leaf,
             callback_ordering_mid,
             callback_ordering_root,
