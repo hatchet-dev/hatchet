@@ -95,6 +95,9 @@ func TestEnrolledMembership(t *testing.T) {
 	assertGrant(a, localOwner, uuid.Nil)
 	assertGrant(a, cloudUser, uuid.Nil)
 	t.Run("create tenant with mapped owner", func(t *testing.T) {
+		h.server.Runtime.Limits.DefaultTenantRetentionPeriod = "48h"
+		h.server.DefaultTenantEntitlements.AuditLogs = true
+		h.server.DefaultTenantEntitlements.PrometheusMetrics = true
 		id := uuid.New()
 		stamp := sqlchelpers.TimestampFromTime(now)
 		input := createShardTenantInput{
@@ -122,10 +125,26 @@ func TestEnrolledMembership(t *testing.T) {
 		mapped, err := repo.sync.AuthenticateShardCloudUser(ctx, id, cloudOwner)
 		require.NoError(t, err)
 		require.Equal(t, localOwner, mapped.ID)
+		assertInitialSettings := func() {
+			t.Helper()
+			tenant, err := q.GetTenantByID(ctx, pool, id)
+			require.NoError(t, err)
+			require.Equal(t, "48h", tenant.DataRetentionPeriod)
+			entitlements, err := q.GetTenantEntitlement(ctx, pool, id)
+			require.NoError(t, err)
+			require.True(t, entitlements.AuditLogs)
+			require.True(t, entitlements.PrometheusMetrics)
+			require.False(t, entitlements.DurableStreams)
+		}
+		assertInitialSettings()
+
+		h.server.Runtime.Limits.DefaultTenantRetentionPeriod = "24h"
+		h.server.DefaultTenantEntitlements = repository.TenantEntitlements{DurableStreams: true}
 		input.TenantMembers[0].TenantMember.ID = uuid.New()
 		input.TenantMembers[0].TenantMember.Role = "VIEWER"
 		_, err = h.createShardTenant(ctx, input)
 		require.NoError(t, err)
+		assertInitialSettings()
 		rows, err := q.ListTenantMembers(ctx, pool, id)
 		require.NoError(t, err)
 		require.Len(t, rows, 1)

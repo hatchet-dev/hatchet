@@ -38,6 +38,9 @@ func (h *shard) createShardTenant(ctx context.Context, input createShardTenantIn
 		if _, err := sqlcv1.New().LockShardCloudLinks(ctx, tx); err != nil {
 			return nil, err
 		}
+		if period := h.server.Runtime.Limits.DefaultTenantRetentionPeriod; period != "" {
+			input.Tenant.Dataretentionperiod = period
+		}
 	}
 
 	// Only the transaction that inserts the tenant may apply its initial snapshot.
@@ -48,6 +51,12 @@ func (h *shard) createShardTenant(ctx context.Context, input createShardTenantIn
 	}
 	if created == 0 {
 		return &createShardTenantOutput{}, nil
+	}
+	if h.enrolled {
+		params := h.server.DefaultTenantEntitlements.UpsertParams(input.Tenant.ID)
+		if _, err := sqlcv1.New().UpsertTenantEntitlement(ctx, tx, params); err != nil {
+			return nil, fmt.Errorf("error applying default tenant entitlements: %w", err)
+		}
 	}
 	if _, err = syncRepo.SyncUpsertTenantAlertingSettings(ctx, tx, sqlcv1.SyncUpsertTenantAlertingSettingsParams{
 		ID:       uuid.New(),
