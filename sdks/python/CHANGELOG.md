@@ -5,6 +5,12 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.1] - 2026-12-28
+
+### Fixed
+
+- Durable tasks no longer get stuck when a child started with `wait_for_result=False` finishes before a later durable wait does.
+
 ## [2.3.0] - 2026-12-24
 
 ### Added

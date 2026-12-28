@@ -84,6 +84,7 @@ if TYPE_CHECKING:
     from hatchet_sdk.runnables.workflow import Standalone
     from hatchet_sdk.types.labels import WorkerLabel
     from hatchet_sdk.worker.durable_eviction.manager import DurableEvictionManager
+    from hatchet_sdk.workflow_run import WorkflowRunRef
 
 
 TPayload = TypeVar("TPayload", bound=BaseModel | DataclassInstance | dict[str, Any])
@@ -960,6 +961,16 @@ class DurableContext(Context):
         return decrypt_run_output(
             result.payload or {}, self._admin_client.config.payload_encryptor
         )
+
+    def _ref_for_unawaited_child(self, child: DurableSpawnResult) -> WorkflowRunRef:
+        self._durable_listener.consume_callback_without_blocking(
+            durable_task_external_id=self._task_run_external_id,
+            invocation_count=self.invocation_count,
+            branch_id=child.branch_id,
+            node_id=child.node_id,
+        )
+
+        return self._admin_client.get_workflow_run(child.workflow_run_external_id)
 
     async def _ensure_stream_started(self) -> None:
         await self._durable_listener.ensure_started(self._action.worker_id)

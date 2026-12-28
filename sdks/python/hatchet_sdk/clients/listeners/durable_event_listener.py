@@ -798,7 +798,7 @@ class DurableEventListener:
             if not future.done():
                 future.set_result(result)
 
-    ## we need this so that a memo wait + satisfied entry before a wait doesn't cause a hang / deadlock
+    ## we need this so that a memo or an un-awaited child that is satisfied before a wait doesn't cause a hang / deadlock
     def consume_callback_without_blocking(
         self,
         durable_task_external_id: str,
