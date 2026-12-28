@@ -336,16 +336,7 @@ func (r *tenantRepository) CreateTenant(ctx context.Context, opts *CreateTenantO
 		entitlements = *opts.Entitlements
 	}
 
-	_, err = r.queries.UpsertTenantEntitlement(ctx, tx, sqlcv1.UpsertTenantEntitlementParams{
-		Tenantid:                        tenantId,
-		Auditlogs:                       entitlements.AuditLogs,
-		Prometheusmetrics:               entitlements.PrometheusMetrics,
-		Strictadditionalmetadatafilters: entitlements.StrictAdditionalMetadataFilters,
-		Durablestreams:                  entitlements.DurableStreams,
-		Serverlessoperator:              entitlements.ServerlessOperator,
-		Sandboxoperator:                 entitlements.SandboxOperator,
-		Operatorstepdirectcompletion:    entitlements.OperatorStepDirectCompletion,
-	})
+	_, err = r.queries.UpsertTenantEntitlement(ctx, tx, entitlements.UpsertParams(tenantId))
 
 	if err != nil {
 		return nil, err

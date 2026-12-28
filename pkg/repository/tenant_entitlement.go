@@ -187,10 +187,9 @@ func tenantEntitlementsFromRow(entitlement *sqlcv1.TenantEntitlement) TenantEnti
 	}
 }
 
-func (t *tenantEntitlementRepository) SetEntitlements(ctx context.Context, tenantId uuid.UUID, entitlements TenantEntitlements) error {
-	db := t.pool.ForTenant(tenantId)
-
-	_, err := t.queries.UpsertTenantEntitlement(ctx, db, sqlcv1.UpsertTenantEntitlementParams{
+// UpsertParams maps the full entitlement set for both tenant creation and updates.
+func (entitlements TenantEntitlements) UpsertParams(tenantId uuid.UUID) sqlcv1.UpsertTenantEntitlementParams {
+	return sqlcv1.UpsertTenantEntitlementParams{
 		Tenantid:                        tenantId,
 		Auditlogs:                       entitlements.AuditLogs,
 		Prometheusmetrics:               entitlements.PrometheusMetrics,
@@ -199,7 +198,13 @@ func (t *tenantEntitlementRepository) SetEntitlements(ctx context.Context, tenan
 		Serverlessoperator:              entitlements.ServerlessOperator,
 		Sandboxoperator:                 entitlements.SandboxOperator,
 		Operatorstepdirectcompletion:    entitlements.OperatorStepDirectCompletion,
-	})
+	}
+}
+
+func (t *tenantEntitlementRepository) SetEntitlements(ctx context.Context, tenantId uuid.UUID, entitlements TenantEntitlements) error {
+	db := t.pool.ForTenant(tenantId)
+
+	_, err := t.queries.UpsertTenantEntitlement(ctx, db, entitlements.UpsertParams(tenantId))
 
 	if err != nil {
 		return err

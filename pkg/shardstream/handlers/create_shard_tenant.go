@@ -31,6 +31,18 @@ func (h *shard) createShardTenant(ctx context.Context, input createShardTenantIn
 	}
 	defer rollback()
 
+	if h.enrolled {
+		if input.Tenant.ID == uuid.Nil || len(input.TenantMembers) == 0 {
+			return nil, fmt.Errorf("missing Cloud tenant or owners")
+		}
+		if _, err := sqlcv1.New().LockShardCloudLinks(ctx, tx); err != nil {
+			return nil, err
+		}
+		if period := h.server.Runtime.Limits.DefaultTenantRetentionPeriod; period != "" {
+			input.Tenant.Dataretentionperiod = period
+		}
+	}
+
 	// Only the transaction that inserts the tenant may apply its initial snapshot.
 	// A delayed retry could otherwise undo a rename or restore a removed owner.
 	created, err := sqlcv1.New().SyncCreateTenant(ctx, tx, input.Tenant)
@@ -40,6 +52,12 @@ func (h *shard) createShardTenant(ctx context.Context, input createShardTenantIn
 	if created == 0 {
 		return &createShardTenantOutput{}, nil
 	}
+	if h.enrolled {
+		params := h.server.DefaultTenantEntitlements.UpsertParams(input.Tenant.ID)
+		if _, err := sqlcv1.New().UpsertTenantEntitlement(ctx, tx, params); err != nil {
+			return nil, fmt.Errorf("error applying default tenant entitlements: %w", err)
+		}
+	}
 	if _, err = syncRepo.SyncUpsertTenantAlertingSettings(ctx, tx, sqlcv1.SyncUpsertTenantAlertingSettingsParams{
 		ID:       uuid.New(),
 		Tenantid: input.Tenant.ID,
@@ -47,15 +65,12 @@ func (h *shard) createShardTenant(ctx context.Context, input createShardTenantIn
 		return nil, fmt.Errorf("error upserting tenant alerting settings: %w", err)
 	}
 
-	// The control plane sends the ID each user has on this shard.
 	for _, member := range input.TenantMembers {
-		if _, err = syncRepo.SyncUpsertUser(ctx, tx, member.User); err != nil {
-			return nil, fmt.Errorf("error upserting user %s: %w", member.User.ID, err)
+		if h.enrolled && member.TenantMember.Tenantid != input.Tenant.ID {
+			return nil, fmt.Errorf("Cloud membership targets a different tenant")
 		}
-		memberParams := member.TenantMember
-		memberParams.Userid = member.User.ID
-		if _, err = syncRepo.SyncUpsertTenantMember(ctx, tx, memberParams); err != nil {
-			return nil, fmt.Errorf("error upserting tenant member %s: %w", memberParams.ID, err)
+		if err := h.addMember(ctx, tx, member, true); err != nil {
+			return nil, fmt.Errorf("error adding initial tenant member %s: %w", member.TenantMember.ID, err)
 		}
 	}
 	if err := commit(ctx); err != nil {
