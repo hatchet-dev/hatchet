@@ -39,7 +39,7 @@ func newTestRepository(t testing.TB, pool *pgxpool.Pool) Repository {
 	t.Helper()
 
 	l := zerolog.Nop()
-	repo, stop, err := NewRepository(context.Background(), pool, &l)
+	repo, stop, err := NewRepository(context.Background(), pool, nil, &l)
 	require.NoError(t, err)
 	t.Cleanup(stop)
 

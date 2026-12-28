@@ -72,6 +72,323 @@ func (b *AssertPartitionOwnerBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const deleteDurableTask = `-- name: DeleteDurableTask :batchexec
+DELETE FROM
+    v2_durable_task
+WHERE
+    task_id = $1::uuid
+`
+
+type DeleteDurableTaskBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+func (q *Queries) DeleteDurableTask(ctx context.Context, db DBTX, taskID []uuid.UUID) *DeleteDurableTaskBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range taskID {
+		vals := []interface{}{
+			a,
+		}
+		batch.Queue(deleteDurableTask, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &DeleteDurableTaskBatchResults{br, len(taskID), false}
+}
+
+func (b *DeleteDurableTaskBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *DeleteDurableTaskBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const deleteWaitCondition = `-- name: DeleteWaitCondition :batchexec
+DELETE FROM
+    v2_wait_condition
+WHERE
+    task_id = $1::uuid
+    AND durable_node_id = $2::bigint
+    AND wait_for_task_id = $3::uuid
+    AND kind = 'TASK_COMPLETION'
+`
+
+type DeleteWaitConditionBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type DeleteWaitConditionParams struct {
+	TaskID        uuid.UUID `json:"task_id"`
+	DurableNodeID int64     `json:"durable_node_id"`
+	WaitForTaskID uuid.UUID `json:"wait_for_task_id"`
+}
+
+// A durable task's wait on one task, once that task is final. Naming the kind is what lets
+// v2_wait_condition_task_completion_idx serve it: by the waiting task alone, the end of each of n
+// children reads the waits on all n.
+func (q *Queries) DeleteWaitCondition(ctx context.Context, db DBTX, arg []DeleteWaitConditionParams) *DeleteWaitConditionBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TaskID,
+			a.DurableNodeID,
+			a.WaitForTaskID,
+		}
+		batch.Queue(deleteWaitCondition, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &DeleteWaitConditionBatchResults{br, len(arg), false}
+}
+
+func (b *DeleteWaitConditionBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *DeleteWaitConditionBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const deleteWaitConditionsForTask = `-- name: DeleteWaitConditionsForTask :batchexec
+DELETE FROM
+    v2_wait_condition
+WHERE
+    task_id = $1::uuid
+`
+
+type DeleteWaitConditionsForTaskBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+func (q *Queries) DeleteWaitConditionsForTask(ctx context.Context, db DBTX, taskID []uuid.UUID) *DeleteWaitConditionsForTaskBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range taskID {
+		vals := []interface{}{
+			a,
+		}
+		batch.Queue(deleteWaitConditionsForTask, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &DeleteWaitConditionsForTaskBatchResults{br, len(taskID), false}
+}
+
+func (b *DeleteWaitConditionsForTaskBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *DeleteWaitConditionsForTaskBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const finalizeTask = `-- name: FinalizeTask :batchexec
+WITH active AS (
+    DELETE FROM
+        v2_active_runs t
+    WHERE
+        t.id = $6::uuid
+        AND COALESCE(t.last_event_id, 0) < currval(($4::text)::regclass)
+    RETURNING t.tenant_id, t.tenant_namespace_id, t.last_event_id, t.chunk_ranges, t.id, t.task_version_id, t.status, t.root_task_id, t.parent_task_id, t.child_index, t.child_key, t.display_name, t.action_id, t.queue, t.priority, t.sticky, t.desired_worker_id, t.desired_worker_labels, t.concurrency_keys, t.concurrency_max_runs, t.rate_limit_keys, t.rate_limit_units, t.batch_key, t.schedule_timeout_at, t.idempotency_key, t.triggering_event_id, t.created_event_id, t.additional_metadata, t.retry_count, t.app_retry_count, t.internal_retry_count, t.retry_after, t.worker_id, t.batch_id, t.assigned_at, t.started_at, t.timeout_at
+)
+INSERT INTO v2_finalized_runs (
+    id,
+    tenant_id,
+    tenant_namespace_id,
+    task_version_id,
+    status,
+    root_task_id,
+    parent_task_id,
+    child_index,
+    child_key,
+    display_name,
+    retry_count,
+    worker_id,
+    started_at,
+    finalized_at,
+    error_message,
+    created_event_id,
+    finalized_event_id,
+    last_event_id,
+    chunk_ranges
+)
+SELECT
+    a.id,
+    a.tenant_id,
+    a.tenant_namespace_id,
+    a.task_version_id,
+    $1::v2_run_final_status,
+    a.root_task_id,
+    a.parent_task_id,
+    a.child_index,
+    a.child_key,
+    a.display_name,
+    a.retry_count,
+    a.worker_id,
+    COALESCE(a.started_at, $2::timestamptz),
+    now(),
+    $3::text,
+    a.created_event_id,
+    currval(($4::text)::regclass),
+    currval(($4::text)::regclass),
+    v2_append_chunk(a.chunk_ranges, $5::bigint)
+FROM
+    active a
+`
+
+type FinalizeTaskBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type FinalizeTaskParams struct {
+	Status        V2RunFinalStatus   `json:"status"`
+	StartedAt     pgtype.Timestamptz `json:"started_at"`
+	ErrorMessage  pgtype.Text        `json:"error_message"`
+	EventSequence string             `json:"event_sequence"`
+	ChunkID       int64              `json:"chunk_id"`
+	ID            uuid.UUID          `json:"id"`
+}
+
+// Projection of the final lifecycle event: the active row moves to the finalized view.
+func (q *Queries) FinalizeTask(ctx context.Context, db DBTX, arg []FinalizeTaskParams) *FinalizeTaskBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.Status,
+			a.StartedAt,
+			a.ErrorMessage,
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(finalizeTask, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &FinalizeTaskBatchResults{br, len(arg), false}
+}
+
+func (b *FinalizeTaskBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *FinalizeTaskBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const getDurableInvocation = `-- name: GetDurableInvocation :batchone
+SELECT
+    invocation_count,
+    latest_satisfied_order
+FROM
+    v2_durable_task
+WHERE
+    task_id = $1::uuid
+`
+
+type GetDurableInvocationBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type GetDurableInvocationRow struct {
+	InvocationCount      int32 `json:"invocation_count"`
+	LatestSatisfiedOrder int64 `json:"latest_satisfied_order"`
+}
+
+// The current invocation of a durable task, for delivering an entry satisfied by another process.
+func (q *Queries) GetDurableInvocation(ctx context.Context, db DBTX, taskID []uuid.UUID) *GetDurableInvocationBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range taskID {
+		vals := []interface{}{
+			a,
+		}
+		batch.Queue(getDurableInvocation, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &GetDurableInvocationBatchResults{br, len(taskID), false}
+}
+
+func (b *GetDurableInvocationBatchResults) QueryRow(f func(int, *GetDurableInvocationRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i GetDurableInvocationRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.InvocationCount, &i.LatestSatisfiedOrder)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *GetDurableInvocationBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const getEventPayload = `-- name: GetEventPayload :batchone
 SELECT
     kind,
@@ -135,6 +452,142 @@ func (b *GetEventPayloadBatchResults) QueryRow(f func(int, *GetEventPayloadRow, 
 }
 
 func (b *GetEventPayloadBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertActiveTask = `-- name: InsertActiveTask :batchexec
+INSERT INTO v2_active_runs (
+    id,
+    tenant_id,
+    tenant_namespace_id,
+    task_version_id,
+    status,
+    root_task_id,
+    parent_task_id,
+    child_index,
+    child_key,
+    display_name,
+    action_id,
+    queue,
+    priority,
+    sticky,
+    desired_worker_id,
+    desired_worker_labels,
+    schedule_timeout_at,
+    triggering_event_id,
+    additional_metadata,
+    idempotency_key,
+    created_event_id,
+    last_event_id,
+    chunk_ranges
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::bigint,
+    $4::uuid,
+    'QUEUED',
+    $5::uuid,
+    $6::uuid,
+    $7::integer,
+    $8::text,
+    $9::text,
+    $10::text,
+    $11::text,
+    $12::integer,
+    $13::v2_sticky_strategy,
+    $14::uuid,
+    $15::jsonb,
+    $16::timestamptz,
+    $17::uuid,
+    $18::jsonb,
+    $19::text,
+    currval(($20::text)::regclass),
+    currval(($20::text)::regclass),
+    int8multirange(int8range($21::bigint, $21::bigint, '[]'))
+)
+`
+
+type InsertActiveTaskBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertActiveTaskParams struct {
+	ID                  uuid.UUID          `json:"id"`
+	TenantID            uuid.UUID          `json:"tenant_id"`
+	TenantNamespaceID   int64              `json:"tenant_namespace_id"`
+	TaskVersionID       uuid.UUID          `json:"task_version_id"`
+	RootTaskID          uuid.UUID          `json:"root_task_id"`
+	ParentTaskID        *uuid.UUID         `json:"parent_task_id"`
+	ChildIndex          pgtype.Int4        `json:"child_index"`
+	ChildKey            pgtype.Text        `json:"child_key"`
+	DisplayName         string             `json:"display_name"`
+	ActionID            string             `json:"action_id"`
+	Queue               string             `json:"queue"`
+	Priority            int32              `json:"priority"`
+	Sticky              V2StickyStrategy   `json:"sticky"`
+	DesiredWorkerID     *uuid.UUID         `json:"desired_worker_id"`
+	DesiredWorkerLabels []byte             `json:"desired_worker_labels"`
+	ScheduleTimeoutAt   pgtype.Timestamptz `json:"schedule_timeout_at"`
+	TriggeringEventID   *uuid.UUID         `json:"triggering_event_id"`
+	AdditionalMetadata  []byte             `json:"additional_metadata"`
+	IdempotencyKey      pgtype.Text        `json:"idempotency_key"`
+	EventSequence       string             `json:"event_sequence"`
+	ChunkID             int64              `json:"chunk_id"`
+}
+
+// Projection of TASK_CREATED. Runs right after the InsertEvent for the same topic in the same batch.
+func (q *Queries) InsertActiveTask(ctx context.Context, db DBTX, arg []InsertActiveTaskParams) *InsertActiveTaskBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ID,
+			a.TenantID,
+			a.TenantNamespaceID,
+			a.TaskVersionID,
+			a.RootTaskID,
+			a.ParentTaskID,
+			a.ChildIndex,
+			a.ChildKey,
+			a.DisplayName,
+			a.ActionID,
+			a.Queue,
+			a.Priority,
+			a.Sticky,
+			a.DesiredWorkerID,
+			a.DesiredWorkerLabels,
+			a.ScheduleTimeoutAt,
+			a.TriggeringEventID,
+			a.AdditionalMetadata,
+			a.IdempotencyKey,
+			a.EventSequence,
+			a.ChunkID,
+		}
+		batch.Queue(insertActiveTask, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertActiveTaskBatchResults{br, len(arg), false}
+}
+
+func (b *InsertActiveTaskBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertActiveTaskBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -206,6 +659,74 @@ func (b *InsertDAGStepBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *InsertDAGStepBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertDurableTask = `-- name: InsertDurableTask :batchexec
+INSERT INTO v2_durable_task (
+    task_id,
+    tenant_id,
+    tenant_namespace_id,
+    last_event_id,
+    chunk_ranges
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::bigint,
+    currval(($4::text)::regclass),
+    int8multirange(int8range($5::bigint, $5::bigint, '[]'))
+)
+`
+
+type InsertDurableTaskBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertDurableTaskParams struct {
+	TaskID            uuid.UUID `json:"task_id"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	EventSequence     string    `json:"event_sequence"`
+	ChunkID           int64     `json:"chunk_id"`
+}
+
+// Created with the durable task, right after its TASK_CREATED event.
+func (q *Queries) InsertDurableTask(ctx context.Context, db DBTX, arg []InsertDurableTaskParams) *InsertDurableTaskBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TaskID,
+			a.TenantID,
+			a.TenantNamespaceID,
+			a.EventSequence,
+			a.ChunkID,
+		}
+		batch.Queue(insertDurableTask, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertDurableTaskBatchResults{br, len(arg), false}
+}
+
+func (b *InsertDurableTaskBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertDurableTaskBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -667,6 +1188,93 @@ func (b *InsertTaskVersionWaitConditionBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const insertWaitCondition = `-- name: InsertWaitCondition :batchexec
+INSERT INTO v2_wait_condition (
+    tenant_id,
+    tenant_namespace_id,
+    task_id,
+    durable_node_id,
+    kind,
+    or_group_id,
+    readable_data_key,
+    wait_for_task_id,
+    last_event_id,
+    chunk_ranges
+) VALUES (
+    $1::uuid,
+    $2::bigint,
+    $3::uuid,
+    $4::bigint,
+    'TASK_COMPLETION',
+    $5::uuid,
+    $6::text,
+    $7::uuid,
+    currval(($8::text)::regclass),
+    int8multirange(int8range($9::bigint, $9::bigint, '[]'))
+)
+`
+
+type InsertWaitConditionBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertWaitConditionParams struct {
+	TenantID          uuid.UUID `json:"tenant_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TaskID            uuid.UUID `json:"task_id"`
+	DurableNodeID     int64     `json:"durable_node_id"`
+	OrGroupID         uuid.UUID `json:"or_group_id"`
+	ReadableDataKey   string    `json:"readable_data_key"`
+	WaitForTaskID     uuid.UUID `json:"wait_for_task_id"`
+	EventSequence     string    `json:"event_sequence"`
+	ChunkID           int64     `json:"chunk_id"`
+}
+
+// Created by the batch that appends the event registering the wait (DURABLE_ENTRY_CREATED on the
+// waiting task's topic); the pointer is that event. The row is never updated.
+func (q *Queries) InsertWaitCondition(ctx context.Context, db DBTX, arg []InsertWaitConditionParams) *InsertWaitConditionBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.TenantNamespaceID,
+			a.TaskID,
+			a.DurableNodeID,
+			a.OrGroupID,
+			a.ReadableDataKey,
+			a.WaitForTaskID,
+			a.EventSequence,
+			a.ChunkID,
+		}
+		batch.Queue(insertWaitCondition, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertWaitConditionBatchResults{br, len(arg), false}
+}
+
+func (b *InsertWaitConditionBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertWaitConditionBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const lockActiveRunsForWrite = `-- name: LockActiveRunsForWrite :batchmany
 SELECT
     id,
@@ -930,6 +1538,329 @@ func (b *LockWorkersForWriteBatchResults) Query(f func(int, []*LockWorkersForWri
 }
 
 func (b *LockWorkersForWriteBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const releaseIdempotencyKey = `-- name: ReleaseIdempotencyKey :batchexec
+DELETE FROM
+    v2_idempotency_key k
+USING
+    v2_active_runs t
+JOIN
+    v2_task_version v ON v.id = t.task_version_id
+JOIN
+    v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id
+WHERE
+    t.id = $1::uuid
+    AND t.idempotency_key IS NOT NULL
+    AND v.idempotency_method = 'STATUS'
+    AND k.tenant_id = t.tenant_id
+    AND k.namespace = ns.namespace
+    AND k.key = t.idempotency_key
+    AND k.claimed_by_task_id = t.id
+`
+
+type ReleaseIdempotencyKeyBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+// v1's ReleaseIdempotencyKeys for one task, in the batch that finalizes it, before FinalizeTask
+// moves its active row: a key claimed under the STATUS method is released by the task's final
+// status. A key the task claimed but no longer holds (expired and reclaimed) is left to its holder.
+func (q *Queries) ReleaseIdempotencyKey(ctx context.Context, db DBTX, id []uuid.UUID) *ReleaseIdempotencyKeyBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range id {
+		vals := []interface{}{
+			a,
+		}
+		batch.Queue(releaseIdempotencyKey, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ReleaseIdempotencyKeyBatchResults{br, len(id), false}
+}
+
+func (b *ReleaseIdempotencyKeyBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *ReleaseIdempotencyKeyBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateActiveTaskStarted = `-- name: UpdateActiveTaskStarted :batchexec
+UPDATE
+    v2_active_runs
+SET
+    status = 'RUNNING',
+    started_at = $1::timestamptz,
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+WHERE
+    id = $4::uuid
+`
+
+type UpdateActiveTaskStartedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateActiveTaskStartedParams struct {
+	StartedAt     pgtype.Timestamptz `json:"started_at"`
+	EventSequence string             `json:"event_sequence"`
+	ChunkID       int64              `json:"chunk_id"`
+	ID            uuid.UUID          `json:"id"`
+}
+
+// Projection of TASK_STARTED. The write's guard has checked that the row is still ASSIGNED;
+// started_at is the time in the event's header.
+func (q *Queries) UpdateActiveTaskStarted(ctx context.Context, db DBTX, arg []UpdateActiveTaskStartedParams) *UpdateActiveTaskStartedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.StartedAt,
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(updateActiveTaskStarted, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateActiveTaskStartedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateActiveTaskStartedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateActiveTaskStartedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateDurableTaskEntryCreated = `-- name: UpdateDurableTaskEntryCreated :batchexec
+UPDATE
+    v2_durable_task
+SET
+    latest_node_id = $1::bigint,
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+WHERE
+    task_id = $4::uuid
+    AND COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+`
+
+type UpdateDurableTaskEntryCreatedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateDurableTaskEntryCreatedParams struct {
+	NodeID        int64     `json:"node_id"`
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	TaskID        uuid.UUID `json:"task_id"`
+}
+
+// Projection of DURABLE_ENTRY_CREATED. The write's guard has checked the invocation and the node.
+func (q *Queries) UpdateDurableTaskEntryCreated(ctx context.Context, db DBTX, arg []UpdateDurableTaskEntryCreatedParams) *UpdateDurableTaskEntryCreatedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.NodeID,
+			a.EventSequence,
+			a.ChunkID,
+			a.TaskID,
+		}
+		batch.Queue(updateDurableTaskEntryCreated, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateDurableTaskEntryCreatedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateDurableTaskEntryCreatedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateDurableTaskEntryCreatedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateDurableTaskEntrySatisfied = `-- name: UpdateDurableTaskEntrySatisfied :batchone
+UPDATE
+    v2_durable_task
+SET
+    latest_satisfied_order = latest_satisfied_order + 1,
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    task_id = $3::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+RETURNING latest_satisfied_order, invocation_count
+`
+
+type UpdateDurableTaskEntrySatisfiedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateDurableTaskEntrySatisfiedParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	TaskID        uuid.UUID `json:"task_id"`
+}
+
+type UpdateDurableTaskEntrySatisfiedRow struct {
+	LatestSatisfiedOrder int64 `json:"latest_satisfied_order"`
+	InvocationCount      int32 `json:"invocation_count"`
+}
+
+// Projection of DURABLE_ENTRY_SATISFIED; the returned order is the release order for the worker.
+func (q *Queries) UpdateDurableTaskEntrySatisfied(ctx context.Context, db DBTX, arg []UpdateDurableTaskEntrySatisfiedParams) *UpdateDurableTaskEntrySatisfiedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.TaskID,
+		}
+		batch.Queue(updateDurableTaskEntrySatisfied, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateDurableTaskEntrySatisfiedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateDurableTaskEntrySatisfiedBatchResults) QueryRow(f func(int, *UpdateDurableTaskEntrySatisfiedRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i UpdateDurableTaskEntrySatisfiedRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.LatestSatisfiedOrder, &i.InvocationCount)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *UpdateDurableTaskEntrySatisfiedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateIdempotencyKeyClaimed = `-- name: UpdateIdempotencyKeyClaimed :batchexec
+UPDATE
+    v2_idempotency_key
+SET
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    tenant_id = $3::uuid
+    AND namespace = $4::text
+    AND key = $5::text
+    AND claimed_by_task_id = $6::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+`
+
+type UpdateIdempotencyKeyClaimedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateIdempotencyKeyClaimedParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	TenantID      uuid.UUID `json:"tenant_id"`
+	Namespace     string    `json:"namespace"`
+	Key           string    `json:"key"`
+	TaskID        uuid.UUID `json:"task_id"`
+}
+
+// The pointer of a key ClaimIdempotencyKeys gave this task: the TASK_CREATED just appended on its
+// topic, in the same transaction as the claim (the key row's comment in v2.sql).
+func (q *Queries) UpdateIdempotencyKeyClaimed(ctx context.Context, db DBTX, arg []UpdateIdempotencyKeyClaimedParams) *UpdateIdempotencyKeyClaimedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.TenantID,
+			a.Namespace,
+			a.Key,
+			a.TaskID,
+		}
+		batch.Queue(updateIdempotencyKeyClaimed, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateIdempotencyKeyClaimedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateIdempotencyKeyClaimedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateIdempotencyKeyClaimedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

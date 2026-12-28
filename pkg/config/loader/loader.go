@@ -579,7 +579,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	l := logger.NewStdErr(&cf.Logger, "server")
 	queueLogger := logger.NewStdErr(&cf.AdditionalLoggers.Queue, "queue")
 
-	v2, cleanupV2, err := repov2.NewRepository(context.Background(), dc.Pool, &l)
+	v2, cleanupV2, err := repov2.NewRepository(context.Background(), dc.Pool, nil, &l)
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not initialize v2 repository: %w", err)
 	}
