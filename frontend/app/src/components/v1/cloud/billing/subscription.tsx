@@ -45,6 +45,7 @@ import { isAxiosError } from 'axios';
 import React, { useMemo, useState } from 'react';
 
 interface SubscriptionProps {
+  organizationId: string;
   active?: OrganizationBillingStateSubscription;
   upcoming?: OrganizationBillingStateSubscription;
   plans?: SubscriptionPlan[];
@@ -93,6 +94,7 @@ function isLegacySubscriptionPlan(plan?: SubscriptionPlanCode) {
 }
 
 export const Subscription: React.FC<SubscriptionProps> = ({
+  organizationId,
   active,
   upcoming,
   plans,
@@ -102,14 +104,14 @@ export const Subscription: React.FC<SubscriptionProps> = ({
   const [invoicePreviewOpen, setInvoicePreviewOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
 
-  const { tenantId, tenant, organizationId } = useTenantDetails();
+  const { tenantId, tenant } = useTenantDetails();
   const { canBill, isControlPlaneEnabled } = useControlPlane();
   const { handleApiError } = useApiError({});
   const pylon = usePylon();
   const [portalLoading, setPortalLoading] = useState(false);
   const creditBalanceQuery = useQuery({
-    ...queries.controlPlane.creditBalance(organizationId || ''),
-    enabled: isControlPlaneEnabled && canBill && !!organizationId,
+    ...queries.controlPlane.creditBalance(organizationId),
+    enabled: isControlPlaneEnabled && canBill,
   });
 
   const creditBalance = useMemo(() => {
@@ -153,9 +155,6 @@ export const Subscription: React.FC<SubscriptionProps> = ({
         return;
       }
       setPortalLoading(true);
-      if (!organizationId) {
-        return;
-      }
       const link = await controlPlaneApi.billingPortalLinkGet(organizationId);
       window.open(link.data.url, '_blank');
     } catch (error) {
@@ -309,7 +308,7 @@ export const Subscription: React.FC<SubscriptionProps> = ({
               </Card>
             )}
 
-            {currentPlanSummary && isUsageBasedCurrentPlan && organizationId ? (
+            {currentPlanSummary && isUsageBasedCurrentPlan ? (
               <div className="mb-6">
                 <ReservedRunsPlan
                   organizationId={organizationId}
@@ -560,14 +559,12 @@ export const Subscription: React.FC<SubscriptionProps> = ({
         onOpenChange={setInvoicePreviewOpen}
       />
 
-      {organizationId ? (
-        <UpgradeGateDialog
-          open={upgradeOpen}
-          gate="usage"
-          organizationId={organizationId}
-          onDismiss={() => setUpgradeOpen(false)}
-        />
-      ) : null}
+      <UpgradeGateDialog
+        open={upgradeOpen}
+        gate="usage"
+        organizationId={organizationId}
+        onDismiss={() => setUpgradeOpen(false)}
+      />
     </>
   );
 };
