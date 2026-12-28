@@ -433,7 +433,8 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("grpc") {
 		cacheInstance := cache.New(10 * time.Second)
 
-		dv2 := dispatcherv2.New(sc.V2, sc.Logger)
+		dv2 := dispatcherv2.New(sc.V2, sc.PubSubV1, sc.Logger)
+		dv2.SetVersion(sc.Version)
 
 		dispatcherV2Cleanup, err := dv2.Start()
 
@@ -1016,7 +1017,8 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("all") || sc.HasService("grpc-api") {
 		cacheInstance := cache.New(10 * time.Second)
 
-		dv2 := dispatcherv2.New(sc.V2, sc.Logger)
+		dv2 := dispatcherv2.New(sc.V2, sc.PubSubV1, sc.Logger)
+		dv2.SetVersion(sc.Version)
 
 		dispatcherV2Cleanup, err := dv2.Start()
 
