@@ -434,7 +434,8 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		cacheInstance := cache.New(10 * time.Second)
 
 		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
-		dv2 := dispatcherv2.New(sc.V2, sc.Logger)
+		dv2 := dispatcherv2.New(sc.V2, sc.PubSubV1, sc.Logger)
+		dv2.SetVersion(sc.Version)
 
 		dispatcherV2Cleanup, err := dv2.Start()
 
@@ -1018,7 +1019,8 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		cacheInstance := cache.New(10 * time.Second)
 
 		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
-		dv2 := dispatcherv2.New(sc.V2, sc.Logger)
+		dv2 := dispatcherv2.New(sc.V2, sc.PubSubV1, sc.Logger)
+		dv2.SetVersion(sc.Version)
 
 		dispatcherV2Cleanup, err := dv2.Start()
 
