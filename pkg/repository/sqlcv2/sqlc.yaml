@@ -3,7 +3,9 @@ sql:
   - engine: "postgresql"
     queries:
       - config.sql
+      - log.sql
       - partitions.sql
+      - writes.sql
     schema:
       - ../../../sql/schema/v2.sql
     strict_order_by: false
