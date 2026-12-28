@@ -69,6 +69,27 @@ type ViewController interface {
 	// ReadEvent reads one event by primary key, (tenant_namespace_id, topic_id, id), in the first of
 	// chunkIDs that has it, and returns its header and its body.
 	ReadEvent(ctx context.Context, tenantNamespaceID int64, chunkIDs []int64, topicID uuid.UUID, eventID int64) ([]byte, []byte, error)
+
+	// RegisterWorker appends WORKER_REGISTERED and creates the worker with its actions, slots
+	// and labels.
+	RegisterWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (uuid.UUID, error)
+	// ImportWorker is the cutover's copy of a live v1 worker under its v1 id: the row, down and
+	// without a process, with its actions, slots and labels, and WORKER_REGISTERED on a topic
+	// minted here, which it returns. ErrWorkerExists when the id has a row.
+	ImportWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts ImportWorkerOpts) (uuid.UUID, error)
+	GetWorker(ctx context.Context, tenantID, workerID uuid.UUID) (*Worker, error)
+
+	// ListenerConnected appends WORKER_UP: the process holds the worker's action stream.
+	ListenerConnected(ctx context.Context, tenantID uuid.UUID, namespace string, workerID, processID uuid.UUID) error
+	// DurableListenerConnected appends WORKER_UP: the process holds the worker's durable task stream.
+	DurableListenerConnected(ctx context.Context, tenantID uuid.UUID, namespace string, workerID, processID uuid.UUID) error
+	// ListenerDisconnected appends WORKER_DOWN, unless the worker's stream has since moved to
+	// another process.
+	ListenerDisconnected(ctx context.Context, tenantID uuid.UUID, namespace string, workerID, processID uuid.UUID, reason WorkerDownReason) error
+	// Heartbeat appends WORKER_HEARTBEAT, on whichever process receives it; never coalesced.
+	Heartbeat(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID) error
+	// UpsertWorkerLabels appends WORKER_LABELS_PUT and rewrites the worker's labels.
+	UpsertWorkerLabels(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, labels []WorkerLabel) error
 }
 
 // viewController is the Postgres implementation: the prototype's ingest (tasks, ingest.go) and
