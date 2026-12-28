@@ -42,6 +42,22 @@ func refused(code, format string, args ...any) error {
 	return &guardError{code: code, msg: fmt.Sprintf(format, args...)}
 }
 
+// assignedTo refuses a worker's report when the task is assigned to another worker; a nil worker
+// (the report named none) is not checked. A task that is not active is left to task to refuse.
+func (s *lockedRows) assignedTo(id uuid.UUID, worker *uuid.UUID) error {
+	t, ok := s.tasks[id]
+
+	if worker == nil || !ok {
+		return nil
+	}
+
+	if t.worker == nil || *t.worker != *worker {
+		return refused(codeTaskOtherWorker, "task %s is not assigned to worker %s", id, worker)
+	}
+
+	return nil
+}
+
 // task checks a write to the task against taskRules and, when it is valid, moves the row on. A
 // write that names an attempt applies only to that attempt.
 func (s *lockedRows) task(id uuid.UUID, write taskWrite, attempt *int32) error {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,7 +87,7 @@ func (e *writeEnv) task(t *testing.T, status string) uuid.UUID {
 		return id
 	}
 
-	require.NoError(t, e.vc.startTask(ctx, e.tenantID, DefaultNamespace, id, nil))
+	require.NoError(t, e.vc.startTask(ctx, e.tenantID, DefaultNamespace, id, nil, nil))
 
 	if status == "RUNNING" {
 		return id
@@ -132,6 +133,9 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 	ctx := context.Background()
 	ps := &pass{PassContext: PassContext{Placement: e.place, Namespace: Namespace{TenantID: e.tenantID, Namespace: DefaultNamespace}, Now: time.Now()}, vc: e.vc, r: e.sched, messages: map[uuid.UUID][]*DispatchMessage{}}
 
+	// the same rule, kept for a standalone task (finalizeStandaloneOp)
+	const standalone taskWrite = " standalone"
+
 	writes := map[taskWrite]func(id uuid.UUID) *writeOp{
 		taskAssign: func(id uuid.UUID) *writeOp {
 			return ps.assign(ctx, Assignment{TaskID: id, WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID})
@@ -147,7 +151,7 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 		},
 		taskStart: func(id uuid.UUID) *writeOp {
 			attempt := int32(0)
-			return e.vc.startOp(ctx, e.place, id, &attempt, time.Now())
+			return e.vc.startOp(ctx, e.place, id, &attempt, nil, time.Now())
 		},
 		taskRefreshTimeout: func(id uuid.UUID) *writeOp {
 			op, _ := e.vc.refreshTimeoutOp(ctx, e.place, id, 0, time.Minute)
@@ -155,6 +159,16 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 		},
 		taskReport: func(id uuid.UUID) *writeOp {
 			op, _, err := e.vc.finalizeOp(ctx, e.tenantID, e.place, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCompleted, FromWorker: true})
+			require.NoError(t, err)
+			return op
+		},
+		taskReport + standalone: func(id uuid.UUID) *writeOp {
+			op, err := e.vc.finalizeStandaloneOp(ctx, e.place, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCompleted, FromWorker: true})
+			require.NoError(t, err)
+			return op
+		},
+		taskFinalize + standalone: func(id uuid.UUID) *writeOp {
+			op, err := e.vc.finalizeStandaloneOp(ctx, e.place, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCancelled})
 			require.NoError(t, err)
 			return op
 		},
@@ -168,11 +182,12 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 		},
 	}
 
-	for write, op := range writes {
+	for name, op := range writes {
+		write := taskWrite(strings.TrimSuffix(string(name), string(standalone)))
 		rule := taskRules[write]
 
 		for _, from := range []string{"QUEUED", "ASSIGNED", "RUNNING", "FINAL"} {
-			t.Run(fmt.Sprintf("%s from %s", write, from), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s from %s", name, from), func(t *testing.T) {
 				id := e.task(t, from)
 				before := e.events(t, id)
 
@@ -362,4 +377,86 @@ func TestLargePassWritesEveryAssignment(t *testing.T) {
 	written, err := e.sched.WriteDecisions(ctx, pc, Decisions{Assignments: as})
 	require.NoError(t, err)
 	require.Len(t, written.Events, len(as))
+}
+
+// TestDurableLogIsWrittenUnderItsTaskRow: a write that names a task's durable log waits for a
+// transaction holding the task's active row, which every writer of the log holds.
+func TestDurableLogIsWrittenUnderItsTaskRow(t *testing.T) {
+	ctx := context.Background()
+	e := newWriteEnv(t)
+	id := e.task(t, "RUNNING")
+
+	holder, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+
+	defer func() { _ = holder.Rollback(ctx) }()
+
+	_, err = holder.Exec(ctx, `SELECT 1 FROM v2_active_runs WHERE id = $1 FOR UPDATE`, id)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- e.vc.write(ctx, e.tenantID, e.place, nil, &writeOp{locks: locks{durables: []uuid.UUID{id}}})
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("the write did not wait for the task's row: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	require.NoError(t, holder.Rollback(ctx))
+	require.NoError(t, <-done)
+}
+
+// TestWorkerReportsApplyOnlyFromTheAssignedWorker: a report that names its worker is refused, and
+// writes nothing, when the task is assigned to another worker on the same attempt, through each
+// path a report takes: the start and a standalone final in SQL, a final and a retry in Go.
+func TestWorkerReportsApplyOnlyFromTheAssignedWorker(t *testing.T) {
+	e := newWriteEnv(t)
+	ctx := context.Background()
+	attempt := int32(0)
+	worker, other := uuid.New(), uuid.New()
+
+	reports := map[string]func(id uuid.UUID, from uuid.UUID) *writeOp{
+		"start": func(id, from uuid.UUID) *writeOp {
+			return e.vc.startOp(ctx, e.place, id, &attempt, &from, time.Now())
+		},
+		"standalone final": func(id, from uuid.UUID) *writeOp {
+			op, err := e.vc.finalizeStandaloneOp(ctx, e.place, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCompleted, FromWorker: true, Attempt: &attempt, WorkerID: &from})
+			require.NoError(t, err)
+			return op
+		},
+		"final": func(id, from uuid.UUID) *writeOp {
+			op, _, err := e.vc.finalizeOp(ctx, e.tenantID, e.place, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCompleted, FromWorker: true, Attempt: &attempt, WorkerID: &from})
+			require.NoError(t, err)
+			return op
+		},
+		"retry": func(id, from uuid.UUID) *writeOp {
+			return e.vc.retryOp(ctx, e.place, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusFailed, FromWorker: true, Attempt: &attempt, WorkerID: &from}, attempt, nil)
+		},
+	}
+
+	for name, report := range reports {
+		t.Run(name, func(t *testing.T) {
+			id := e.task(t, "QUEUED")
+			require.NoError(t, v2test.Assign(ctx, e.pool, e.tenantID, id, worker))
+			before := e.events(t, id)
+
+			op := report(id, other)
+			require.NoError(t, e.vc.write(ctx, e.tenantID, e.place, nil, op))
+			require.Equal(t, codeTaskOtherWorker, guardCode(op.err), "%v", op.err)
+			require.True(t, IsTaskNotActive(op.err))
+			require.Equal(t, before, e.events(t, id))
+
+			status, _ := e.row(t, id)
+			require.Equal(t, "ASSIGNED", status)
+
+			op = report(id, worker)
+			require.NoError(t, e.vc.write(ctx, e.tenantID, e.place, nil, op))
+			require.NoError(t, op.err)
+			require.Greater(t, e.events(t, id), before)
+		})
+	}
 }

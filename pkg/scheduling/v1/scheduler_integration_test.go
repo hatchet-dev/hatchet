@@ -278,6 +278,7 @@ func TestScheduler_ReplenishIntegration_SingleActionUtilizationEqualsMaxRuns(t *
 			false,                // optimisticSchedulingEnabled
 			1,                    // optimisticSlots
 			true,
+			0,
 			nil, // promGate
 		)
 		require.NoError(t, err)
@@ -330,6 +331,7 @@ func TestScheduler_ReplenishIntegration_MultipleActionsDoesNotMultiplySlots(t *t
 			false,
 			1,
 			true,
+			0,
 			nil,
 		)
 		require.NoError(t, err)
@@ -378,6 +380,7 @@ func TestScheduler_ReplenishIntegration_IsSafeUnderConcurrentSnapshots(t *testin
 			false,
 			1,
 			true,
+			0,
 			nil,
 		)
 		require.NoError(t, err)
@@ -440,6 +443,7 @@ func TestScheduler_PoolIntegration_RemovingTenantStopsSnapshots(t *testing.T) {
 			false,
 			1,
 			true,
+			0,
 			nil,
 		)
 		require.NoError(t, err)

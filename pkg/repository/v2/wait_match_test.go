@@ -32,7 +32,7 @@ func TestMatchedOrGroupIsInTheSnapshot(t *testing.T) {
 	_, err = e.vc.CreateTasks(ctx, e.tenantID, DefaultNamespace, nil, []CreateTaskOpts{{ID: id, Config: cfg, Input: []byte(`{}`), RootTaskID: id}})
 	require.NoError(t, err)
 	require.NoError(t, v2test.Assign(ctx, e.pool, e.tenantID, id, uuid.New()))
-	require.NoError(t, e.vc.startTask(ctx, e.tenantID, DefaultNamespace, id, nil))
+	require.NoError(t, e.vc.startTask(ctx, e.tenantID, DefaultNamespace, id, nil, nil))
 
 	g1, g2 := uuid.New(), uuid.New()
 	require.NoError(t, e.vc.RegisterWait(ctx, e.tenantID, DefaultNamespace, DurableSpawn{TaskID: id}, 1, []WaitCondition{

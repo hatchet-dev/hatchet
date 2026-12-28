@@ -1043,6 +1043,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 				MaxReassignments:  sc.Runtime.MaxInternalRetryCount,
 				TailInterval:      sc.Runtime.V2TailInterval,
 				TailPage:          sc.Runtime.V2TailPage,
+				HeapArity:         sc.Runtime.SchedulerHeapArity,
 				Roll: repov2.RollPolicy{
 					MaxRows:   sc.Runtime.V2ChunkMaxRows,
 					MaxAge:    sc.Runtime.V2ChunkMaxAge,

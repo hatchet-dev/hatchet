@@ -411,6 +411,7 @@ const (
 	codeTaskOtherStatus  = "V2T02"
 	codeTaskOtherAttempt = "V2T03"
 	codeTaskNotFinal     = "V2T04"
+	codeTaskOtherWorker  = "V2T05"
 	codeStaleInvocation  = "V2D01"
 	codeDurableLogMoved  = "V2D02"
 	codeSealedChunk      = "V2C01"
@@ -515,6 +516,9 @@ type FinalizeTaskOpts struct {
 	Waiter *Waiter
 	// Attempt, when the worker named one, must be the task's current attempt.
 	Attempt *int32
+	// WorkerID, when a worker's report names its worker, must be the worker the task is assigned
+	// to: the attempt alone does not tell apart two workers given the task on the same attempt.
+	WorkerID *uuid.UUID
 	// StartedAt is set when the worker's start report has not been written yet (it arrived just
 	// ahead of this one and was held back for it): TASK_STARTED is appended in this batch,
 	// ahead of the final event.
@@ -1267,6 +1271,7 @@ type reportBatcher struct {
 type reportRequest struct {
 	tenantID uuid.UUID
 	place    Placement
+	taskID   uuid.UUID
 	op       *writeOp
 	// taken is set once a writer has the request; done is closed once its write has returned
 	taken bool
@@ -1581,6 +1586,7 @@ type guardError struct {
 type lockedTask struct {
 	status  sqlcv2.V2RunActiveStatus
 	attempt int32
+	worker  *uuid.UUID
 }
 
 // durableWrite is a write to a durable task's log row.
@@ -1653,11 +1659,11 @@ type ViewController interface {
 	ListTaskEvents(ctx context.Context, tenantID, taskID uuid.UUID) ([]*TaskEvent, error)
 	ReadDurableLog(ctx context.Context, tenantID, taskID uuid.UUID) (map[int64]*DurableLogEntry, error)
 
-	// StartTask appends TASK_STARTED, unless the task has one already. attempt, when the worker
-	// named one, must be the task's current attempt. A report the task's state refuses (already
-	// final, not assigned to a worker, another attempt) returns an error IsTaskNotActive accepts;
-	// nothing was written.
-	StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32) error
+	// StartTask appends TASK_STARTED, unless the task has one already. attempt and workerID, when
+	// the worker named them, must be the task's current attempt and assigned worker. A report the
+	// task's state refuses (already final, not assigned to a worker, another attempt or worker)
+	// returns an error IsTaskNotActive accepts; nothing was written.
+	StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32, workerID *uuid.UUID) error
 
 	// FinalizeTask appends the final lifecycle event, moves the task to the finalized view and
 	// satisfies the durable log entry waiting on it (DURABLE_ENTRY_SATISFIED on the waiter's
@@ -1929,6 +1935,7 @@ type locks struct {
 	// dagSteps are DAG steps whose start may write their run's row
 	dagSteps []uuid.UUID
 	finals   []uuid.UUID
+	// durables are durable tasks whose log rows the op reads, under their tasks' rows
 	durables []uuid.UUID
 	waits    []waitNode
 }
@@ -1953,7 +1960,9 @@ type writeOp struct {
 	// guard checks the op against the locked rows and moves them on (transitions.go); an error
 	// refuses the op, which then queues nothing. nil always holds.
 	guard func(s *lockedRows) error
-	// queue queues the op's statements and events; it may read the locked rows
+	// queue queues the op's statements and events. Only an op with a guard or a prepare may read
+	// the locked rows here: a write of ops with neither queues them with its locks, before the
+	// rows are read
 	queue func(s *lockedRows, p *Pipeline, w *wakeup) error
 	// read reads the op's own results once the batch has run. Its statements must come after the
 	// op's last event: the events are read first.

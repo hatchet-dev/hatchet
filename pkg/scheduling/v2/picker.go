@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+	"github.com/hatchet-dev/hatchet/pkg/scheduling/dheap"
 )
 
 // The picker gives a task that is not sticky the worker pick would scan for, from a heap per
@@ -13,8 +14,8 @@ import (
 // before it is read; a top with no room is dropped, since no later task of the demand finds room
 // there either. A sticky task ranks its desired worker on its own, so it is scanned for.
 
-func newPicker(workers []*worker) *picker {
-	return &picker{workers: workers, heaps: make(map[demand]*workerHeap), openAt: make(map[string]int)}
+func newPicker(workers []*worker, heapArity int) *picker {
+	return &picker{workers: workers, heaps: make(map[demand]*workerHeap), openAt: make(map[string]int), heapArity: heapArity}
 }
 
 // open: some worker that runs the action has a free slot of a type its queue needs. A pass only
@@ -49,7 +50,7 @@ func (p *picker) pick(t *task) *worker {
 	h, ok := p.heaps[d]
 
 	if !ok {
-		h = newWorkerHeap(p.workers, d, t.affinity)
+		h = newWorkerHeap(p.workers, d, t.affinity, p.heapArity)
 		p.heaps[d] = h
 	}
 
@@ -90,8 +91,8 @@ func labelsKey(a affinity) string {
 	return b.String()
 }
 
-func newWorkerHeap(workers []*worker, d demand, a affinity) *workerHeap {
-	h := &workerHeap{slotType: d.slotType}
+func newWorkerHeap(workers []*worker, d demand, a affinity, heapArity int) *workerHeap {
+	var entries []heapEntry
 
 	for i, w := range workers {
 		if _, runs := w.actions[d.actionID]; !runs {
@@ -104,12 +105,11 @@ func newWorkerHeap(workers []*worker, d demand, a affinity) *workerHeap {
 			continue
 		}
 
-		h.entries = append(h.entries, heapEntry{w: w, rank: rank, pos: i, room: w.free(d.slotType)})
+		entries = append(entries, heapEntry{w: w, rank: rank, pos: int32(i), room: w.free(d.slotType)}) //nolint:gosec // a pass has far fewer workers
 	}
 
-	for i := len(h.entries)/2 - 1; i >= 0; i-- {
-		h.down(i)
-	}
+	h := &workerHeap{slotType: d.slotType, entries: dheap.New(heapArity, compareHeapEntries, nil)}
+	h.entries.Init(entries)
 
 	return h
 }
@@ -117,12 +117,12 @@ func newWorkerHeap(workers []*worker, d demand, a affinity) *workerHeap {
 // top is the worker of highest rank with a free slot, then the one with the most free, then the
 // first in id order; nil when none has one.
 func (h *workerHeap) top() *worker {
-	for len(h.entries) > 0 {
-		e := &h.entries[0]
+	for h.entries.Len() > 0 {
+		e := h.entries.At(0)
 
 		if room := e.w.free(h.slotType); room != e.room {
 			e.room = room
-			h.down(0)
+			h.entries.Set(0, e)
 
 			continue
 		}
@@ -131,44 +131,30 @@ func (h *workerHeap) top() *worker {
 			return e.w
 		}
 
-		last := len(h.entries) - 1
-		h.entries[0] = h.entries[last]
-		h.entries = h.entries[:last]
-		h.down(0)
+		h.entries.Pop()
 	}
 
 	return nil
 }
 
-func (h *workerHeap) less(i, j int) bool {
-	a, b := h.entries[i], h.entries[j]
-
-	if a.rank != b.rank {
-		return a.rank > b.rank
+// compareHeapEntries branches on each field rather than calling cmp.Compare, which is not inlined
+// here and is most of a pick's cost.
+func compareHeapEntries(a, b heapEntry) int {
+	switch {
+	case a.rank != b.rank:
+		return sign(a.rank < b.rank)
+	case a.room != b.room:
+		return sign(a.room < b.room)
+	default:
+		return sign(a.pos > b.pos)
 	}
-
-	if a.room != b.room {
-		return a.room > b.room
-	}
-
-	return a.pos < b.pos
 }
 
-func (h *workerHeap) down(i int) {
-	for n := len(h.entries); ; {
-		best := i
-
-		for _, c := range []int{2*i + 1, 2*i + 2} {
-			if c < n && h.less(c, best) {
-				best = c
-			}
-		}
-
-		if best == i {
-			return
-		}
-
-		h.entries[i], h.entries[best] = h.entries[best], h.entries[i]
-		i = best
+// sign is 1 when later is set, else -1.
+func sign(later bool) int {
+	if later {
+		return 1
 	}
+
+	return -1
 }

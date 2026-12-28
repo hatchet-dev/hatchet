@@ -15,8 +15,8 @@ func newReportBatcher(vc *viewController) *reportBatcher {
 
 // write writes the op, batched with whatever other reports are queued, and returns its own
 // refusal (IsTaskNotActive) or the batch's error, as one would.
-func (b *reportBatcher) write(ctx context.Context, tenantID uuid.UUID, place Placement, op *writeOp) error {
-	req := &reportRequest{tenantID: tenantID, place: place, op: op, done: make(chan struct{})}
+func (b *reportBatcher) write(ctx context.Context, tenantID uuid.UUID, place Placement, taskID uuid.UUID, op *writeOp) error {
+	req := &reportRequest{tenantID: tenantID, place: place, taskID: taskID, op: op, done: make(chan struct{})}
 
 	b.mu.Lock()
 	b.queued = append(b.queued, req)
@@ -63,8 +63,10 @@ func (b *reportBatcher) drain(ctx context.Context) {
 	}
 }
 
-// take removes up to maxReportBatch queued reports of the first one's partition: one transaction
-// writes into one partition's chunks.
+// take removes up to maxReportBatch queued reports of the first one's partition, one per task: one
+// transaction writes into one partition's chunks, and a task's later report waits for the next
+// batch (write.go: a write may not have two ops on one task when some of them check their own
+// rows).
 func (b *reportBatcher) take() []*reportRequest {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -74,10 +76,12 @@ func (b *reportBatcher) take() []*reportRequest {
 	}
 
 	partition := b.queued[0].place.PartitionID
+	tasks := make(map[uuid.UUID]bool)
 	var batch, rest []*reportRequest
 
 	for _, req := range b.queued {
-		if len(batch) < maxReportBatch && req.place.PartitionID == partition {
+		if len(batch) < maxReportBatch && req.place.PartitionID == partition && !tasks[req.taskID] {
+			tasks[req.taskID] = true
 			req.taken = true
 			batch = append(batch, req)
 		} else {

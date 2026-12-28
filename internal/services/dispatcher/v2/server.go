@@ -332,9 +332,17 @@ func (d *Dispatcher) SendStepActionEvent(ctx context.Context, tenantID uuid.UUID
 		}
 	}
 
+	// the worker the report comes from: an assignment lost to a database crash can be made again,
+	// on the same attempt, to another worker, whose reports alone the task then takes
+	var worker *uuid.UUID
+
+	if id, parseErr := uuid.Parse(request.WorkerId); parseErr == nil {
+		worker = &id
+	}
+
 	switch {
 	case started:
-		err = d.start(ctx, tenantID, taskID, info, attempt)
+		err = d.start(ctx, tenantID, taskID, info, attempt, worker)
 	case completed:
 		// the log stores the output under the task's name, which is the shape a waiting parent reads
 		output := []byte(request.EventPayload)
@@ -344,7 +352,7 @@ func (d *Dispatcher) SendStepActionEvent(ctx context.Context, tenantID uuid.UUID
 			output = wrapOutput(info.taskName, request.EventPayload)
 		}
 
-		err = d.finalize(ctx, tenantID, taskID, info, attempt, repov2.TaskFinalStatusCompleted, output, nil)
+		err = d.finalize(ctx, tenantID, taskID, info, attempt, worker, repov2.TaskFinalStatusCompleted, output, nil)
 	default:
 		msg := request.EventPayload
 		var retryAfter *time.Duration
@@ -354,7 +362,7 @@ func (d *Dispatcher) SendStepActionEvent(ctx context.Context, tenantID uuid.UUID
 			retryAfter = &delay
 		}
 
-		err = d.fail(ctx, tenantID, taskID, info, attempt, []byte(request.EventPayload), &msg, !request.GetShouldNotRetry(), retryAfter)
+		err = d.fail(ctx, tenantID, taskID, info, attempt, worker, []byte(request.EventPayload), &msg, !request.GetShouldNotRetry(), retryAfter)
 	}
 
 	if err != nil {
@@ -369,9 +377,9 @@ func (d *Dispatcher) SendStepActionEvent(ctx context.Context, tenantID uuid.UUID
 // batch (see startLinger). The start report is also the acknowledgement the scheduler's timeout
 // looks for, so it is never dropped here: held or not, this call returns only once TASK_STARTED is
 // written or the task is known to be past it.
-func (d *Dispatcher) start(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32) error {
+func (d *Dispatcher) start(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32, worker *uuid.UUID) error {
 	write := func() error {
-		err := d.repo.Views().StartTask(ctx, tenantID, info.namespace, taskID, attempt)
+		err := d.repo.Views().StartTask(ctx, tenantID, info.namespace, taskID, attempt, worker)
 
 		if err == nil {
 			info.acked.Store(true)
@@ -432,17 +440,17 @@ func (d *Dispatcher) start(ctx context.Context, tenantID, taskID uuid.UUID, info
 	return write()
 }
 
-func (d *Dispatcher) finalize(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32, status repov2.TaskFinalStatus, payload []byte, errorMessage *string) (err error) {
-	return d.end(ctx, tenantID, taskID, info, attempt, status, payload, errorMessage, false, nil)
+func (d *Dispatcher) finalize(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32, worker *uuid.UUID, status repov2.TaskFinalStatus, payload []byte, errorMessage *string) (err error) {
+	return d.end(ctx, tenantID, taskID, info, attempt, worker, status, payload, errorMessage, false, nil)
 }
 
 // fail ends a failed attempt: retried when the task has a retry left and the worker allows one,
 // else finalized as FAILED.
-func (d *Dispatcher) fail(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32, payload []byte, errorMessage *string, retryable bool, retryAfter *time.Duration) error {
-	return d.end(ctx, tenantID, taskID, info, attempt, repov2.TaskFinalStatusFailed, payload, errorMessage, retryable, retryAfter)
+func (d *Dispatcher) fail(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32, worker *uuid.UUID, payload []byte, errorMessage *string, retryable bool, retryAfter *time.Duration) error {
+	return d.end(ctx, tenantID, taskID, info, attempt, worker, repov2.TaskFinalStatusFailed, payload, errorMessage, retryable, retryAfter)
 }
 
-func (d *Dispatcher) end(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32, status repov2.TaskFinalStatus, payload []byte, errorMessage *string, retryable bool, retryAfter *time.Duration) (err error) {
+func (d *Dispatcher) end(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32, worker *uuid.UUID, status repov2.TaskFinalStatus, payload []byte, errorMessage *string, retryable bool, retryAfter *time.Duration) (err error) {
 	opts := repov2.FinalizeTaskOpts{
 		RetryAfter:   retryAfter,
 		TaskID:       taskID,
@@ -451,6 +459,7 @@ func (d *Dispatcher) end(ctx context.Context, tenantID, taskID uuid.UUID, info *
 		ErrorMessage: errorMessage,
 		IsDurable:    info.isDurable,
 		Attempt:      attempt,
+		WorkerID:     worker,
 		Waiter:       info.waiter,
 		FromWorker:   true,
 	}

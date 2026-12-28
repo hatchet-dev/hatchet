@@ -21,8 +21,8 @@ func (r *runningSlots) find(taskId int64) (int, bool) {
 	})
 }
 
-// insert adds s, replacing any slot with the same taskId. compare is the strategy's slot ordering.
-func (r *runningSlots) insert(s slot, compare func(a, b slot) int) {
+// insert adds s, replacing any slot with the same taskId. order is the strategy's slot ordering.
+func (r *runningSlots) insert(s slot, order *slotOrder) {
 	if r.large != nil {
 		r.large.insert(s)
 		return
@@ -36,7 +36,7 @@ func (r *runningSlots) insert(s slot, compare func(a, b slot) int) {
 	case len(r.small) < maxSmallRunning:
 		r.small = slices.Insert(r.small, i, s)
 	default:
-		r.large = newInMemorySlotIndexWithCompare(false, reverseCompare(compare))
+		r.large = newSlotIndex(false, slotOrder{compare: reverseCompare(order.compare), arity: order.arity})
 
 		for _, existing := range r.small {
 			r.large.insert(existing)

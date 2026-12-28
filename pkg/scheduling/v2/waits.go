@@ -3,7 +3,6 @@ package v2
 import (
 	"bytes"
 	"cmp"
-	"container/heap"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+	"github.com/hatchet-dev/hatchet/pkg/scheduling/dheap"
 )
 
 // Durable waits on sleeps and user events. A wait is held in memory from its registration (or the
@@ -27,7 +27,7 @@ import (
 // satisfied, dropTask, the event handlers, decide, release and prune, plus load and extend for
 // what is read from the database.
 
-func newWaitTable(horizon time.Duration) *waitTable {
+func newWaitTable(horizon time.Duration, heapArity int) *waitTable {
 	return &waitTable{
 		byTask:     make(map[uuid.UUID]map[int64]*wait),
 		until:      noHorizon,
@@ -36,6 +36,7 @@ func newWaitTable(horizon time.Duration) *waitTable {
 		unrecorded: make(map[waitKey]*wait),
 		tombstones: make(map[waitKey]int64),
 		byEventKey: make(map[string]map[waitKey]struct{}),
+		timers:     dheap.New(heapArity, compareTimers, nil),
 	}
 }
 
@@ -130,7 +131,7 @@ func (wt *waitTable) hold(w *wait) {
 		}
 
 		if c.SleepUntil != nil {
-			heap.Push(&wt.timers, timer{until: *c.SleepUntil, key: w.key, condition: i})
+			wt.timers.Push(timer{at: c.SleepUntil.UnixNano(), key: w.key, condition: int32(i)}) //nolint:gosec // a wait has few conditions
 		}
 
 		if c.Kind == sqlcv2.V2WaitKindUSEREVENT {
@@ -228,8 +229,8 @@ func (wt *waitTable) userEvent(row repov2.EventRow, h repov2.UserEventHeader) {
 
 // decide fires the sleeps that are due and decides on every ready wait not decided on yet.
 func (wt *waitTable) decide(now time.Time, d *decisions) {
-	for len(wt.timers) > 0 && !wt.timers[0].until.After(now) {
-		t := heap.Pop(&wt.timers).(timer)
+	for t, ok := wt.timers.Peek(); ok && t.at <= now.UnixNano(); t, ok = wt.timers.Peek() {
+		wt.timers.Pop()
 
 		if w := wt.waitOf(t.key); w != nil {
 			w.conditions[t.condition].satisfied = true
@@ -315,11 +316,13 @@ func (wt *waitTable) conditionMatched(row repov2.EventRow, h repov2.WaitConditio
 
 // nextSleep is when the earliest held sleep ends, zero for none.
 func (wt *waitTable) nextSleep() time.Time {
-	if len(wt.timers) == 0 {
+	t, ok := wt.timers.Peek()
+
+	if !ok {
 		return time.Time{}
 	}
 
-	return wt.timers[0].until
+	return time.Unix(0, t.at).UTC()
 }
 
 // events are the user events that satisfied conditions of the wait.
@@ -474,22 +477,11 @@ func (m *namespaceManager) extendWaits(ctx context.Context, now time.Time) {
 	}), until)
 }
 
-// timers is a heap ordered by deadline, then by wait.
-
-func (h timers) Len() int { return len(h) }
-func (h timers) Less(i, j int) bool {
-	if !h[i].until.Equal(h[j].until) {
-		return h[i].until.Before(h[j].until)
+// compareTimers orders the timers by deadline, then by wait.
+func compareTimers(a, b timer) int {
+	if a.at != b.at {
+		return cmp.Compare(a.at, b.at)
 	}
 
-	return compareWaitKeys(h[i].key, h[j].key) < 0
-}
-func (h timers) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-func (h *timers) Push(x any)   { *h = append(*h, x.(timer)) }
-func (h *timers) Pop() any {
-	old := *h
-	t := old[len(old)-1]
-	*h = old[:len(old)-1]
-
-	return t
+	return compareWaitKeys(a.key, b.key)
 }

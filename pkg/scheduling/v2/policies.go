@@ -69,7 +69,7 @@ func (s *scheduler) group(t *task, position int) *concurrency.Group {
 
 	if !ok {
 		c := t.concurrency[position]
-		g = concurrency.NewGroup(c.Key, enums.V1ConcurrencyStrategy(c.Strategy), c.MaxRuns)
+		g = concurrency.NewGroup(c.Key, enums.V1ConcurrencyStrategy(c.Strategy), c.MaxRuns, s.heapArity)
 		s.groups[k] = g
 	}
 

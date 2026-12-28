@@ -22,6 +22,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+	"github.com/hatchet-dev/hatchet/pkg/scheduling/dheap"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -35,6 +36,7 @@ func DefaultPoolOpts() PoolOpts {
 		MaxReassignments:  10,
 		TailInterval:      250 * time.Millisecond,
 		TailPage:          1000,
+		HeapArity:         dheap.DefaultArity,
 		Roll: repov2.RollPolicy{
 			MaxRows:   1 << 22,
 			SealGrace: 30 * time.Second,

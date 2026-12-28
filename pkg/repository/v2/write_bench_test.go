@@ -229,7 +229,7 @@ func runContention(t *testing.T, ctx context.Context, sched, workers Repository,
 				inflight[w].Store(&id)
 
 				start := time.Now()
-				err := workers.Views().StartTask(ctx, pc.Namespace.TenantID, DefaultNamespace, id, &zero)
+				err := workers.Views().StartTask(ctx, pc.Namespace.TenantID, DefaultNamespace, id, &zero, nil)
 
 				if err == nil {
 					_, err = workers.Views().FinalizeTask(ctx, pc.Namespace.TenantID, DefaultNamespace, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCompleted, Attempt: &zero, FromWorker: true})

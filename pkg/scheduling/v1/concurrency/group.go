@@ -24,9 +24,10 @@ type Group struct {
 	decide decideFn
 }
 
-func NewGroup(key string, kind enums.V1ConcurrencyStrategy, maxRuns int32) *Group {
+// NewGroup builds a group whose slots are kept in heaps of the given arity (dheap).
+func NewGroup(key string, kind enums.V1ConcurrencyStrategy, maxRuns int32, heapArity int) *Group {
 	return &Group{
-		sq:     newSubQueue(key, maxRuns, comparatorForStrategy(kind)),
+		sq:     newSubQueue(key, maxRuns, &slotOrder{compare: comparatorForStrategy(kind), arity: heapArity}),
 		decide: decideFor(kind),
 	}
 }

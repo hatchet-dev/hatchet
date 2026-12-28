@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,19 +30,23 @@ func finalWrite(opts FinalizeTaskOpts) taskWrite {
 	return taskFinalize
 }
 
+// reportWorker is the worker a final event must come from: a worker's report that names its worker.
+func reportWorker(opts FinalizeTaskOpts) *uuid.UUID {
+	if !opts.FromWorker {
+		return nil
+	}
+
+	return opts.WorkerID
+}
+
 // finalizeOp writes the task's final event and its projections, and satisfies its waiter's entry
 // in the same batch, so there is no state in which the task is final and the entry is not. The
 // entry is filled in once the batch has run; delivery says whether the caller delivers it.
 func (r *viewController) finalizeOp(ctx context.Context, tenantID uuid.UUID, place Placement, opts FinalizeTaskOpts) (*writeOp, *SatisfiedEntry, error) {
-	if _, ok := finalEventKinds[opts.Status]; !ok {
-		return nil, nil, fmt.Errorf("no event kind for final status %s", opts.Status)
-	}
+	opts, err := finalOpts(opts)
 
-	// a NUL in the worker's error message is rejected by a text column and would fail the whole
-	// batch (v1 strips it too since #5774)
-	if opts.ErrorMessage != nil && strings.ContainsRune(*opts.ErrorMessage, 0) {
-		msg := strings.ReplaceAll(*opts.ErrorMessage, "\x00", "")
-		opts.ErrorMessage = &msg
+	if err != nil {
+		return nil, nil, err
 	}
 
 	op := &writeOp{locks: locks{tasks: []uuid.UUID{opts.TaskID}, durables: []uuid.UUID{opts.TaskID}}}
@@ -61,6 +66,10 @@ func (r *viewController) finalizeOp(ctx context.Context, tenantID uuid.UUID, pla
 	op.guard = func(s *lockedRows) error {
 		t, ok := s.tasks[opts.TaskID]
 		started = opts.StartedAt != nil && ok && t.status == sqlcv2.V2RunActiveStatusASSIGNED
+
+		if err := s.assignedTo(opts.TaskID, reportWorker(opts)); err != nil {
+			return err
+		}
 
 		if err := s.task(opts.TaskID, finalWrite(opts), opts.Attempt); err != nil {
 			return err
@@ -111,6 +120,152 @@ func (r *viewController) finalizeOp(ctx context.Context, tenantID uuid.UUID, pla
 	}
 
 	return op, res, nil
+}
+
+// finalOpts checks the final status and strips what a text column would reject.
+func finalOpts(opts FinalizeTaskOpts) (FinalizeTaskOpts, error) {
+	if _, ok := finalEventKinds[opts.Status]; !ok {
+		return opts, fmt.Errorf("no event kind for final status %s", opts.Status)
+	}
+
+	// a NUL in the worker's error message is rejected by a text column and would fail the whole
+	// batch (v1 strips it too since #5774)
+	if opts.ErrorMessage != nil && strings.ContainsRune(*opts.ErrorMessage, 0) {
+		msg := strings.ReplaceAll(*opts.ErrorMessage, "\x00", "")
+		opts.ErrorMessage = &msg
+	}
+
+	return opts, nil
+}
+
+// finalizeStandaloneOp is finalizeOp for a standalone task: one that is not durable and that
+// nothing waits on, so its final status touches no row but its own and one statement checks and
+// writes it (FinalizeTaskGuarded).
+func (r *viewController) finalizeStandaloneOp(ctx context.Context, place Placement, opts FinalizeTaskOpts) (*writeOp, error) {
+	opts, err := finalOpts(opts)
+
+	if err != nil {
+		return nil, err
+	}
+
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{opts.TaskID}}}
+
+	var (
+		final, started *AppendedEvent
+		rows           []*sqlcv2.FinalizeTaskGuardedRow
+	)
+
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		kind := finalEventKinds[opts.Status]
+		header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: cmp.Or(opts.Reason, "worker_report"), Error: opts.ErrorMessage, StepErrors: opts.StepErrors}
+		payload, err := Frame(header, opts.Payload)
+
+		if err != nil {
+			return err
+		}
+
+		params := sqlcv2.FinalizeTaskGuardedParams{
+			ID:                opts.TaskID,
+			TenantID:          w.tenantID,
+			FromWorker:        opts.FromWorker,
+			Attempt:           nullInt4(opts.Attempt),
+			WorkerID:          reportWorker(opts),
+			StartedKind:       int16(EventKindTaskStarted),
+			Kind:              int16(kind),
+			Payload:           payload,
+			TenantNamespaceID: place.TenantNamespaceID,
+			Status:            sqlcv2.V2RunFinalStatus(opts.Status),
+			StartedAt:         nullTimestamptz(opts.StartedAt),
+			ErrorMessage:      nullTextPtr(opts.ErrorMessage),
+			ChunkID:           place.ChunkID,
+		}
+
+		if opts.StartedAt != nil {
+			if params.StartedPayload, err = Frame(ReportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
+				return err
+			}
+
+			started = newAppendedEvent(place, opts.TaskID, EventKindTaskStarted, params.StartedPayload)
+		}
+
+		final = newAppendedEvent(place, opts.TaskID, kind, payload)
+
+		p.takeTransactionID()
+		res := r.queries.FinalizeTaskGuarded(ctx, p.GenericChunk(place.ChunkID), []sqlcv2.FinalizeTaskGuardedParams{params})
+
+		// the statement's one result is read with the first event, the other looks its own up in it
+		var (
+			read    bool
+			readErr error
+		)
+
+		for _, e := range []*AppendedEvent{started, final} {
+			if e == nil {
+				continue
+			}
+
+			e.guarded = func(e *AppendedEvent) (bool, error) {
+				if !read {
+					read = true
+					readErr = readMany(res.Query, func(row *sqlcv2.FinalizeTaskGuardedRow) { rows = append(rows, row) })
+				}
+
+				for _, row := range rows {
+					if row.EventID != 0 && EventKind(row.EventKind) == e.Kind {
+						e.ID, e.InsertedAt = row.EventID, row.InsertedAt.Time
+						return true, readErr
+					}
+				}
+
+				return false, readErr
+			}
+
+			w.events = append(w.events, e)
+		}
+
+		return nil
+	}
+
+	op.read = func() error {
+		if final.missing {
+			op.events = nil
+			var found *lockedTask
+
+			if len(rows) > 0 {
+				found = &lockedTask{status: rows[0].Status, attempt: rows[0].Attempt, worker: rows[0].WorkerID}
+			}
+
+			op.err = refusal(opts.TaskID, finalWrite(opts), opts.Attempt, reportWorker(opts), found)
+
+			return nil
+		}
+
+		op.events = slices.DeleteFunc(op.events, func(e *AppendedEvent) bool { return e.missing })
+
+		return nil
+	}
+
+	return op, nil
+}
+
+// refusal is a guard in SQL's verdict, as the guard in Go (taskRules) would give it on the row the
+// statement found (nil: none).
+func refusal(id uuid.UUID, write taskWrite, attempt *int32, worker *uuid.UUID, found *lockedTask) error {
+	s := &lockedRows{tasks: map[uuid.UUID]*lockedTask{}}
+
+	if found != nil {
+		s.tasks[id] = found
+	}
+
+	if err := s.assignedTo(id, worker); err != nil {
+		return err
+	}
+
+	if err := s.task(id, write, attempt); err != nil {
+		return err
+	}
+
+	return refused(codeTaskNotActive, "task %s was not written", id)
 }
 
 // queueFinal queues the task's final event and its projections, on rows the batch has locked:
@@ -230,13 +385,17 @@ func (r *viewController) retryOp(ctx context.Context, place Placement, opts Fina
 		opts.ErrorMessage = &msg
 	}
 
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{opts.TaskID}, durables: []uuid.UUID{opts.TaskID}}}
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{opts.TaskID}}}
 
 	var started bool
 
 	op.guard = func(s *lockedRows) error {
 		t, ok := s.tasks[opts.TaskID]
 		started = opts.StartedAt != nil && ok && t.status == sqlcv2.V2RunActiveStatusASSIGNED
+
+		if err := s.assignedTo(opts.TaskID, reportWorker(opts)); err != nil {
+			return err
+		}
 
 		return s.task(opts.TaskID, taskRetry, &attempt)
 	}
@@ -295,36 +454,75 @@ func (r *viewController) failOp(ctx context.Context, tenantID uuid.UUID, place P
 	return op, entry, false, err
 }
 
-// startOp writes a worker's start report: TASK_STARTED, once, while the task is assigned. A start
-// that is reported twice, or carried by a later request after it was written, adds nothing.
-func (r *viewController) startOp(ctx context.Context, place Placement, taskID uuid.UUID, attempt *int32, at time.Time) *writeOp {
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}, dagSteps: []uuid.UUID{taskID}, durables: []uuid.UUID{taskID}}}
+// startOp writes a worker's start report: TASK_STARTED, once, while the task is assigned, checked
+// and written by one statement (StartTaskGuarded). A start that is reported twice, or carried by a later request
+// after it was written, adds nothing.
+func (r *viewController) startOp(ctx context.Context, place Placement, taskID uuid.UUID, attempt *int32, worker *uuid.UUID, at time.Time) *writeOp {
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}, dagSteps: []uuid.UUID{taskID}}}
 
-	var started bool
+	var (
+		event *AppendedEvent
+		row   *sqlcv2.StartTaskGuardedRow
+	)
 
-	op.guard = func(s *lockedRows) error {
-		t, ok := s.tasks[taskID]
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		payload, err := Frame(ReportHeader{Attempt: attempt, At: at}, nil)
 
-		if ok && t.status == sqlcv2.V2RunActiveStatusRUNNING && (attempt == nil || t.attempt == *attempt) {
-			// already started on this attempt
-			return nil
-		}
-
-		if err := s.task(taskID, taskStart, attempt); err != nil {
+		if err != nil {
 			return err
 		}
 
-		started = true
+		p.takeTransactionID()
+
+		event = newAppendedEvent(place, taskID, EventKindTaskStarted, payload)
+		res := r.queries.StartTaskGuarded(ctx, p.GenericChunk(place.ChunkID), []sqlcv2.StartTaskGuardedParams{{
+			ID:                taskID,
+			TenantID:          w.tenantID,
+			Attempt:           nullInt4(attempt),
+			WorkerID:          worker,
+			TenantNamespaceID: place.TenantNamespaceID,
+			Kind:              int16(EventKindTaskStarted),
+			Payload:           payload,
+			StartedAt:         pgtype.Timestamptz{Time: at, Valid: true},
+			ChunkID:           place.ChunkID,
+		}})
+		event.guarded = func(e *AppendedEvent) (bool, error) {
+			err := readMany(res.Query, func(r *sqlcv2.StartTaskGuardedRow) { row = r })
+
+			if row == nil || row.EventID == 0 {
+				return false, err
+			}
+
+			e.ID, e.InsertedAt = row.EventID, row.InsertedAt.Time
+
+			return true, err
+		}
+		w.events = append(w.events, event)
 
 		return nil
 	}
 
-	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		if !started {
+	op.read = func() error {
+		if !event.missing {
 			return nil
 		}
 
-		return r.queueTaskStarted(ctx, p, w, place, taskID, attempt, at)
+		op.events = nil
+
+		if row != nil && row.Status == sqlcv2.V2RunActiveStatusRUNNING && (attempt == nil || row.Attempt == *attempt) && (worker == nil || (row.WorkerID != nil && *row.WorkerID == *worker)) {
+			// already started on this attempt, by this worker
+			return nil
+		}
+
+		var found *lockedTask
+
+		if row != nil {
+			found = &lockedTask{status: row.Status, attempt: row.Attempt, worker: row.WorkerID}
+		}
+
+		op.err = refusal(taskID, taskStart, attempt, worker, found)
+
+		return nil
 	}
 
 	return op
@@ -355,7 +553,7 @@ func (r *viewController) queueTaskStarted(ctx context.Context, p *Pipeline, w *w
 // refreshTimeoutOp moves the deadline of the task's running attempt on by increment; timeoutAt is
 // the new deadline once the batch has run, nil when the attempt has none.
 func (r *viewController) refreshTimeoutOp(ctx context.Context, place Placement, taskID uuid.UUID, attempt int32, increment time.Duration) (*writeOp, **time.Time) {
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}, durables: []uuid.UUID{taskID}}}
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}}}
 	timeoutAt := new(*time.Time)
 
 	op.guard = func(s *lockedRows) error {

@@ -14,6 +14,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+	"github.com/hatchet-dev/hatchet/pkg/scheduling/dheap"
 	"github.com/hatchet-dev/hatchet/pkg/scheduling/v1/concurrency"
 )
 
@@ -75,6 +76,7 @@ type scheduler struct {
 
 	ackTimeout       time.Duration
 	heartbeatTimeout time.Duration
+	heapArity        int
 	maxReassignments int32
 }
 
@@ -198,7 +200,7 @@ type waitTable struct {
 	// byTask are the held waits, by task then node: every wait on a user event, and the sleeps due
 	// before until, which is kept horizon ahead of now (zero horizon: every sleep)
 	byTask  map[uuid.UUID]map[int64]*wait
-	timers  timers
+	timers  dheap.Heap[timer]
 	until   time.Time
 	horizon time.Duration
 	// ready are the satisfied waits whose DURABLE_ENTRY_SATISFIED has not been read back
@@ -255,15 +257,13 @@ type waitRow struct {
 	lastEventID  int64
 }
 
-// timer is a sleep condition's deadline; one whose wait is gone is skipped when it fires.
+// timer is a sleep condition's deadline; one whose wait is gone is skipped when it fires. The
+// deadline is in unix nanoseconds, which keeps the heap's elements small and quick to compare.
 type timer struct {
-	until     time.Time
+	at        int64
 	key       waitKey
-	condition int
+	condition int32
 }
-
-// timers is a min-heap of timers by deadline.
-type timers []timer
 
 // groupKey is one concurrency group: a key of a strategy.
 type groupKey struct {
@@ -317,6 +317,8 @@ type picker struct {
 	// at, which holds until a slot is taken
 	taken  int
 	openAt map[string]int
+	// heapArity is the arity of the heaps (dheap)
+	heapArity int
 }
 
 // demand is what decides how a task that is not sticky ranks the workers: its action, slot type
@@ -331,14 +333,14 @@ type demand struct {
 // labels' rank of them, then free slots of one type, then position in id order.
 type workerHeap struct {
 	slotType string
-	entries  []heapEntry
+	entries  dheap.Heap[heapEntry]
 }
 
 type heapEntry struct {
 	w    *worker
 	rank int
 	// pos is the worker's position in id order; room its free slots when last looked at
-	pos  int
+	pos  int32
 	room int32
 }
 
@@ -383,6 +385,8 @@ type PoolOpts struct {
 	TailInterval time.Duration
 	// TailPage is how many rows one tail read returns at most.
 	TailPage int32
+	// HeapArity is the arity of the scheduler's heaps (dheap); below 2 is dheap.DefaultArity.
+	HeapArity int
 }
 
 // SchedulingPool owns this process's share of the v2 partitions and runs one partitionManager per

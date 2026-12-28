@@ -16,40 +16,36 @@ func mkSlot(taskId int64, priority int32, insertedAt, timeoutAt time.Time) slot 
 	}
 }
 
-// checkConsistent asserts the cross-queue invariant: a task is present in the
-// priority queue iff it is present in the timeout queue, and every index map
-// entry points at the slot it claims to.
+// checkConsistent asserts the index's invariants: every live slot has an entry equal to it in the
+// priority queue (and one with its timeout in the timeout queue), and stale entries never outnumber
+// the live slots by more than the compaction slack.
 func checkConsistent(t *testing.T, q *inMemorySlotIndex) {
 	t.Helper()
 
-	if len(q.byTaskID) != q.priorityQueue.len() {
-		t.Fatalf("index map size %d != priority heap size %d", len(q.byTaskID), q.priorityQueue.len())
+	prio := map[slot]bool{}
+	for i := range q.priorityQueue.Len() {
+		prio[q.priorityQueue.At(i)] = true
 	}
 
-	tracking := q.timedOutQueue != nil
-	if tracking && q.timedOutQueue.len() != q.priorityQueue.len() {
-		t.Fatalf("timeout heap size %d != priority heap size %d", q.timedOutQueue.len(), q.priorityQueue.len())
+	timeouts := map[timeoutEntry]bool{}
+	for i := range q.timedOutQueue.Len() {
+		timeouts[q.timedOutQueue.At(i)] = true
 	}
 
-	for id := range q.byTaskID {
-		i, ok := q.priorityIndex(id)
-		if !ok {
-			t.Fatalf("taskId %d has no priority-queue index", id)
+	for id, s := range q.live {
+		if s.taskId != id {
+			t.Fatalf("live[%d] holds taskId %d", id, s.taskId)
 		}
-		if q.priorityQueue.values[i].taskId != id {
-			t.Fatalf("priority index: key %d -> index %d holds taskId %d", id, i, q.priorityQueue.values[i].taskId)
+		if !prio[s] {
+			t.Fatalf("live slot %+v has no priority-queue entry", s)
 		}
+		if q.trackTimeouts && !timeouts[timeoutEntry{taskId: id, timeoutAtMs: s.scheduleTimeoutAtMs}] {
+			t.Fatalf("live slot %+v has no timeout-queue entry", s)
+		}
+	}
 
-		if !tracking {
-			continue
-		}
-		j, ok := q.timeoutIndex(id)
-		if !ok {
-			t.Fatalf("taskId %d in priority queue but missing timeout-queue index", id)
-		}
-		if q.timedOutQueue.values[j].taskId != id {
-			t.Fatalf("timeout index: key %d -> index %d holds taskId %d", id, j, q.timedOutQueue.values[j].taskId)
-		}
+	if bound := 2*len(q.live) + 32; q.priorityQueue.Len() > bound || q.timedOutQueue.Len() > bound {
+		t.Fatalf("heaps of %d and %d entries for %d live slots", q.priorityQueue.Len(), q.timedOutQueue.Len(), len(q.live))
 	}
 }
 

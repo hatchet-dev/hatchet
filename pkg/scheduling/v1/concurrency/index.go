@@ -3,38 +3,44 @@ package concurrency
 import (
 	"cmp"
 	"time"
+
+	"github.com/hatchet-dev/hatchet/pkg/scheduling/dheap"
 )
 
 // timeoutEntry is the timeout queue's element: just the key (taskId) and the schedule timeout it is
-// ordered by. The full slot lives in the priority queue; popTimedOut fetches it from there, so the
-// timeout heap stays small (16 bytes/entry vs a full slot copy).
+// ordered by. The full slot lives in the live map, so the timeout heap stays small.
 type timeoutEntry struct {
 	taskId      int64
 	timeoutAtMs int64
 }
 
-// slotLocation tracks a task's position in both heaps in a single map entry. Indices are stored
-// 1-based so the zero value means "absent from that heap" - this disambiguates a genuine index 0
-// from a missing entry, and lets us drop the map entry exactly when the task leaves both heaps.
-// Indices are int32 rather than int to keep the map value at 8 bytes instead of 16.
-type slotLocation struct {
-	priIdx int32 // 1-based index into priorityQueue.values; 0 = absent
-	toIdx  int32 // 1-based index into timedOutQueue.values; 0 = absent (always 0 when timeouts untracked)
-}
-
-// inMemorySlotIndex indexes concurrency slots using an indexed heap and a map for quick lookups.
+// inMemorySlotIndex indexes concurrency slots: live holds each task's slot, and the heaps order
+// them. A slot leaves live at once and its heap entries lazily: an entry counts only while live
+// holds that same slot for its task, so a deleted or replaced slot's entries are dropped when they
+// reach the top, or when the heap is rebuilt because they outnumber the live ones. The heaps never
+// tell the map where an entry moved, so a sift touches only the heap's own memory.
 // begin opens an undo scope: rollback reverses every write made since, and commit discards the log.
 // A nil *inMemorySlotIndex is an empty index for everything but insert and the undo log.
 // important: inMemorySlotIndex is NOT concurrency safe; callers must ensure appropriate synchronization.
 type inMemorySlotIndex struct {
-	priorityQueue *heap[slot]
+	priorityQueue dheap.Heap[slot]
 
-	// note: this can be nil, for example if the index doesn't need to support scheduling timeouts
-	timedOutQueue *heap[timeoutEntry] // separate heap ordered by schedule timeout for efficient timeout queries
+	// timedOutQueue orders the slots by schedule timeout; only when trackTimeouts
+	timedOutQueue dheap.Heap[timeoutEntry]
+	trackTimeouts bool
 
-	// byTaskID maps a taskId to its position in each heap. Shared across both heaps to avoid a second
-	// map's key storage and bucket overhead.
-	byTaskID map[int64]slotLocation
+	live map[int64]slot
+
+	// journal is the undo log of membership changes made since begin, while recording
+	journal   []undoEntry[slot]
+	recording bool
+}
+
+// undoEntry records a single membership change so it can be reversed. added=true means a value was
+// inserted (undo: remove it); added=false means a value was removed (undo: re-insert it).
+type undoEntry[T any] struct {
+	value T
+	added bool
 }
 
 // priorityCompare is the default slot ordering, shared by GROUP_ROUND_ROBIN and CANCEL_NEWEST:
@@ -83,59 +89,78 @@ func reverseCompare(c func(a, b slot) int) func(a, b slot) int {
 	return func(a, b slot) int { return c(b, a) }
 }
 
-// newInMemorySlotIndex builds an index ordered by priorityCompare. Use newInMemorySlotIndexWithCompare
-// to supply a different ordering (e.g. the reversed comparator for a running index).
-func newInMemorySlotIndex(trackTimeouts bool) *inMemorySlotIndex {
-	return newInMemorySlotIndexWithCompare(trackTimeouts, priorityCompare)
+// slotOrder is how an index orders its slots: by compare, in heaps of the given arity (dheap).
+type slotOrder struct {
+	compare func(a, b slot) int
+	arity   int
 }
 
-func newInMemorySlotIndexWithCompare(trackTimeouts bool, compare func(a, b slot) int) *inMemorySlotIndex {
+// newInMemorySlotIndex builds an index ordered by priorityCompare in heaps of the default arity.
+// Use newSlotIndex to supply a different ordering (e.g. the reversed comparator for a running index).
+func newInMemorySlotIndex(trackTimeouts bool) *inMemorySlotIndex {
+	return newSlotIndex(trackTimeouts, slotOrder{compare: priorityCompare})
+}
+
+func newSlotIndex(trackTimeouts bool, order slotOrder) *inMemorySlotIndex {
 	q := &inMemorySlotIndex{
-		byTaskID: make(map[int64]slotLocation),
+		priorityQueue: dheap.New(order.arity, order.compare, nil),
+		trackTimeouts: trackTimeouts,
+		live:          make(map[int64]slot),
 	}
-
-	prioritySetIndex := func(s slot, i int) {
-		q.setPriorityIndex(s.taskId, i)
-	}
-
-	priorityGetIndex := func(s slot) (int, bool) {
-		return q.priorityIndex(s.taskId)
-	}
-
-	q.priorityQueue = newHeap(compare, prioritySetIndex, priorityGetIndex)
 
 	if trackTimeouts {
-		// ordering: earliest timeout first, then lower taskId.
-		timedOutCompare := func(a, b timeoutEntry) int {
-			if a.timeoutAtMs != b.timeoutAtMs {
-				return cmp.Compare(a.timeoutAtMs, b.timeoutAtMs)
-			}
-			return cmp.Compare(a.taskId, b.taskId)
-		}
-
-		timedOutSetIndex := func(e timeoutEntry, i int) {
-			q.setTimeoutIndex(e.taskId, i)
-		}
-
-		timedOutGetIndex := func(e timeoutEntry) (int, bool) {
-			return q.timeoutIndex(e.taskId)
-		}
-
-		q.timedOutQueue = newHeap(timedOutCompare, timedOutSetIndex, timedOutGetIndex)
+		q.timedOutQueue = dheap.New(order.arity, timedOutCompare, nil)
 	}
 
 	return q
 }
 
-func (q *inMemorySlotIndex) insert(s slot) {
-	// drop any existing entry for this task so re-inserts (e.g. retries) don't duplicate.
-	q.removeFromPriority(s.taskId)
-	q.removeFromTimedOut(s.taskId)
-
-	q.priorityQueue.insert(s)
-	if q.timedOutQueue != nil {
-		q.timedOutQueue.insert(timeoutEntry{taskId: s.taskId, timeoutAtMs: s.scheduleTimeoutAtMs})
+// timedOutCompare orders the timeout queue: earliest timeout first, then lower taskId.
+func timedOutCompare(a, b timeoutEntry) int {
+	if a.timeoutAtMs != b.timeoutAtMs {
+		return cmp.Compare(a.timeoutAtMs, b.timeoutAtMs)
 	}
+	return cmp.Compare(a.taskId, b.taskId)
+}
+
+// insert adds the slot, replacing the task's slot if it had one (e.g. a retry).
+func (q *inMemorySlotIndex) insert(s slot) {
+	old, ok := q.live[s.taskId]
+
+	if ok && old == s {
+		return
+	}
+
+	q.live[s.taskId] = s
+	q.push(s)
+
+	if ok {
+		q.record(old, false)
+		q.compact()
+	}
+
+	q.record(s, true)
+}
+
+func (q *inMemorySlotIndex) push(s slot) {
+	q.priorityQueue.Push(s)
+
+	if q.trackTimeouts {
+		q.timedOutQueue.Push(timeoutEntry{taskId: s.taskId, timeoutAtMs: s.scheduleTimeoutAtMs})
+	}
+}
+
+func (q *inMemorySlotIndex) record(s slot, added bool) {
+	if q.recording {
+		q.journal = append(q.journal, undoEntry[slot]{value: s, added: added})
+	}
+}
+
+// remove takes the task's live slot out; its heap entries go stale.
+func (q *inMemorySlotIndex) remove(s slot) {
+	delete(q.live, s.taskId)
+	q.record(s, false)
+	q.compact()
 }
 
 func (q *inMemorySlotIndex) delete(taskId int64) (slot, bool) {
@@ -143,14 +168,13 @@ func (q *inMemorySlotIndex) delete(taskId int64) (slot, bool) {
 		return slot{}, false
 	}
 
-	i, ok := q.priorityIndex(taskId)
-	if !ok {
-		return slot{}, false
+	s, ok := q.live[taskId]
+
+	if ok {
+		q.remove(s)
 	}
-	s := q.priorityQueue.values[i]
-	q.priorityQueue.delete(i)
-	q.removeFromTimedOut(taskId)
-	return s, true
+
+	return s, ok
 }
 
 func (q *inMemorySlotIndex) get(taskId int64) (slot, bool) {
@@ -158,46 +182,87 @@ func (q *inMemorySlotIndex) get(taskId int64) (slot, bool) {
 		return slot{}, false
 	}
 
-	i, ok := q.priorityIndex(taskId)
-	if !ok {
-		return slot{}, false
+	s, ok := q.live[taskId]
+
+	return s, ok
+}
+
+// isLive: the entry is the task's current slot. Two entries of one task that are equal are one
+// slot, and whichever is reached first takes it out of live.
+func (q *inMemorySlotIndex) isLive(s slot) bool {
+	cur, ok := q.live[s.taskId]
+
+	return ok && cur == s
+}
+
+// top drops the stale entries at the top of the priority queue and returns the first live one.
+func (q *inMemorySlotIndex) top() (slot, bool) {
+	for {
+		s, ok := q.priorityQueue.Peek()
+
+		if !ok || q.isLive(s) {
+			return s, ok
+		}
+
+		q.priorityQueue.Pop()
 	}
-	return q.priorityQueue.values[i], true
 }
 
 func (q *inMemorySlotIndex) popTimedOut(now time.Time) []slot {
-	if q == nil || q.timedOutQueue == nil {
+	if q == nil || !q.trackTimeouts {
 		return nil
 	}
 
 	nowMs := now.UnixMilli()
 
 	var timedOut []slot
+
 	for {
-		e, ok := q.timedOutQueue.peek()
-		if !ok || e.timeoutAtMs > nowMs {
+		e, ok := q.timedOutQueue.Peek()
+
+		if !ok {
 			break
 		}
-		q.timedOutQueue.takeMin()
-		// the full slot lives in the priority queue; fetch it before removing so callers get the
-		// complete slot (taskInsertedAt, retryCount) they need to cancel it downstream.
-		if i, ok := q.priorityIndex(e.taskId); ok {
-			timedOut = append(timedOut, q.priorityQueue.values[i])
-			q.priorityQueue.delete(i)
+
+		s, live := q.live[e.taskId]
+
+		if !live || s.scheduleTimeoutAtMs != e.timeoutAtMs {
+			q.timedOutQueue.Pop()
+			continue
 		}
+
+		if e.timeoutAtMs > nowMs {
+			break
+		}
+
+		q.timedOutQueue.Pop()
+		timedOut = append(timedOut, s)
+		q.remove(s)
 	}
+
 	return timedOut
 }
 
+// pop removes and returns the n smallest slots, in ascending order; fewer if the index holds fewer.
 func (q *inMemorySlotIndex) pop(n int) []slot {
-	if q == nil {
+	if q == nil || n <= 0 {
 		return nil
 	}
 
-	popped := q.priorityQueue.pop(n)
-	for _, s := range popped {
-		q.removeFromTimedOut(s.taskId)
+	popped := make([]slot, 0, min(n, q.len()))
+
+	for len(popped) < n {
+		s, ok := q.top()
+
+		if !ok {
+			break
+		}
+
+		q.priorityQueue.Pop()
+		popped = append(popped, s)
+		q.remove(s)
 	}
+
 	return popped
 }
 
@@ -208,7 +273,7 @@ func (q *inMemorySlotIndex) peek() (slot, bool) {
 		return slot{}, false
 	}
 
-	return q.priorityQueue.peek()
+	return q.top()
 }
 
 func (q *inMemorySlotIndex) len() int {
@@ -216,85 +281,68 @@ func (q *inMemorySlotIndex) len() int {
 		return 0
 	}
 
-	return q.priorityQueue.len()
+	return len(q.live)
 }
 
+// compact rebuilds a heap once its stale entries outnumber the live ones, which bounds both heaps
+// at about twice the live slots. A rebuild is linear, so it costs O(1) per removal over time.
+func (q *inMemorySlotIndex) compact() {
+	const slack = 32
+
+	if q.priorityQueue.Len() > 2*len(q.live)+slack {
+		vs := make([]slot, 0, len(q.live))
+
+		for _, s := range q.live {
+			vs = append(vs, s)
+		}
+
+		q.priorityQueue.Init(vs)
+	}
+
+	if q.trackTimeouts && q.timedOutQueue.Len() > 2*len(q.live)+slack {
+		es := make([]timeoutEntry, 0, len(q.live))
+
+		for _, s := range q.live {
+			es = append(es, timeoutEntry{taskId: s.taskId, timeoutAtMs: s.scheduleTimeoutAtMs})
+		}
+
+		q.timedOutQueue.Init(es)
+	}
+}
+
+// begin opens an undo scope. Writes from here on record their inverse until commit (discard the
+// log) or rollback (apply it). Outside a scope writes record nothing.
 func (q *inMemorySlotIndex) begin() {
-	q.priorityQueue.begin()
-	if q.timedOutQueue != nil {
-		q.timedOutQueue.begin()
-	}
+	q.journal = q.journal[:0]
+	q.recording = true
 }
 
+// commit closes the undo scope and discards the journal. Releasing the journal keeps one large
+// batch from pinning its capacity for the life of the index.
 func (q *inMemorySlotIndex) commit() {
-	q.priorityQueue.commit()
-	if q.timedOutQueue != nil {
-		q.timedOutQueue.commit()
-	}
+	q.journal = nil
+	q.recording = false
 }
 
+// rollback closes the undo scope and reverses every recorded change in LIFO order, restoring the
+// slots the index held at begin. An undone insert leaves a stale entry; an undone removal pushes
+// the slot again, next to a stale copy that is equal to it and so counts as the same slot.
 func (q *inMemorySlotIndex) rollback() {
-	q.priorityQueue.rollback()
-	if q.timedOutQueue != nil {
-		q.timedOutQueue.rollback()
-	}
-}
+	q.recording = false
 
-// removeFromPriority removes the task from the priority queue if present.
-func (q *inMemorySlotIndex) removeFromPriority(taskId int64) {
-	if i, ok := q.priorityIndex(taskId); ok {
-		q.priorityQueue.delete(i)
-	}
-}
+	for i := len(q.journal) - 1; i >= 0; i-- {
+		e := q.journal[i]
 
-// removeFromTimedOut removes the task from the timeout queue if present.
-func (q *inMemorySlotIndex) removeFromTimedOut(taskId int64) {
-	if q.timedOutQueue == nil {
-		return
+		if e.added {
+			if q.isLive(e.value) {
+				delete(q.live, e.value.taskId)
+			}
+		} else {
+			q.live[e.value.taskId] = e.value
+			q.push(e.value)
+		}
 	}
-	if i, ok := q.timeoutIndex(taskId); ok {
-		q.timedOutQueue.delete(i)
-	}
-}
 
-// priorityIndex returns the task's index in the priority queue, or ok=false if absent.
-func (q *inMemorySlotIndex) priorityIndex(taskId int64) (int, bool) {
-	loc, ok := q.byTaskID[taskId]
-	if !ok || loc.priIdx == 0 {
-		return 0, false
-	}
-	return int(loc.priIdx) - 1, true
-}
-
-// timeoutIndex returns the task's index in the timeout queue, or ok=false if absent.
-func (q *inMemorySlotIndex) timeoutIndex(taskId int64) (int, bool) {
-	loc, ok := q.byTaskID[taskId]
-	if !ok || loc.toIdx == 0 {
-		return 0, false
-	}
-	return int(loc.toIdx) - 1, true
-}
-
-// setPriorityIndex records (i>=0) or clears (i<0) the task's priority-queue index, dropping the map
-// entry once the task is absent from both heaps.
-func (q *inMemorySlotIndex) setPriorityIndex(taskId int64, i int) {
-	loc := q.byTaskID[taskId]
-	loc.priIdx = int32(i + 1) //nolint:gosec // i<0 -> 0 (absent); a heap never holds 2^31 slots
-	if loc.priIdx == 0 && loc.toIdx == 0 {
-		delete(q.byTaskID, taskId)
-		return
-	}
-	q.byTaskID[taskId] = loc
-}
-
-// setTimeoutIndex records (i>=0) or clears (i<0) the task's timeout-queue index, dropping the map
-// entry once the task is absent from both heaps.
-func (q *inMemorySlotIndex) setTimeoutIndex(taskId int64, i int) {
-	loc := q.byTaskID[taskId]
-	loc.toIdx = int32(i + 1) //nolint:gosec // i<0 -> 0 (absent); a heap never holds 2^31 slots
-	if loc.priIdx == 0 && loc.toIdx == 0 {
-		delete(q.byTaskID, taskId)
-		return
-	}
-	q.byTaskID[taskId] = loc
+	q.journal = nil
+	q.compact()
 }

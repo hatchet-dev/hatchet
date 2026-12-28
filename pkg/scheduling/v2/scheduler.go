@@ -31,6 +31,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		tenantNamespaceID: tenantNamespaceID,
 		ackTimeout:        opts.AckTimeout,
 		heartbeatTimeout:  opts.HeartbeatTimeout,
+		heapArity:         opts.HeapArity,
 		maxReassignments:  opts.MaxReassignments,
 		tasks:             make(map[uuid.UUID]*task),
 		assigned:          make(map[uuid.UUID]*task),
@@ -47,7 +48,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		bySlot:            make(map[int64]*task),
 		rateLimits:        make(map[string]*rateLimit),
 		pauses:            make(map[uuid.UUID]versionPause),
-		waits:             newWaitTable(opts.WaitHorizon),
+		waits:             newWaitTable(opts.WaitHorizon, opts.HeapArity),
 	}
 }
 
