@@ -5,7 +5,6 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import TYPE_CHECKING, Any, Generic, ParamSpec, TypeVar, cast, overload
 
 from pydantic import BaseModel, TypeAdapter
@@ -13,7 +12,6 @@ from typing_extensions import deprecated
 
 from hatchet_sdk.clients.listeners.durable_event_listener import (
     DurableEventListener,
-    DurableTaskEventLogEntryResult,
     DurableTaskEventMemoAck,
     DurableTaskEventRunAck,
     DurableTaskEventWaitForAck,
@@ -40,12 +38,7 @@ from hatchet_sdk.encryption import (
     decrypt_run_output,
     validate_payload,
 )
-from hatchet_sdk.exceptions import (
-    CancelledRunError,
-    FailedTaskRunExceptionGroup,
-    NonRetryableError,
-    TaskRunError,
-)
+from hatchet_sdk.exceptions import NonRetryableError, TaskRunError
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.action import BatchEventItem
 from hatchet_sdk.runnables.types import (
@@ -946,7 +939,6 @@ class DurableContext(Context):
         node_id: int,
         branch_id: int,
         workflow_name: str,
-        consumed_callback: asyncio.Future[DurableTaskEventLogEntryResult] | None = None,
     ) -> dict[str, Any]:
         listener = self._durable_listener
 
@@ -956,15 +948,11 @@ class DurableContext(Context):
             action_key=self._action.key,
             eviction_manager=self._durable_eviction_manager,
         ):
-            result = await (
-                listener.wait_for_consumed_callback(consumed_callback)
-                if consumed_callback is not None
-                else listener.wait_for_callback(
-                    durable_task_external_id=self._task_run_external_id,
-                    node_id=node_id,
-                    branch_id=branch_id,
-                    invocation_count=self.invocation_count,
-                )
+            result = await listener.wait_for_callback(
+                durable_task_external_id=self._task_run_external_id,
+                node_id=node_id,
+                branch_id=branch_id,
+                invocation_count=self.invocation_count,
             )
 
         if result.is_failure:
@@ -974,66 +962,15 @@ class DurableContext(Context):
             result.payload or {}, self._admin_client.config.payload_encryptor
         )
 
-    async def _aio_ref_result_for_spawned_child(
-        self,
-        child: DurableSpawnResult,
-        consumed_callback: asyncio.Future[DurableTaskEventLogEntryResult],
-        task_names: list[str],
-    ) -> dict[str, Any]:
-        workflow_run_id = child.workflow_run_external_id
-
-        try:
-            output = await self._aio_result_for_spawned_child(
-                node_id=child.node_id,
-                branch_id=child.branch_id,
-                workflow_name=child.workflow_name,
-                consumed_callback=consumed_callback,
-            )
-        except TaskRunError as e:
-            ## the event log records a cancelled child as a failure
-            details = await asyncio.to_thread(
-                self._admin_client.get_details, workflow_run_id
-            )
-
-            if details.status == "CANCELLED":
-                raise CancelledRunError(workflow_run_id) from None
-
-            raise FailedTaskRunExceptionGroup(
-                f"Workflow run {workflow_run_id} failed.", [e]
-            ) from None
-
-        if not output:
-            return output
-
-        ## the names aren't known for a stub workflow
-        if not task_names:
-            details = await asyncio.to_thread(
-                self._admin_client.get_details, workflow_run_id
-            )
-            task_names = list(details.task_runs)
-
-        ## the event log stores the output of a single-task run without the task's name
-        return {task_names[0]: output} if len(task_names) == 1 else output
-
-    def _ref_for_unawaited_child(
-        self, child: DurableSpawnResult, task_names: list[str]
-    ) -> WorkflowRunRef:
-        consumed_callback = self._durable_listener.consume_callback_without_blocking(
+    def _ref_for_unawaited_child(self, child: DurableSpawnResult) -> WorkflowRunRef:
+        self._durable_listener.consume_callback_without_blocking(
             durable_task_external_id=self._task_run_external_id,
             invocation_count=self.invocation_count,
             branch_id=child.branch_id,
             node_id=child.node_id,
         )
 
-        return self._admin_client.get_workflow_run(
-            child.workflow_run_external_id,
-            get_durable_result=partial(
-                self._aio_ref_result_for_spawned_child,
-                child=child,
-                consumed_callback=consumed_callback,
-                task_names=task_names,
-            ),
-        )
+        return self._admin_client.get_workflow_run(child.workflow_run_external_id)
 
     async def _ensure_stream_started(self) -> None:
         await self._durable_listener.ensure_started(self._action.worker_id)
@@ -1083,7 +1020,7 @@ class DurableContext(Context):
         if not isinstance(ack, DurableTaskEventMemoAck):
             raise TypeError(f"Expected memo ack, got {type(ack).__name__}")
 
-        _ = listener.consume_callback_without_blocking(
+        listener.consume_callback_without_blocking(
             durable_task_external_id=run_external_id,
             invocation_count=self.invocation_count,
             branch_id=ack.branch_id,

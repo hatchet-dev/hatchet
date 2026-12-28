@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Durable tasks no longer get stuck when a child started with `wait_for_result=False` finishes before a later durable wait does.
-- In a durable task, `ref.aio_result()` now reads the child's result from the durable event log, so it returns the same result when the durable task is replayed, even if the child was replayed in the meantime. The blocking `ref.result()` still returns the child's latest result.
 
 ## [2.3.0] - 2026-12-24
 
