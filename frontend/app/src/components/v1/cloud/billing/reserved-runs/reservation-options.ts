@@ -9,15 +9,11 @@ import type {
   OrganizationReservation,
   ReservationPlan,
   ReservationPreview,
-  SubscriptionPlan,
-  SubscriptionPlanFeature,
   SubscriptionPlanFeatureOverage,
+  UsageRates,
 } from '@/lib/api/generated/control-plane/data-contracts';
 
 export const PAYG_OPTION_ID = 'payg';
-
-const RUNS_FEATURE = 'task_runs';
-const EVENTS_FEATURE = 'events';
 
 export function optionIdForRuns(reservedRuns: number): string {
   return reservedRuns === 0 ? PAYG_OPTION_ID : `reserved_${reservedRuns}`;
@@ -36,15 +32,6 @@ function overageCents(used: number, included: number, centsPerM: number) {
   return (Math.max(0, used - included) / 1_000_000) * centsPerM;
 }
 
-function planFeature(
-  plan: SubscriptionPlan | undefined,
-  featureId: string,
-): SubscriptionPlanFeature | undefined {
-  return plan?.featureGroups
-    ?.flatMap((group) => group.features)
-    .find((feature) => feature.featureId === featureId);
-}
-
 function monthlyBaseCents(plan: ReservationPlan): number {
   return plan.interval === 'year'
     ? Math.round(plan.amountCents / 12)
@@ -52,30 +39,26 @@ function monthlyBaseCents(plan: ReservationPlan): number {
 }
 
 export function buildReservationOptions(
-  payAsYouGo: SubscriptionPlan | undefined,
+  payAsYouGo: UsageRates,
   reservations: ReservationPlan[],
   usage: UsagePeriod,
 ): ReservationOption[] {
-  const options: ReservationOption[] = [];
-
-  if (payAsYouGo) {
-    const runs = planFeature(payAsYouGo, RUNS_FEATURE);
-    const events = planFeature(payAsYouGo, EVENTS_FEATURE);
-    const runRateCents = centsPerMillion(runs?.overage);
-    const eventRateCents = centsPerMillion(events?.overage);
-    const estimate = Math.round(
-      overageCents(usage.runs, runs?.includedUsage ?? 0, runRateCents) +
-        overageCents(usage.events, events?.includedUsage ?? 0, eventRateCents),
-    );
-    options.push({
+  const runRateCents = centsPerMillion(payAsYouGo.runOverage);
+  const eventRateCents = centsPerMillion(payAsYouGo.eventOverage);
+  const estimate = Math.round(
+    overageCents(usage.runs, payAsYouGo.includedRuns, runRateCents) +
+      overageCents(usage.events, payAsYouGo.includedEvents, eventRateCents),
+  );
+  const options: ReservationOption[] = [
+    {
       id: PAYG_OPTION_ID,
       reservedRuns: 0,
       monthlyBaseCents: { annual: 0, prepaid_annual: 0 },
       runRateCents,
       eventRateCents,
       monthlyEstimateCents: { annual: estimate, prepaid_annual: estimate },
-    });
-  }
+    },
+  ];
 
   const sizes = [...new Set(reservations.map((r) => r.reservedRuns))].sort(
     (a, b) => a - b,

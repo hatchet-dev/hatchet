@@ -4,7 +4,7 @@ import {
 } from '../../../../../lib/api/generated/control-plane/data-contracts';
 import type {
   ReservationPlan,
-  SubscriptionPlan,
+  UsageRates,
 } from '../../../../../lib/api/generated/control-plane/data-contracts';
 import {
   buildReservationOptions,
@@ -22,37 +22,12 @@ const usageBased = (price: number) => ({
   usageModel: 'usage_based',
 });
 
-const payAsYouGo: SubscriptionPlan = {
-  planCode: 'pay-as-you-go',
-  name: 'Pay As You Go',
-  description: '',
-  amountCents: 0,
-  featureGroups: [
-    {
-      name: 'Usage',
-      features: [
-        {
-          featureId: 'task_runs',
-          name: 'Task Runs',
-          featureType: 'metered',
-          included: true,
-          includedUsage: 1_000_000,
-          unlimited: false,
-          overage: usageBased(0.00003),
-        },
-        {
-          featureId: 'events',
-          name: 'External Events',
-          featureType: 'metered',
-          included: true,
-          includedUsage: 1_000_000,
-          unlimited: false,
-          overage: usageBased(0.000005),
-        },
-      ],
-    },
-  ],
-} as SubscriptionPlan;
+const payAsYouGo: UsageRates = {
+  includedRuns: 1_000_000,
+  includedEvents: 1_000_000,
+  runOverage: usageBased(0.00003),
+  eventOverage: usageBased(0.000005),
+};
 
 function reservation(
   reservedRuns: number,

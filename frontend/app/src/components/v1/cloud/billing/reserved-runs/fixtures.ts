@@ -6,6 +6,7 @@ import type {
   ReservationSelection,
   UsagePeriod,
 } from './types';
+import type { ReservationSalesTier } from '@/lib/api/generated/control-plane/data-contracts';
 
 const NOW = new Date('2026-12-16T10:00:00Z');
 
@@ -50,7 +51,10 @@ export const OPTIONS: ReservationOption[] = [
   },
 ];
 
-export { SALES_TIER } from './sales-tier';
+export const SALES_TIER: ReservationSalesTier = {
+  reservedRuns: 400_000_000,
+  fromMonthlyCents: 500_000,
+};
 
 export const RECOMMENDED_ID = 'reserved_40m';
 
@@ -62,7 +66,7 @@ export const COMPLIANCE_ADD_ON: AddOn = {
   description:
     'Record who changed what across your organization, and sign a business associate agreement.',
   priceCents: 50_000,
-  active: false,
+  isActive: false,
 };
 
 function addMonths(date: Date, months: number): string {

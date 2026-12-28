@@ -20,5 +20,5 @@ type Story = StoryObj<typeof meta>;
 export const Available: Story = {};
 
 export const Active: Story = {
-  args: { addOns: [{ ...COMPLIANCE_ADD_ON, active: true }] },
+  args: { addOns: [{ ...COMPLIANCE_ADD_ON, isActive: true }] },
 };

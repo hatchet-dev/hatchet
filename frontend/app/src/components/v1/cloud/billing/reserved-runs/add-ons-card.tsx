@@ -44,7 +44,7 @@ export function AddOnsCard({
                 <span className="text-sm font-medium text-foreground">
                   {addOn.name}
                 </span>
-                {addOn.active ? (
+                {addOn.isActive ? (
                   <Badge variant="successful">Active</Badge>
                 ) : null}
               </div>
@@ -112,7 +112,7 @@ function AddOnAction({
   onAdd: () => void;
   onRemove: () => void;
 }) {
-  if (addOn.active) {
+  if (addOn.isActive) {
     return (
       <Button variant="outline" size="sm" onClick={onRemove} disabled={pending}>
         {pending ? <Spinner /> : 'Remove'}

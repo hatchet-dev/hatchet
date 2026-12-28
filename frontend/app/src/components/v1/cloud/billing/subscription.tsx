@@ -313,7 +313,6 @@ export const Subscription: React.FC<SubscriptionProps> = ({
               <div className="mb-6">
                 <ReservedRunsPlan
                   organizationId={organizationId}
-                  plans={plans}
                   reservation={active?.reservation}
                   periodToDateCents={nextInvoice?.totalCents}
                   currency={nextInvoice?.currency}

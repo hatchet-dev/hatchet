@@ -32,6 +32,7 @@ import { Label } from '@/components/v1/ui/label';
 import { Spinner } from '@/components/v1/ui/loading';
 import { SegmentedControl } from '@/components/v1/ui/segmented-control';
 import { Skeleton } from '@/components/v1/ui/skeleton';
+import type { ReservationSalesTier } from '@/lib/api/generated/control-plane/data-contracts';
 import { RadioGroup, RadioGroupItem } from '@radix-ui/react-radio-group';
 import { useState } from 'react';
 
@@ -58,7 +59,7 @@ export interface ReserveRunsDialogProps {
   prepaidDiscountPercent?: number;
   usage: UsagePeriod;
   usageUnavailable?: boolean;
-  salesTier: { reservedRuns: number; fromMonthlyCents: number };
+  salesTier: ReservationSalesTier;
   quote?: ReservationQuote | null;
   isSubmitting?: boolean;
   errors?: string[];

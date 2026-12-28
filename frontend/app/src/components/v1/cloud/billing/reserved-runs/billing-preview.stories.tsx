@@ -74,7 +74,7 @@ function BillingPreview({
         />
 
         <AddOnsCard
-          addOns={[{ ...COMPLIANCE_ADD_ON, active: addOnActive }]}
+          addOns={[{ ...COMPLIANCE_ADD_ON, isActive: addOnActive }]}
           onAdd={() => setAddOnActive(true)}
           onRemove={() => setAddOnActive(false)}
         />

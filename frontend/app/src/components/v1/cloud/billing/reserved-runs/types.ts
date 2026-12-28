@@ -39,5 +39,5 @@ export interface AddOn {
   name: string;
   description: string;
   priceCents: number;
-  active: boolean;
+  isActive: boolean;
 }

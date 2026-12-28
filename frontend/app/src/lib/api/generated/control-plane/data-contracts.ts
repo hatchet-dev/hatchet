@@ -924,6 +924,10 @@ export interface SubscriptionPlanList {
   freeLimits: SubscriptionPlanFreeLimit[];
   /** Run reservations available on pay-as-you-go. */
   reservations?: ReservationPlan[];
+  /** Included usage and overage rates on pay-as-you-go without a reservation. Set when reservations are listed. */
+  payAsYouGoRates?: UsageRates;
+  /** The smallest reservation offered only through sales. Set when reservations are listed. */
+  reservationSalesTier?: ReservationSalesTier;
 }
 
 export interface UpdateOrganizationSubscriptionRequest {
@@ -1009,6 +1013,34 @@ export interface ReservationPreview {
    * @format date-time
    */
   commitmentEndsAt?: string;
+}
+
+export interface UsageRates {
+  /**
+   * The number of task runs included each month.
+   * @format int64
+   */
+  includedRuns: number;
+  /**
+   * The number of external events included each month.
+   * @format int64
+   */
+  includedEvents: number;
+  runOverage?: SubscriptionPlanFeatureOverage;
+  eventOverage?: SubscriptionPlanFeatureOverage;
+}
+
+export interface ReservationSalesTier {
+  /**
+   * The number of task runs reserved each month.
+   * @format int64
+   */
+  reservedRuns: number;
+  /**
+   * The lowest monthly base price, in cents.
+   * @format int64
+   */
+  fromMonthlyCents: number;
 }
 
 export interface CheckoutURLResponse {
