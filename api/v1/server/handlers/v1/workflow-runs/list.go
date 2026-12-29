@@ -344,6 +344,10 @@ func (t *V1WorkflowRunsService) V1WorkflowRunList(ctx echo.Context, request gen.
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
+	if request.Params.Limit != nil && *request.Params.Limit < 1 {
+		return gen.V1WorkflowRunList400JSONResponse(apierrors.NewAPIErrors("limit must be at least 1")), nil
+	}
+
 	if v1handlers.IsBeforeRetention(request.Params.Since, tenant.DataRetentionPeriod) {
 		t.config.Analytics.Count(ctx.Request().Context(), analytics.WorkflowRun, analytics.List, analytics.Properties{
 			"outside_retention": true,

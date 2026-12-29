@@ -36,6 +36,10 @@ func (t *V1FiltersService) V1FilterList(ctx echo.Context, request gen.V1FilterLi
 		filterLimit = *request.Params.Limit
 	}
 
+	if filterLimit < 1 {
+		return gen.V1FilterList400JSONResponse(apierrors.NewAPIErrors("limit must be at least 1")), nil
+	}
+
 	if request.Params.Offset != nil {
 		filterOffset = *request.Params.Offset
 	}

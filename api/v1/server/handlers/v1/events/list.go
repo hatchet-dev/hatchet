@@ -11,6 +11,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/authz"
 	v1handlers "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1"
+	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v1"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
@@ -27,6 +28,10 @@ func (t *V1EventsService) V1EventList(ctx echo.Context, request gen.V1EventListR
 
 	if request.Params.Limit != nil {
 		limit = *request.Params.Limit
+	}
+
+	if limit < 1 {
+		return gen.V1EventList400JSONResponse(apierrors.NewAPIErrors("limit must be at least 1")), nil
 	}
 
 	if request.Params.Offset != nil {
