@@ -51,6 +51,33 @@ RSpec.describe Hatchet::WorkerRuntime::DurableEventListener do
     end
   end
 
+  describe "#send_event" do
+    it "sends no further event for an invocation whose event was never acknowledged" do
+      listener = build_listener
+      requests = Queue.new
+      listener.instance_variable_set(:@request_queue, requests)
+      event = described_class::MemoEvent.new(memo_key: "key", result: nil)
+
+      first_send = Thread.new do
+        listener.send_event("task1", 1, event)
+      rescue Hatchet::Error => e
+        e
+      end
+      requests.pop
+      listener.send(:fail_pending_acks, Hatchet::Error.new("disconnected"))
+      expect(first_send.value.message).to match(/disconnected/)
+
+      expect { Timeout.timeout(1) { listener.send_event("task1", 1, event) } }
+        .to raise_error(Hatchet::Error, /never acknowledged/)
+      expect(requests).to be_empty
+
+      next_invocation_send = Thread.new { listener.send_event("task1", 2, event) }
+      expect(requests.pop.memo.invocation_count).to eq(2)
+      listener.send(:deliver_event_ack, ["task1", 2], { ack_type: :memo })
+      expect(next_invocation_send.value).to eq({ ack_type: :memo })
+    end
+  end
+
   describe "#cleanup_task_state" do
     it "removes pending state for invocation counts <= the given count" do
       listener = build_listener

@@ -212,6 +212,10 @@ class DurableEventListener:
         self._pending_event_acks: dict[
             PendingEventAck, asyncio.Future[DurableTaskEventAck]
         ] = {}
+        # The engine may have recorded an event whose ack never arrived, so its event log can be
+        # ahead of what the task knows about. Recording anything else in that invocation could
+        # leave a history that no replay can follow.
+        self._invocations_with_unacknowledged_event: set[InvocationKey] = set()
         self._pending_eviction_acks: dict[PendingEvictionAck, asyncio.Future[None]] = {}
         self._pending_callbacks = DurableInvocationCallbackCache[
             asyncio.Future[DurableTaskEventLogEntryResult]
@@ -626,6 +630,7 @@ class DurableEventListener:
                 )
 
             event_key = (error.ref.durable_task_external_id, error.ref.invocation_count)
+            self._invocations_with_unacknowledged_event.discard(event_key)
             if event_key in self._pending_event_acks:
                 error_pending_ack_future = self._pending_event_acks.pop(event_key)
                 if not error_pending_ack_future.done():
@@ -670,8 +675,10 @@ class DurableEventListener:
         key: PendingEventAck,
         future: asyncio.Future[DurableTaskEventAck],
     ) -> DurableTaskEventAck:
+        self._invocations_with_unacknowledged_event.add(key)
+
         try:
-            return await asyncio.wait_for(future, timeout=self._EVENT_ACK_TIMEOUT_S)
+            ack = await asyncio.wait_for(future, timeout=self._EVENT_ACK_TIMEOUT_S)
         except TimeoutError as err:
             if self._pending_event_acks.get(key) is future:
                 self._pending_event_acks.pop(key, None)
@@ -680,6 +687,10 @@ class DurableEventListener:
                 f"for task {key[0]} invocation {key[1]}. The request may have been lost on the "
                 "durable stream; failing the attempt so it can be retried."
             ) from err
+
+        self._invocations_with_unacknowledged_event.discard(key)
+
+        return ack
 
     async def _send_run_children_event(
         self,
@@ -733,6 +744,16 @@ class DurableEventListener:
     ) -> DurableTaskEventAck:
         if self._request_queue is None:
             raise RuntimeError("Client not started")
+
+        if (
+            durable_task_external_id,
+            invocation_count,
+        ) in self._invocations_with_unacknowledged_event:
+            raise RuntimeError(
+                f"Cannot record another durable event for task {durable_task_external_id} "
+                f"invocation {invocation_count}, because an earlier one was never acknowledged "
+                "by the engine. Let the task fail so it can be retried."
+            )
 
         if isinstance(event, RunChildrenEvent):
             return await self._send_run_children_event(
@@ -879,6 +900,12 @@ class DurableEventListener:
         ]
         for ok in stale_received_order_keys:
             del self._highest_received_satisfied_orders[ok]
+
+        self._invocations_with_unacknowledged_event = {
+            key
+            for key in self._invocations_with_unacknowledged_event
+            if key[0] != durable_task_external_id or key[1] > invocation_count
+        }
 
     _EVICTION_ACK_TIMEOUT_S = 30.0
 

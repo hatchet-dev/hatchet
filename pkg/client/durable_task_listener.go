@@ -138,6 +138,10 @@ type DurableTaskListener struct {
 	pendingEventAcksMu             sync.Mutex
 	mu                             sync.Mutex
 	running                        bool
+	// The engine may have recorded an event whose ack never arrived, so its event log can be
+	// ahead of what the task knows about. Recording anything else in that invocation could
+	// leave a history that no replay can follow.
+	invocationsWithUnackedEvent map[PendingAckKey]struct{}
 }
 
 // DurableTaskListenerOpt configures a DurableTaskListener.
@@ -177,6 +181,7 @@ func NewDurableTaskListener(
 		triggerAckTTL:                  defaultTriggerRunsAckTimeout,
 		connectFn:                      connectFn,
 		pendingEventAcks:               make(map[PendingAckKey]chan EventAckResult),
+		invocationsWithUnackedEvent:    make(map[PendingAckKey]struct{}),
 		pendingEvictionAcks:            make(map[PendingAckKey]chan error),
 		pendingCallbacks:               make(map[PendingCallbackKey]chan CallbackResult),
 		newlyPendingCallbackKeys:       make(map[PendingCallbackKey]struct{}),
@@ -432,6 +437,11 @@ func (l *DurableTaskListener) CleanupTaskState(taskExternalID string, invocation
 			eventAcks = append(eventAcks, ch)
 		}
 	}
+	for k := range l.invocationsWithUnackedEvent {
+		if k.TaskID == taskExternalID && k.SignalKey <= int64(invocationCount) {
+			delete(l.invocationsWithUnackedEvent, k)
+		}
+	}
 	l.pendingEventAcksMu.Unlock()
 
 	for _, ch := range eventAcks {
@@ -652,6 +662,27 @@ func (l *DurableTaskListener) removePendingEventAck(key PendingAckKey) {
 	delete(l.pendingEventAcks, key)
 }
 
+func (l *DurableTaskListener) markPendingEventUnacknowledged(key PendingAckKey) {
+	l.pendingEventAcksMu.Lock()
+	defer l.pendingEventAcksMu.Unlock()
+	delete(l.pendingEventAcks, key)
+	l.invocationsWithUnackedEvent[key] = struct{}{}
+}
+
+func (l *DurableTaskListener) errorIfEarlierEventUnacknowledged(key PendingAckKey) error {
+	l.pendingEventAcksMu.Lock()
+	defer l.pendingEventAcksMu.Unlock()
+
+	if _, ok := l.invocationsWithUnackedEvent[key]; !ok {
+		return nil
+	}
+
+	return fmt.Errorf(
+		"cannot record another durable event for task %s invocation %d, because an earlier one was never acknowledged by the engine: return the error so the task can be retried",
+		key.TaskID, key.SignalKey,
+	)
+}
+
 func (l *DurableTaskListener) removePendingCallback(key PendingCallbackKey) {
 	l.callbackStateMu.Lock()
 	defer l.callbackStateMu.Unlock()
@@ -700,6 +731,9 @@ func (l *DurableTaskListener) sendSingleTriggerRunsRequest(
 	}
 
 	ackKey := PendingAckKey{TaskID: taskExternalID, SignalKey: int64(invocationCount)}
+	if err := l.errorIfEarlierEventUnacknowledged(ackKey); err != nil {
+		return nil, err
+	}
 	ackCh := l.AddPendingEventAck(ackKey)
 
 	l.l.Debug().
@@ -723,7 +757,7 @@ func (l *DurableTaskListener) sendSingleTriggerRunsRequest(
 
 	select {
 	case <-ctx.Done():
-		l.removePendingEventAck(ackKey)
+		l.markPendingEventUnacknowledged(ackKey)
 		return nil, ctx.Err()
 	case ack := <-ackCh:
 		if ack.Err != nil {
@@ -799,6 +833,9 @@ func (l *DurableTaskListener) SendWaitForRequest(
 	label string,
 ) ([]byte, error) {
 	ackKey := PendingAckKey{TaskID: taskExternalID, SignalKey: int64(invocationCount)}
+	if err := l.errorIfEarlierEventUnacknowledged(ackKey); err != nil {
+		return nil, err
+	}
 	ackCh := l.AddPendingEventAck(ackKey)
 
 	var labelPtr *string
@@ -828,7 +865,7 @@ func (l *DurableTaskListener) SendWaitForRequest(
 	var ackResp *v1.DurableTaskResponse
 	select {
 	case <-ctx.Done():
-		l.removePendingEventAck(ackKey)
+		l.markPendingEventUnacknowledged(ackKey)
 		return nil, ctx.Err()
 	case ack := <-ackCh:
 		if ack.Err != nil {
@@ -863,6 +900,9 @@ func (l *DurableTaskListener) SendMemoRequest(
 	memoKey []byte,
 ) (*MemoAckResult, error) {
 	ackKey := PendingAckKey{TaskID: taskExternalID, SignalKey: int64(invocationCount)}
+	if err := l.errorIfEarlierEventUnacknowledged(ackKey); err != nil {
+		return nil, err
+	}
 	ackCh := l.AddPendingEventAck(ackKey)
 
 	if err := l.SendRequest(ctx, &v1.DurableTaskRequest{
@@ -880,7 +920,7 @@ func (l *DurableTaskListener) SendMemoRequest(
 
 	select {
 	case <-ctx.Done():
-		l.removePendingEventAck(ackKey)
+		l.markPendingEventUnacknowledged(ackKey)
 		return nil, ctx.Err()
 	case ack := <-ackCh:
 		if ack.Err != nil {
@@ -1261,6 +1301,9 @@ func (l *DurableTaskListener) failPendingAcks(err error) {
 	l.pendingEventAcksMu.Lock()
 	acks := l.pendingEventAcks
 	l.pendingEventAcks = make(map[PendingAckKey]chan EventAckResult)
+	for key := range acks {
+		l.invocationsWithUnackedEvent[key] = struct{}{}
+	}
 	l.pendingEventAcksMu.Unlock()
 
 	for _, ch := range acks {

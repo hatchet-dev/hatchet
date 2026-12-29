@@ -49,7 +49,7 @@ Metrics/MethodLength:
     - method_call
 
 Metrics/ClassLength:
-  Max: 450
+  Max: 460
   CountAsOne:
     - array
     - hash

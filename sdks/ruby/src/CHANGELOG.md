@@ -5,6 +5,12 @@ All notable changes to Hatchet's Ruby SDK will be documented in this changelog.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.2] - 2026-12-29
+
+### Fixed
+
+- Durable tasks no longer get stuck on replay after the connection to the engine drops before a durable operation, such as a sleep, is acknowledged and the task catches the resulting error. Starting another durable operation in the same invocation now raises a `Hatchet::Error`, so the task fails and can be retried.
+
 ## [0.15.1] - 2026-12-24
 
 ### Fixed

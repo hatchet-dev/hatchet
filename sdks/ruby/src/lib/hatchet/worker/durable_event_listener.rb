@@ -61,6 +61,10 @@ module Hatchet
 
         # (task_external_id, invocation_count) => Queue (push [:ok, ack] or [:err, exc])
         @pending_event_acks = {}
+        # The engine may have recorded an event whose ack never arrived, so its event log can be
+        # ahead of what the task knows about. Recording anything else in that invocation could
+        # leave a history that no replay can follow.
+        @invocations_with_unacknowledged_event = Set.new
         # (task_external_id, invocation_count) => Queue (push [:ok, nil] or [:err, exc])
         @pending_eviction_acks = {}
         # (task_external_id, invocation_count, branch_id, node_id) => Queue
@@ -131,7 +135,16 @@ module Hatchet
         key = [durable_task_external_id, invocation_count]
         queue = Queue.new
 
-        @mu.synchronize { @pending_event_acks[key] = queue }
+        @mu.synchronize do
+          if @invocations_with_unacknowledged_event.include?(key)
+            raise Hatchet::Error,
+                  "Cannot record another durable event for task #{durable_task_external_id} " \
+                  "invocation #{invocation_count}, because an earlier one was never acknowledged " \
+                  "by the engine. Let the task fail so it can be retried."
+          end
+
+          @pending_event_acks[key] = queue
+        end
 
         request = build_event_request(durable_task_external_id, invocation_count, event)
         @logger&.debug(
@@ -262,6 +275,9 @@ module Hatchet
 
           @buffered_satisfied_entries.delete_if { |k, _| k[0] == durable_task_external_id && k[1] <= invocation_count }
           @received_satisfied_orders.delete_through(durable_task_external_id, invocation_count)
+          @invocations_with_unacknowledged_event.delete_if do |k|
+            k[0] == durable_task_external_id && k[1] <= invocation_count
+          end
         end
       end
 
@@ -760,6 +776,7 @@ module Hatchet
 
       def fail_pending_acks(exc)
         @mu.synchronize do
+          @invocations_with_unacknowledged_event.merge(@pending_event_acks.keys)
           @pending_event_acks.each_value { |q| q << [:err, exc] }
           @pending_event_acks.clear
           @pending_eviction_acks.each_value { |q| q << [:err, exc] }
