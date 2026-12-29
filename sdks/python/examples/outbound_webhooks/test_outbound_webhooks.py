@@ -3,11 +3,13 @@ import hashlib
 import hmac
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import TypeVar
 from uuid import uuid4
 
 import pytest
 from aiohttp import web
 
+from examples.dag.worker import DAGWorkflowInput, dag_workflow
 from examples.idempotency.worker import (
     IdempotencyInput,
     idempotent_status_based_task,
@@ -31,6 +33,8 @@ FinishedPayload = (
     TaskCompletedWebhookPayload | TaskFailedWebhookPayload | TaskCancelledWebhookPayload
 )
 
+
+ReceivedEvents = TypeVar("ReceivedEvents")
 
 SIGNING_SECRET = "outbound-webhook-test-signing-secret"
 
@@ -90,6 +94,28 @@ async def run_cancelled_task() -> str:
     return ref.workflow_run_id
 
 
+async def run_dag_with_failing_parent() -> str:
+    ref = await dag_workflow.aio_run(
+        DAGWorkflowInput(should_fail=True), wait_for_result=False
+    )
+
+    return ref.workflow_run_id
+
+
+async def receive_cancelled_children(
+    received: asyncio.Queue[OutboundWebhookPayload], workflow_run_id: str
+) -> set[str]:
+    cancelled_task_names: set[str] = set()
+
+    while not cancelled_task_names >= {"step3", "step4"}:
+        payload = await received.get()
+
+        if payload.data.workflow_run_id == workflow_run_id:
+            cancelled_task_names.add(payload.data.task_name)
+
+    return cancelled_task_names
+
+
 async def receive_started_and_finished(
     received: asyncio.Queue[OutboundWebhookPayload], task_id: str
 ) -> tuple[TaskStartedWebhookPayload, FinishedPayload]:
@@ -112,17 +138,15 @@ async def receive_started_and_finished(
 
 async def run_until_events_received(
     run_task: Callable[[], Awaitable[str]],
-    received: asyncio.Queue[OutboundWebhookPayload],
-) -> tuple[TaskStartedWebhookPayload, FinishedPayload]:
+    receive_events: Callable[[str], Awaitable[ReceivedEvents]],
+) -> ReceivedEvents:
     # The engine caches each tenant's webhooks for a few seconds, so the first
     # runs can finish before it knows about a webhook that was just created.
     while True:
-        task_id = await run_task()
+        run_id = await run_task()
 
         try:
-            return await asyncio.wait_for(
-                receive_started_and_finished(received, task_id), timeout=5
-            )
+            return await asyncio.wait_for(receive_events(run_id), timeout=5)
         except TimeoutError:
             continue
 
@@ -158,7 +182,11 @@ async def test_outbound_webhook_create_send(
 
         try:
             started, finished = await asyncio.wait_for(
-                run_until_events_received(run_task, received), timeout=30
+                run_until_events_received(
+                    run_task,
+                    lambda task_id: receive_started_and_finished(received, task_id),
+                ),
+                timeout=30,
             )
         finally:
             await hatchet.webhooks.aio_delete_outbound(name)
@@ -168,3 +196,33 @@ async def test_outbound_webhook_create_send(
     assert started.workflow_id == finished.workflow_id == workflow_id
     assert started.data.retry_count == finished.data.retry_count == 0
     assert started.data.acked_at.year > 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_outbound_webhook_sent_for_children_of_failed_dag_parent(
+    hatchet: Hatchet,
+) -> None:
+    name = f"test-outbound-{uuid4()}"
+    signature_matches: list[bool] = []
+
+    async with webhook_receiver(signature_matches) as (url, received):
+        await hatchet.webhooks.aio_create_outbound(
+            name,
+            workflow_id=await dag_workflow.aio_get_id(),
+            destination_url=url,
+            subscriptions=["task-cancelled"],
+            signing_secret=SIGNING_SECRET,
+        )
+
+        try:
+            cancelled_task_names = await asyncio.wait_for(
+                run_until_events_received(
+                    run_dag_with_failing_parent,
+                    lambda run_id: receive_cancelled_children(received, run_id),
+                ),
+                timeout=30,
+            )
+        finally:
+            await hatchet.webhooks.aio_delete_outbound(name)
+
+    assert cancelled_task_names == {"step3", "step4"}

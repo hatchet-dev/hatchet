@@ -85,6 +85,7 @@ class TaskFailedWebhookData(TaskWebhookData):
         "execution-timed-out",
         "scheduling-timed-out",
         "max-reassignments-reached",
+        "expression-evaluation-failed",
     ]
 
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/internal/services/controllers/olap/signal"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
@@ -97,8 +98,8 @@ func (tc *TasksControllerImpl) processTaskTimeouts(ctx context.Context, tenantId
 		}
 	}
 
-	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-		return buildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonExecutionTimeout)
+	tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonExecutionTimeout)
 	})
 
 	return shouldContinue, nil

@@ -22,7 +22,7 @@ You can create an outbound webhook from the **Webhooks** page in the dashboard, 
 
 #### Name
 
-The **Name** is tenant-unique, and is how you refer to the webhook when you delete it. If you create an outbound webhook with a name that's already in use, the existing webhook is overwritten, including its destination URL and signing secret.
+The **Name** is tenant-unique, and is how you refer to the webhook when you delete it. If you create an outbound webhook with a name that's already in use, the existing webhook is overwritten, including its destination URL and signing secret. Any requests that are still waiting to be sent or retried go to the new destination URL, unless the webhook is no longer subscribed to that event for that workflow, in which case they're dropped.
 
 #### Workflow
 
@@ -150,12 +150,13 @@ In addition to the common fields, `data` has:
 
 In addition to the common fields, `data` has a `reason`, which is one of:
 
-| Reason                      | Meaning                                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------------- |
-| `error`                     | The task raised an error                                                                    |
-| `execution-timed-out`       | The task ran for longer than its execution timeout                                          |
-| `scheduling-timed-out`      | The task wasn't assigned to a worker before its schedule timeout                            |
-| `max-reassignments-reached` | The task was reassigned too many times, for instance because its workers kept disconnecting |
+| Reason                         | Meaning                                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `error`                        | The task raised an error                                                                                     |
+| `execution-timed-out`          | The task ran for longer than its execution timeout                                                           |
+| `scheduling-timed-out`         | The task wasn't assigned to a worker before its schedule timeout                                             |
+| `max-reassignments-reached`    | The task was reassigned too many times, for instance because its workers kept disconnecting                  |
+| `expression-evaluation-failed` | Hatchet couldn't evaluate one of the expressions for the task, like a concurrency key, so the task never ran |
 
 ```json
 {

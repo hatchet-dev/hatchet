@@ -686,8 +686,8 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 		return err
 	}
 
-	tc.triggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
-		return buildTaskStartedWebhookPayloads(acks, msgs)
+	tc.signaler.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
+		return signal.BuildTaskStartedWebhookPayloads(acks, msgs)
 	})
 
 	return nil
@@ -748,8 +748,8 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
-	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-		return buildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
+	tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return signal.BuildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
 	})
 
 	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
@@ -870,8 +870,8 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 		return err
 	}
 
-	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-		return buildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
+	tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
 	})
 
 	// a retried task is still running, so only orchestrators that reached terminal FAILED get the
@@ -1109,12 +1109,12 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 	}
 
 	// scheduling timeouts are published as cancellations, but the task's status is FAILED
-	tc.triggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
 		if schedulingTimedOut[t.ID] {
-			return buildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonSchedulingTimeout)
+			return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonSchedulingTimeout)
 		}
 
-		return buildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
+		return signal.BuildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
 	})
 
 	// outerErr accumulates every per-task publish failure above (including the orchestrator

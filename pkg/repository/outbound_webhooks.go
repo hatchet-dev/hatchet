@@ -70,6 +70,10 @@ type cachedOutboundWebhook struct {
 	decryptSigningSecret func() (string, error)
 }
 
+func (w cachedOutboundWebhook) isSubscribedTo(event OutboundWebhookPayload) bool {
+	return w.WorkflowID == event.WorkflowID && slices.Contains(w.Subscriptions, event.EventType)
+}
+
 // ConfigureOutboundWebhookSending installs the service that decrypts signing secrets and the client that sends
 // requests. Both depend on config that is loaded after the repositories, so they can't be passed to the constructor.
 func ConfigureOutboundWebhookSending(repo OutboundWebhookRepository, enc encryption.EncryptionService, sender *safeclient.Sender) {
@@ -102,10 +106,11 @@ type TaskOutboundWebhookData struct {
 type OutboundWebhookTaskFailedReason string
 
 const (
-	OutboundWebhookTaskFailedReasonError             OutboundWebhookTaskFailedReason = "error"
-	OutboundWebhookTaskFailedReasonExecutionTimeout  OutboundWebhookTaskFailedReason = "execution-timed-out"
-	OutboundWebhookTaskFailedReasonSchedulingTimeout OutboundWebhookTaskFailedReason = "scheduling-timed-out"
-	OutboundWebhookTaskFailedReasonMaxReassignments  OutboundWebhookTaskFailedReason = "max-reassignments-reached"
+	OutboundWebhookTaskFailedReasonError                OutboundWebhookTaskFailedReason = "error"
+	OutboundWebhookTaskFailedReasonExecutionTimeout     OutboundWebhookTaskFailedReason = "execution-timed-out"
+	OutboundWebhookTaskFailedReasonSchedulingTimeout    OutboundWebhookTaskFailedReason = "scheduling-timed-out"
+	OutboundWebhookTaskFailedReasonMaxReassignments     OutboundWebhookTaskFailedReason = "max-reassignments-reached"
+	OutboundWebhookTaskFailedReasonExpressionEvaluation OutboundWebhookTaskFailedReason = "expression-evaluation-failed"
 )
 
 type TaskFailedOutboundWebhookData struct {
@@ -297,7 +302,7 @@ func (w *outboundWebhookRepository) MatchEventsToOutboundWebhooks(ctx context.Co
 
 	for _, webhook := range webhooks {
 		for _, event := range events {
-			if webhook.WorkflowID != event.WorkflowID || !slices.Contains(webhook.Subscriptions, event.EventType) {
+			if !webhook.isSubscribedTo(event) {
 				continue
 			}
 
@@ -352,7 +357,8 @@ func (w *outboundWebhookRepository) DeliverOutboundWebhook(ctx context.Context, 
 		return fmt.Errorf("failed to look up outbound webhook: %w", err)
 	}
 
-	if webhook == nil {
+	// the webhook can be deleted or overwritten while a delivery is waiting to be sent or retried
+	if webhook == nil || !webhook.isSubscribedTo(delivery.Event) {
 		return nil
 	}
 

@@ -420,6 +420,10 @@ func (s *OLAPSignaler) signalTasksCreatedAndCancelled(ctx context.Context, tenan
 		}
 	}
 
+	s.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
+		return buildCreatedAndCancelledWebhookPayloads(tasks)
+	})
+
 	// instrumentation
 	go func() { // #nosec G118 -- fire-and-forget metric recording, intentionally decoupled from request context
 		tenantMetricsEnabled := s.promGate.Enabled(context.Background(), tenantId)
@@ -490,6 +494,10 @@ func (s *OLAPSignaler) signalTasksCreatedAndFailed(ctx context.Context, tenantId
 			continue
 		}
 	}
+
+	s.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
+		return buildCreatedAndFailedWebhookPayloads(tasks)
+	})
 
 	// instrumentation
 	go func() { // #nosec G118 -- fire-and-forget metric recording, intentionally decoupled from request context
