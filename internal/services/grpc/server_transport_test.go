@@ -108,14 +108,12 @@ func startServerWith(t *testing.T, disp dispatcher.Dispatcher, maxMsg int, extra
 	sc.Runtime.GRPCMaxMsgSize = maxMsg
 	sc.Runtime.GRPCStaticStreamWindowSize = 10 * 1024 * 1024
 
-	port := freePort(t)
-
 	s, err := NewServer(append([]ServerOpt{
 		WithConfig(sc),
 		WithLogger(&l),
 		WithDispatcher(disp),
 		withFakeServices(),
-		WithPort(port),
+		WithPort(0),
 		WithBindAddress("127.0.0.1"),
 		WithInsecure(),
 		WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}),
@@ -128,7 +126,7 @@ func startServerWith(t *testing.T, disp dispatcher.Dispatcher, maxMsg int, extra
 
 	t.Cleanup(func() { _ = cleanup() })
 
-	return fmt.Sprintf("127.0.0.1:%d", port)
+	return fmt.Sprintf("127.0.0.1:%d", s.port)
 }
 
 // A caller that keeps its stream open but stops reading leaves a send blocked on flow control,

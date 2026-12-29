@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -9,12 +10,19 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
+const (
+	partitionUpdateLeaseDuration = 15 * time.Minute
+
+	analyzeTimeout = 3 * time.Hour
+	// longer than analyzeTimeout so that the lease can't expire, and be taken by another engine, during an analyze
+	analyzeLeaseDuration = analyzeTimeout + 5*time.Minute
+)
+
 // acquirePartitionLease tries to acquire a system-wide partition lease using the existing
 // Lease table.
-func (r *sharedRepository) acquirePartitionLease(ctx context.Context, db sqlcv1.DBTX, leaseKey string) ([]*sqlcv1.Lease, error) {
+func (r *sharedRepository) acquirePartitionLease(ctx context.Context, db sqlcv1.DBTX, leaseKey string, duration time.Duration) ([]*sqlcv1.Lease, error) {
 	leases, err := r.queries.AcquireOrExtendLeases(ctx, db, sqlcv1.AcquireOrExtendLeasesParams{
-		// 15-minute window
-		LeaseDuration:    pgtype.Interval{Microseconds: 15 * 60 * 1_000_000, Valid: true},
+		LeaseDuration:    pgtype.Interval{Microseconds: duration.Microseconds(), Valid: true},
 		Kind:             sqlcv1.LeaseKindTABLEPARTITIONMAINTENANCE,
 		Resourceids:      []string{leaseKey},
 		Tenantid:         uuid.Nil,

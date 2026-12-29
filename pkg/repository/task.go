@@ -527,7 +527,7 @@ func reattachValidatesParent(serverVersionNum int) bool {
 func (r *TaskRepositoryImpl) UpdateTablePartitions(ctx context.Context) error {
 	const leaseKey = "v1_task_partitions"
 
-	leases, err := r.acquirePartitionLease(ctx, r.ddlPool, leaseKey)
+	leases, err := r.acquirePartitionLease(ctx, r.ddlPool, leaseKey, partitionUpdateLeaseDuration)
 	if err != nil {
 		return fmt.Errorf("failed to acquire partition lease: %w", err)
 	}
@@ -5165,106 +5165,115 @@ func (r *TaskRepositoryImpl) ListSignalCompletedEvents(ctx context.Context, tena
 }
 
 func (r *TaskRepositoryImpl) AnalyzeTaskTables(ctx context.Context) error {
-	const timeout = 1000 * 60 * 60 // 60 minute timeout
-	tx, commit, rollback, err := sqlchelpers.PrepareTxWithStatementTimeout(ctx, r.pool.ForShared(), r.l, timeout)
+	ctx, cancel := context.WithTimeout(ctx, analyzeTimeout)
+	defer cancel()
+
+	leases, err := r.acquirePartitionLease(ctx, r.ddlPool, "analyze-task-tables", analyzeLeaseDuration)
 
 	if err != nil {
-		return fmt.Errorf("error beginning transaction: %v", err)
+		return fmt.Errorf("error acquiring analyze lease: %w", err)
 	}
 
-	defer rollback()
-
-	acquired, err := r.queries.TryAdvisoryLock(ctx, tx, sqlchelpers.AdvisoryLockKey("analyze-task-tables"))
-
-	if err != nil {
-		return fmt.Errorf("error acquiring advisory lock: %v", err)
-	}
-
-	if !acquired {
-		r.l.Info().Ctx(ctx).Msg("advisory lock already held, skipping task table analysis")
+	if len(leases) == 0 {
+		r.l.Info().Ctx(ctx).Msg("analyze already running on another controller instance, skipping task table analysis")
 		return nil
 	}
 
-	err = r.queries.AnalyzeV1Task(ctx, tx)
+	defer func() {
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		if releaseErr := r.releasePartitionLease(releaseCtx, r.ddlPool, leases); releaseErr != nil {
+			r.l.Warn().Ctx(ctx).Err(releaseErr).Msg("failed to release analyze lease")
+		}
+	}()
+
+	// important: these must not run inside of a transaction. Outside of one, ANALYZE commits after each partition.
+	// Inside of one, vacuum can't remove dead rows from any table in the database until every ANALYZE has finished.
+	conn, release, err := sqlchelpers.AcquireConnectionWithStatementTimeout(ctx, r.ddlPool, r.l, 60*60*1000) // 60 minutes
+
+	if err != nil {
+		return fmt.Errorf("error acquiring connection from ddlPool: %w", err)
+	}
+
+	defer release()
+
+	err = r.queries.AnalyzeV1Task(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_task: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1TaskEvent(ctx, tx)
+	err = r.queries.AnalyzeV1TaskEvent(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_task_event: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1Dag(ctx, tx)
+	err = r.queries.AnalyzeV1Dag(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_dag: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1DAGToTask(ctx, tx)
+	err = r.queries.AnalyzeV1DAGToTask(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_dag_to_task: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1DagData(ctx, tx)
+	err = r.queries.AnalyzeV1DagData(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_dag_data: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1TaskExpressionEval(ctx, tx)
+	err = r.queries.AnalyzeV1TaskExpressionEval(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_task_expression_eval: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1LookupTable(ctx, tx)
+	err = r.queries.AnalyzeV1LookupTable(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_lookup_table: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1Payload(ctx, tx)
+	err = r.queries.AnalyzeV1Payload(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_payload: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1DurableEventLogEntry(ctx, tx)
+	err = r.queries.AnalyzeV1DurableEventLogEntry(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_durable_event_log_entry: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1DurableEventLogBranchPoint(ctx, tx)
+	err = r.queries.AnalyzeV1DurableEventLogBranchPoint(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_durable_event_log_branch_point: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1DurableEventLogFile(ctx, tx)
+	err = r.queries.AnalyzeV1DurableEventLogFile(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_durable_event_log_file: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1LogLine(ctx, tx)
+	err = r.queries.AnalyzeV1LogLine(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_log_line: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1Event(ctx, tx)
+	err = r.queries.AnalyzeV1Event(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_event: %v", err)
-	}
-
-	if err := commit(ctx); err != nil {
-		return fmt.Errorf("error committing transaction: %v", err)
 	}
 
 	return nil

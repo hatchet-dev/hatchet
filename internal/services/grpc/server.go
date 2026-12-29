@@ -450,6 +450,9 @@ func (s *Server) startGRPC() (func() error, error) {
 		return nil, fmt.Errorf("failed to listen: %w", err)
 	}
 
+	// tests listen on port 0, where the OS picks the port
+	s.port = lis.Addr().(*net.TCPAddr).Port
+
 	// gRPC clients need HTTP/2: negotiated over TLS, or with prior knowledge (h2c) when the
 	// server is insecure. HTTP/1.1 is what fetch-based Connect callers get from serverless
 	// runtimes and from load balancers that do not speak HTTP/2 to their backends; it carries

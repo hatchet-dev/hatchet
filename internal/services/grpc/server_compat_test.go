@@ -352,16 +352,13 @@ func startTestServer(t *testing.T, tr transport, pki *testPKI, rateLimit float64
 		return nil
 	}))
 
-	port := freePort(t)
-	env.addr = fmt.Sprintf("localhost:%d", port)
-
 	opts := []ServerOpt{
 		WithConfig(sc),
 		WithLogger(&l),
 		WithAlerter(env.alerter),
 		WithDispatcher(env.disp),
 		withFakeServices(),
-		WithPort(port),
+		WithPort(0),
 		WithBindAddress("127.0.0.1"),
 		WithShutdownTimeout(2 * time.Second),
 	}
@@ -380,6 +377,7 @@ func startTestServer(t *testing.T, tr transport, pki *testPKI, rateLimit float64
 	cleanup, err := s.Start()
 	require.NoError(t, err)
 
+	env.addr = fmt.Sprintf("localhost:%d", s.port)
 	env.cleanup = cleanup
 
 	t.Cleanup(func() { _ = cleanup() })
@@ -1067,17 +1065,6 @@ func newHTTPClient(tr transport, pki *testPKI) *http.Client {
 	}
 
 	return &http.Client{Transport: &http.Transport{TLSClientConfig: tr.clientTLS(pki, tr.clientCert), ForceAttemptHTTP2: true}}
-}
-
-func freePort(t *testing.T) int {
-	t.Helper()
-
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-
-	defer lis.Close()
-
-	return lis.Addr().(*net.TCPAddr).Port
 }
 
 type testPKI struct {
