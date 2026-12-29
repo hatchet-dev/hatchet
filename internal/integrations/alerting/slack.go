@@ -1,7 +1,11 @@
 package alerting
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/slack-go/slack"
 
@@ -9,7 +13,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
-func (t *TenantAlertManager) sendSlackWorkflowRunAlert(slackWebhook *sqlcv1.SlackAppWebhook, numFailed int, failedRuns []alerttypes.WorkflowRunFailedItem) error {
+func (t *TenantAlertManager) sendSlackWorkflowRunAlert(ctx context.Context, slackWebhook *sqlcv1.SlackAppWebhook, numFailed int, failedRuns []alerttypes.WorkflowRunFailedItem) error {
 	headerText, blocks := t.getSlackWorkflowRunTextAndBlocks(numFailed, failedRuns)
 
 	// decrypt the webhook url
@@ -19,10 +23,24 @@ func (t *TenantAlertManager) sendSlackWorkflowRunAlert(slackWebhook *sqlcv1.Slac
 		return err
 	}
 
-	err = slack.PostWebhook(string(whDecrypted), &slack.WebhookMessage{
+	msg := &slack.WebhookMessage{
 		Text:   headerText,
 		Blocks: blocks,
-	})
+	}
+
+	err = slack.PostWebhook(string(whDecrypted), msg)
+
+	var statusErr slack.StatusCodeError
+
+	if errors.As(err, &statusErr) {
+		switch statusErr.Code {
+		case http.StatusNotFound:
+			return t.repo.Slack().DisableSlackWebhook(ctx, slackWebhook.TenantId, slackWebhook.ID)
+		case http.StatusBadRequest:
+			payload, _ := json.Marshal(msg)
+			return fmt.Errorf("slack rejected message for tenant %s: %w, payload: %s", slackWebhook.TenantId, err, payload)
+		}
+	}
 
 	if err != nil {
 		return err

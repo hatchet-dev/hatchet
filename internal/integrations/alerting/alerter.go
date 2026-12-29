@@ -59,7 +59,7 @@ func (t *TenantAlertManager) SendWorkflowRunAlertV1(tenantId uuid.UUID, failedRu
 
 	// iterate through possible alerters
 	for _, slackWebhook := range tenantAlerting.SlackWebhooks {
-		if innerErr := t.sendSlackWorkflowRunAlert(slackWebhook, len(failedRuns), failedItems); innerErr != nil {
+		if innerErr := t.sendSlackWorkflowRunAlert(ctx, slackWebhook, len(failedRuns), failedItems); innerErr != nil {
 			err = multierror.Append(err, innerErr)
 		}
 	}

@@ -131,7 +131,8 @@ SELECT
 FROM
     "SlackAppWebhook" as slackWebhooks
 WHERE
-    "tenantId" = sqlc.arg('tenantId')::uuid;
+    "tenantId" = sqlc.arg('tenantId')::uuid
+    AND "disabledAt" IS NULL;
 
 -- name: GetEmailGroups :many
 SELECT

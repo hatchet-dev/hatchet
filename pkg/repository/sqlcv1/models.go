@@ -2831,16 +2831,17 @@ type ShardStreamCredential struct {
 }
 
 type SlackAppWebhook struct {
-	ID          uuid.UUID        `json:"id"`
-	CreatedAt   pgtype.Timestamp `json:"createdAt"`
-	UpdatedAt   pgtype.Timestamp `json:"updatedAt"`
-	DeletedAt   pgtype.Timestamp `json:"deletedAt"`
-	TenantId    uuid.UUID        `json:"tenantId"`
-	TeamId      string           `json:"teamId"`
-	TeamName    string           `json:"teamName"`
-	ChannelId   string           `json:"channelId"`
-	ChannelName string           `json:"channelName"`
-	WebhookURL  []byte           `json:"webhookURL"`
+	ID          uuid.UUID          `json:"id"`
+	CreatedAt   pgtype.Timestamp   `json:"createdAt"`
+	UpdatedAt   pgtype.Timestamp   `json:"updatedAt"`
+	DeletedAt   pgtype.Timestamp   `json:"deletedAt"`
+	TenantId    uuid.UUID          `json:"tenantId"`
+	TeamId      string             `json:"teamId"`
+	TeamName    string             `json:"teamName"`
+	ChannelId   string             `json:"channelId"`
+	ChannelName string             `json:"channelName"`
+	WebhookURL  []byte             `json:"webhookURL"`
+	DisabledAt  pgtype.Timestamptz `json:"disabledAt"`
 }
 
 type Step struct {

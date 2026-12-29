@@ -20,7 +20,8 @@ INSERT INTO
         "updatedAt" = CURRENT_TIMESTAMP,
         "teamName" = @teamName::text,
         "channelName" = @channelName::text,
-        "webhookURL" = @webhookURL::bytea
+        "webhookURL" = @webhookURL::bytea,
+        "disabledAt" = NULL
     RETURNING *;
 
 -- name: ListSlackWebhooks :many
@@ -38,6 +39,15 @@ FROM
     "SlackAppWebhook"
 WHERE
     "id" = @id::uuid;
+
+-- name: DisableSlackWebhook :exec
+UPDATE
+    "SlackAppWebhook"
+SET
+    "disabledAt" = CURRENT_TIMESTAMP
+WHERE
+    "tenantId" = @tenantId::uuid
+    AND "id" = @id::uuid;
 
 -- name: DeleteSlackWebhook :exec
 DELETE FROM

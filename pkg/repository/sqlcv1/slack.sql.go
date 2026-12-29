@@ -29,9 +29,29 @@ func (q *Queries) DeleteSlackWebhook(ctx context.Context, db DBTX, arg DeleteSla
 	return err
 }
 
+const disableSlackWebhook = `-- name: DisableSlackWebhook :exec
+UPDATE
+    "SlackAppWebhook"
+SET
+    "disabledAt" = CURRENT_TIMESTAMP
+WHERE
+    "tenantId" = $1::uuid
+    AND "id" = $2::uuid
+`
+
+type DisableSlackWebhookParams struct {
+	Tenantid uuid.UUID `json:"tenantid"`
+	ID       uuid.UUID `json:"id"`
+}
+
+func (q *Queries) DisableSlackWebhook(ctx context.Context, db DBTX, arg DisableSlackWebhookParams) error {
+	_, err := db.Exec(ctx, disableSlackWebhook, arg.Tenantid, arg.ID)
+	return err
+}
+
 const getSlackWebhookById = `-- name: GetSlackWebhookById :one
 SELECT
-    id, "createdAt", "updatedAt", "deletedAt", "tenantId", "teamId", "teamName", "channelId", "channelName", "webhookURL"
+    id, "createdAt", "updatedAt", "deletedAt", "tenantId", "teamId", "teamName", "channelId", "channelName", "webhookURL", "disabledAt"
 FROM
     "SlackAppWebhook"
 WHERE
@@ -52,13 +72,14 @@ func (q *Queries) GetSlackWebhookById(ctx context.Context, db DBTX, id uuid.UUID
 		&i.ChannelId,
 		&i.ChannelName,
 		&i.WebhookURL,
+		&i.DisabledAt,
 	)
 	return &i, err
 }
 
 const listSlackWebhooks = `-- name: ListSlackWebhooks :many
 SELECT
-    id, "createdAt", "updatedAt", "deletedAt", "tenantId", "teamId", "teamName", "channelId", "channelName", "webhookURL"
+    id, "createdAt", "updatedAt", "deletedAt", "tenantId", "teamId", "teamName", "channelId", "channelName", "webhookURL", "disabledAt"
 FROM
     "SlackAppWebhook"
 WHERE
@@ -85,6 +106,7 @@ func (q *Queries) ListSlackWebhooks(ctx context.Context, db DBTX, tenantid uuid.
 			&i.ChannelId,
 			&i.ChannelName,
 			&i.WebhookURL,
+			&i.DisabledAt,
 		); err != nil {
 			return nil, err
 		}
@@ -118,8 +140,9 @@ INSERT INTO
         "updatedAt" = CURRENT_TIMESTAMP,
         "teamName" = $3::text,
         "channelName" = $5::text,
-        "webhookURL" = $6::bytea
-    RETURNING id, "createdAt", "updatedAt", "deletedAt", "tenantId", "teamId", "teamName", "channelId", "channelName", "webhookURL"
+        "webhookURL" = $6::bytea,
+        "disabledAt" = NULL
+    RETURNING id, "createdAt", "updatedAt", "deletedAt", "tenantId", "teamId", "teamName", "channelId", "channelName", "webhookURL", "disabledAt"
 `
 
 type UpsertSlackWebhookParams struct {
@@ -152,6 +175,7 @@ func (q *Queries) UpsertSlackWebhook(ctx context.Context, db DBTX, arg UpsertSla
 		&i.ChannelId,
 		&i.ChannelName,
 		&i.WebhookURL,
+		&i.DisabledAt,
 	)
 	return &i, err
 }
