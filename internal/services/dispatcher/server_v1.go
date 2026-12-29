@@ -1881,7 +1881,7 @@ func (d *DispatcherServiceImpl) evictIdleOperatorTasks(
 
 		evictRes, err := d.evictDurableTask(ctx, invocation.tenantId, taskExternalId, invocationCount, reason)
 		if err != nil {
-			d.l.Error().Err(err).Str("task_external_id", taskExternalId.String()).Msg("failed to auto-evict operator durable task")
+			logger.ShutdownAware(ctx, d.l, err, zerolog.ErrorLevel).Err(err).Str("task_external_id", taskExternalId.String()).Msg("failed to auto-evict operator durable task")
 			continue
 		}
 

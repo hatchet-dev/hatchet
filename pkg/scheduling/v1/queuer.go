@@ -864,7 +864,7 @@ func (q *Queuer) flushToDatabase(ctx context.Context, r *assignResults) int {
 	succeeded, failed, err = q.repo.MarkQueueItemsProcessed(ctx, opts)
 
 	if err != nil {
-		q.l.Error().Ctx(ctx).Err(err).Msg("error marking queue items processed")
+		logger.ShutdownAware(ctx, q.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("error marking queue items processed")
 
 		// Release any rate limits reserved for items that were supposed to be moved to the batched queue table.
 		for _, batchedItem := range r.batched {
@@ -1151,7 +1151,7 @@ func (q *Queuer) flushToDatabaseOptimistic(
 	succeeded, failed, err = q.optimistic.MarkQueueItemsProcessed(ctx, tx, q.tenantId, opts)
 
 	if err != nil {
-		q.l.Error().Ctx(ctx).Err(err).Msg("error marking queue items processed")
+		logger.ShutdownAware(ctx, q.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("error marking queue items processed")
 
 		nackIds := make([]int, 0, len(r.assigned))
 

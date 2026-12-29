@@ -6,10 +6,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
+	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -29,11 +31,11 @@ func (tc *TasksControllerImpl) processPausedWorkflowQueueItemTTL(ctx context.Con
 	// since there's a race condition on unpause between moving queue items out of this table
 	// and continuing to write into it before the pause flag propagates
 	if err := tc.requeueItemsForUnpausedWorkflows(ctx, tenantId); err != nil {
-		tc.l.Error().Ctx(ctx).Err(err).Msg("could not requeue paused queue items for unpaused workflows")
+		logger.ShutdownAware(ctx, tc.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("could not requeue paused queue items for unpaused workflows")
 	}
 
 	if err := tc.requeueItemsForExpiredRateLimitPauses(ctx, tenantId); err != nil {
-		tc.l.Error().Ctx(ctx).Err(err).Msg("could not requeue queue items held by expired rate limit pauses")
+		logger.ShutdownAware(ctx, tc.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("could not requeue queue items held by expired rate limit pauses")
 	}
 
 	res, shouldContinue, err := tc.repov1.Tasks().ExpirePausedWorkflowQueueItems(ctx, tenantId)
