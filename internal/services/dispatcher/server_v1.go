@@ -1252,6 +1252,10 @@ func (d *DispatcherServiceImpl) handleMemo(
 		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid durable_task_external_id: %v", err))
 	}
 
+	if err := v1.ValidateJSONB(req.Payload, "memo payload"); err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
 	d.analytics.Count(ctx, analytics.DurableTask, analytics.Memo)
 
 	task, err := d.repo.Tasks().GetTaskByExternalId(ctx, invocation.tenantId, taskExternalId, false)
@@ -1348,6 +1352,15 @@ func (d *DispatcherServiceImpl) handleTriggerRuns(
 		if triggerErr != nil {
 			return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to create trigger options: %v", triggerErr))
 		}
+
+		if err := v1.ValidateJSONB(triggerTaskData.Data, "payload"); err != nil {
+			return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid trigger for workflow %s: %w", triggerReq.Name, err))
+		}
+
+		if err := v1.ValidateJSONB(triggerTaskData.AdditionalMetadata, "additionalMetadata"); err != nil {
+			return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid trigger for workflow %s: %w", triggerReq.Name, err))
+		}
+
 		triggerOpts = append(triggerOpts, &v1.WorkflowNameTriggerOpts{
 			TriggerTaskData: triggerTaskData,
 		})
@@ -1573,6 +1586,10 @@ func (d *DispatcherServiceImpl) handleCompleteMemo(
 	taskExternalId, err := uuid.Parse(req.Ref.DurableTaskExternalId)
 	if err != nil {
 		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid durable_task_external_id: %v", err))
+	}
+
+	if err := v1.ValidateJSONB(req.Payload, "memo payload"); err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
 	d.analytics.Count(ctx, analytics.DurableTask, analytics.Memo)

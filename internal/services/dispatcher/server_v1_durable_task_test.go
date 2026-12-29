@@ -1,6 +1,7 @@
 package dispatcher
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -390,7 +391,7 @@ func TestDurableTaskStopsStartingHandlersWhenStreamBudgetIsHeld(t *testing.T) {
 	repo := gatedRepo{started: make(chan struct{}, 3), release: make(chan struct{})}
 	d.repo = repo
 
-	payload := make([]byte, d.durableBudgets.streamBytes*6/10)
+	payload := bytes.Repeat([]byte("1"), int(d.durableBudgets.streamBytes*6/10))
 	memo := &contracts.DurableTaskRequest{Message: &contracts.DurableTaskRequest_Memo{
 		Memo: &contracts.DurableTaskMemoRequest{DurableTaskExternalId: uuid.NewString(), Payload: payload},
 	}}

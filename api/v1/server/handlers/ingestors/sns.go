@@ -12,6 +12,7 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 
 	"github.com/hatchet-dev/hatchet/internal/integrations/ingestors/sns"
+	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 )
 
 func (i *IngestorsService) SnsUpdate(ctx echo.Context, req gen.SnsUpdateRequestObject) (gen.SnsUpdateResponseObject, error) {
@@ -70,6 +71,10 @@ func (i *IngestorsService) SnsUpdate(ctx echo.Context, req gen.SnsUpdateRequestO
 			return nil, err
 		}
 	default:
+		if err := v1.ValidateJSONB(body, "payload"); err != nil {
+			return gen.SnsUpdate400JSONResponse(apierrors.NewAPIErrors(err.Error())), nil
+		}
+
 		_, err := i.config.Ingestor.IngestEvent(ctx.Request().Context(), tenant, req.Event, body, nil, nil, nil, nil)
 
 		if err != nil {

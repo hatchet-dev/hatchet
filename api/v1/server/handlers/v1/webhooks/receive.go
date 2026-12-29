@@ -326,6 +326,16 @@ func (w *V1WebhooksService) V1WebhookReceive(ctx echo.Context, request gen.V1Web
 		}, nil
 	}
 
+	if err := repository.ValidateJSONB(payload, "payload"); err != nil {
+		return gen.V1WebhookReceive400JSONResponse{
+			Errors: []gen.APIError{
+				{
+					Description: err.Error(),
+				},
+			},
+		}, nil
+	}
+
 	ev, err := w.config.Ingestor.IngestEvent(
 		ctx.Request().Context(),
 		tenant,
