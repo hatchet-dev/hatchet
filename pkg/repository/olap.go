@@ -3756,142 +3756,127 @@ func (r *OLAPRepositoryImpl) readPayloadsFromOLAPStore(ctx context.Context, tx s
 }
 
 func (r *OLAPRepositoryImpl) AnalyzeOLAPTables(ctx context.Context) error {
-	const timeout = 1000 * 60 * 60 // 60 minute timeout
-	tx, commit, rollback, err := sqlchelpers.PrepareTxWithStatementTimeout(ctx, r.pool.ForShared(), r.l, timeout)
+	// important: these must not run inside of a transaction, see AnalyzeTaskTables
+	conn, release, err := sqlchelpers.AcquireConnectionWithStatementTimeout(ctx, r.ddlPool, r.l, 60*60*1000) // 60 minutes
 
 	if err != nil {
-		return fmt.Errorf("error beginning transaction: %v", err)
+		return fmt.Errorf("error acquiring connection from ddlPool: %w", err)
 	}
 
-	defer rollback()
+	defer release()
 
-	acquired, err := r.queries.TryAdvisoryLock(ctx, tx, sqlchelpers.AdvisoryLockKey("analyze-olap-tables"))
-
-	if err != nil {
-		return fmt.Errorf("error acquiring advisory lock: %v", err)
-	}
-
-	if !acquired {
-		r.l.Info().Ctx(ctx).Msg("advisory lock already held, skipping OLAP table analysis")
-		return nil
-	}
-
-	err = r.queries.AnalyzeV1RunsOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1RunsOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_runs_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1TasksOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1TasksOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_tasks_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1DAGsOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1DAGsOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_dags_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1DAGToTaskOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1DAGToTaskOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_dag_to_task_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1PayloadsOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1PayloadsOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_payloads_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1LookupTableOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1LookupTableOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_lookup_table_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1TaskEventsOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1TaskEventsOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_task_events_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1StatusesOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1StatusesOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_statuses_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1EventsOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1EventsOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_events_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1EventLookupTableOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1EventLookupTableOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_event_lookup_table_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1EventToRunOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1EventToRunOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_event_to_run_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1OtelTraceOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1OtelTraceOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_otel_trace_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1OtelTraceLookupOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1OtelTraceLookupOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_otel_trace_lookup_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1AggTaskStatusesMinuteOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1AggTaskStatusesMinuteOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_agg_task_statuses_minute_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1AggTaskEventsMinuteOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1AggTaskEventsMinuteOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_agg_task_events_minute_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1AggEventsMinuteOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1AggEventsMinuteOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_agg_events_minute_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1AggTaskStatusesMinuteDeltaOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1AggTaskStatusesMinuteDeltaOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_agg_task_statuses_minute_delta_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1AggTaskEventsMinuteDeltaOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1AggTaskEventsMinuteDeltaOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_agg_task_events_minute_delta_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1AggEventsMinuteDeltaOLAP(ctx, tx)
+	err = r.queries.AnalyzeV1AggEventsMinuteDeltaOLAP(ctx, conn)
 
 	if err != nil {
 		return fmt.Errorf("error analyzing v1_agg_events_minute_delta_olap: %v", err)
-	}
-
-	if err := commit(ctx); err != nil {
-		return fmt.Errorf("error committing transaction: %v", err)
 	}
 
 	return nil
