@@ -502,6 +502,27 @@ func (s *durableTaskInvocation) clearRelease(key orderedReleaseKey) {
 	delete(s.releases, key)
 }
 
+// Older SDKs don't report the highest satisfied_order they received, so a release pruned while its
+// task is still waiting would restart at 0 and hold the next satisfied entry until the gap timeout
+// evicts the task.
+func (s *durableTaskInvocation) keepReleasesOfWaitingTasks(waitingInvocationCounts map[uuid.UUID]int32) {
+	s.releasesMu.Lock()
+	defer s.releasesMu.Unlock()
+
+	now := time.Now()
+
+	for taskExternalId, invocationCount := range waitingInvocationCounts {
+		rel, ok := s.releases[orderedReleaseKey{taskExternalId: taskExternalId, invocationCount: invocationCount}]
+		if !ok {
+			continue
+		}
+
+		rel.mu.Lock()
+		rel.lastActivityAt = now
+		rel.mu.Unlock()
+	}
+}
+
 func (s *durableTaskInvocation) pruneIdleReleases(idle time.Duration) {
 	s.releasesMu.Lock()
 	defer s.releasesMu.Unlock()
@@ -1771,6 +1792,8 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 		return nil
 	}
 
+	invocation.keepReleasesOfWaitingTasks(uniqueExternalIds)
+
 	staleExternalIds := make(map[uuid.UUID]struct{})
 	var taskInsertedAtRange v1.TaskInsertedAtRange
 
@@ -1909,10 +1932,11 @@ func (d *DispatcherServiceImpl) evictIdleOperatorTasks(
 const durableOrderedReleaseGapTimeout = 60 * time.Second
 
 // durableReleaseIdleTTL bounds how long a release with nothing held is kept after its last
-// delivery. Task completion is reported on the worker's action stream, which this session never
-// sees, so every finished invocation leaves a release behind until it ages out and a long TTL
-// grows the map with every task ever completed on the session. A pruned release is rebuilt from
-// the highest satisfied_order the worker reports for invocations with a pending callback.
+// delivery, or after the worker last reported its task as waiting. Task completion is reported on
+// the worker's action stream, which this session never sees, so every finished invocation leaves a
+// release behind until it ages out and a long TTL grows the map with every task ever completed on
+// the session. A pruned release is rebuilt from the highest satisfied_order the worker reports for
+// invocations with a pending callback.
 const durableReleaseIdleTTL = 5 * time.Minute
 
 // durableReleasePurgeInterval bounds how often the gap-timeout and idle purges walk the whole

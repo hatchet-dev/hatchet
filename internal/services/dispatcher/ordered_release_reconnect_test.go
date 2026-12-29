@@ -62,9 +62,20 @@ func TestIdleReleasesArePrunedAndPurgesAreThrottled(t *testing.T) {
 	// a finished invocation never announces itself, so its release has to age out
 	deliverSatisfiedEntry(t, d, tenantId, taskId, 1, 1)
 	require.Len(t, session.releases, 1)
-	for _, rel := range session.releases {
-		rel.lastActivityAt = time.Now().Add(-durableReleaseIdleTTL - time.Second)
+	makeReleasesIdle := func() {
+		for _, rel := range session.releases {
+			rel.lastActivityAt = time.Now().Add(-durableReleaseIdleTTL - time.Second)
+		}
 	}
+
+	// a task that waits longer than the TTL must keep its place in the satisfied order
+	makeReleasesIdle()
+	session.keepReleasesOfWaitingTasks(map[uuid.UUID]int32{taskId: 1})
+	session.pruneIdleReleases(durableReleaseIdleTTL)
+	deliverSatisfiedEntry(t, d, tenantId, taskId, 2, 2)
+	require.Empty(t, session.timedOutOrderedReleases(0))
+
+	makeReleasesIdle()
 	session.pruneIdleReleases(durableReleaseIdleTTL)
 	require.Empty(t, session.releases)
 
