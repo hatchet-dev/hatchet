@@ -8,9 +8,14 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
 func (t *WorkerService) WorkerUpdate(ctx echo.Context, request gen.WorkerUpdateRequestObject) (gen.WorkerUpdateResponseObject, error) {
+	if row, ok := ctx.Get("worker").(*sqlcv2.ListTenantWorkersRow); ok {
+		return t.workerUpdateV2(ctx, row, request)
+	}
+
 	worker := ctx.Get("worker").(*sqlcv1.GetWorkerByIdRow)
 
 	// validate the request

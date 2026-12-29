@@ -14,13 +14,32 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 
 	transformers "github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v1"
+	transformersv2 "github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v2"
 )
 
 func (t *V1WorkflowRunsService) V1WorkflowRunGet(ctx echo.Context, request gen.V1WorkflowRunGetRequestObject) (gen.V1WorkflowRunGetResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if details, ok := ctx.Get("v1-workflow-run").(*repov2.RunDetails); ok {
+		out := workflowRunDetailsV2(details, authz.CanViewPayloads(ctx))
+
+		for _, task := range details.Tasks {
+			events, err := t.config.V2.Views().ListTaskEvents(ctx.Request().Context(), details.TenantID, task.ID)
+
+			if err != nil {
+				return nil, err
+			}
+
+			out.TaskEvents = append(out.TaskEvents, transformersv2.TaskEvents(task.DisplayName, events)...)
+		}
+
+		return gen.V1WorkflowRunGet200JSONResponse(*out), nil
+	}
+
 	rawWorkflowRun := ctx.Get("v1-workflow-run").(*v1.V1WorkflowRunPopulator)
 
 	if ts := rawWorkflowRun.WorkflowRun.CreatedAt; ts.Valid && v1handlers.IsBeforeRetention(ts.Time, tenant.DataRetentionPeriod) {

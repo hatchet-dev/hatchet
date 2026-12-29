@@ -9,10 +9,15 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	transformersv1 "github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
 func (t *WorkerService) WorkerGet(ctx echo.Context, request gen.WorkerGetRequestObject) (gen.WorkerGetResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
+
+	if row, ok := ctx.Get("worker").(*sqlcv2.ListTenantWorkersRow); ok {
+		return gen.WorkerGet200JSONResponse(workerV2(row)), nil
+	}
 
 	return t.workerGetV1(ctx, tenant, request)
 }
