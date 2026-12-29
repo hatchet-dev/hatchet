@@ -104,7 +104,7 @@ func (b *reportBatcher) writeNext(ctx context.Context) {
 // other tenants' included, so the reports are then written one by one and only that one's caller
 // gets the error.
 func (b *reportBatcher) writeBatch(ctx context.Context, batch []*reportRequest) {
-	err := b.vc.writeGroups(ctx, groupReports(batch))
+	err := b.vc.writeGroups(ctx, nil, groupReports(batch))
 
 	if len(batch) == 1 || !isStatementError(err) {
 		for _, req := range batch {
@@ -115,7 +115,7 @@ func (b *reportBatcher) writeBatch(ctx context.Context, batch []*reportRequest) 
 	}
 
 	for _, req := range batch {
-		req.err = b.vc.write(ctx, req.tenantID, req.place, req.op)
+		req.err = b.vc.write(ctx, req.tenantID, req.place, nil, req.op)
 	}
 }
 

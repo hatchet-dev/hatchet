@@ -130,6 +130,11 @@ func newViewControllerDriver(ctx context.Context, pool *pgxpool.Pool, tenantID u
 		return nil, err
 	}
 
+	// the day partitions of the finalized runs and the event list are the scheduler's job too
+	if err := repo.Scheduler().EnsureFinalizedRunPartitions(ctx); err != nil {
+		return nil, err
+	}
+
 	return &viewControllerDriver{
 		tenantID:  tenantID,
 		pool:      pool,

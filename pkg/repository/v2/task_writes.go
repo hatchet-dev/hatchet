@@ -1,19 +1,23 @@
 package v2
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
-// The writes to a task's lifecycle, as ops (write.go). Their guards all come from taskRules.
+// The writes to a task's lifecycle, as ops (write.go). A worker's report, the API and the
+// scheduler's pass all build them here, and their guards all come from taskRules.
 
 // finalWrite is the rule a final event is checked against: a worker's report applies only while
 // the task is with a worker, anything else in whatever status the task is in.
@@ -44,6 +48,11 @@ func (r *viewController) finalizeOp(ctx context.Context, tenantID uuid.UUID, pla
 
 	if opts.Waiter != nil {
 		op.locks.durables = append(op.locks.durables, opts.Waiter.TaskID)
+
+		if opts.Waiter.DAG {
+			// a step's end writes its run's row (MarkDAGRunStepEnded)
+			op.locks.tasks = append(op.locks.tasks, opts.Waiter.TaskID)
+		}
 	}
 
 	// the task's row before this write
@@ -122,10 +131,14 @@ func (r *viewController) queueFinal(ctx context.Context, s *lockedRows, p *Pipel
 		}
 	}
 
-	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: "worker_report", Error: opts.ErrorMessage}
+	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: cmp.Or(opts.Reason, "worker_report"), Error: opts.ErrorMessage, StepErrors: opts.StepErrors}
+
+	// a waiter that is already final has no log row, and its entry no order
+	var order int64
 
 	if opts.Waiter != nil {
-		header.SatisfiedWaiter = &satisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
+		order = s.nextSatisfiedOrder(opts.Waiter.TaskID)
+		header.SatisfiedWaiter = &SatisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy, Order: order}
 	}
 
 	if err := w.append(ctx, r.log, p, opts.TaskID, finalEventKinds[opts.Status], header, opts.Payload); err != nil {
@@ -152,16 +165,32 @@ func (r *viewController) queueFinal(ctx context.Context, s *lockedRows, p *Pipel
 		r.queries.DeleteWaitConditionsForTask(ctx, p.DB(), []uuid.UUID{opts.TaskID})
 	}
 
-	// a waiter that is already final has no log row: nothing is appended to its topic, so its
-	// final event stays its last
-	if opts.Waiter == nil || !s.hasDurable(opts.Waiter.TaskID) {
+	if opts.Waiter == nil {
 		return nil, nil
 	}
 
-	// the entry references the task that satisfied it; the body is not copied
-	entry := durableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID}
+	if opts.Waiter.DAG {
+		r.queries.MarkDAGRunStepEnded(ctx, p.DB(), []sqlcv2.MarkDAGRunStepEndedParams{{ID: opts.Waiter.TaskID, At: pgtype.Timestamptz{Time: time.Now(), Valid: true}}})
+	}
 
-	if err := w.append(ctx, r.log, p, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, nil); err != nil {
+	// a waiter that is already final has no log row: nothing is appended to its topic, so its
+	// final event stays its last
+	if !s.hasDurable(opts.Waiter.TaskID) {
+		return nil, nil
+	}
+
+	// the entry references the task that satisfied it, without a copy of its body
+	entry := DurableEntryHeader{NodeID: opts.Waiter.NodeID, Order: order, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID, DAG: opts.Waiter.DAG}
+
+	var body []byte
+
+	if opts.Waiter.DAG {
+		// a DAG run is moved on from its own topic alone: the step's output and error go with it
+		entry.Error = opts.ErrorMessage
+		body = opts.Payload
+	}
+
+	if err := w.append(ctx, r.log, p, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, body); err != nil {
 		return nil, err
 	}
 
@@ -183,17 +212,90 @@ func (r *viewController) queueFinal(ctx context.Context, s *lockedRows, p *Pipel
 // delivery is the satisfied entry the caller delivers itself once the op has committed: nil when
 // the scheduler routes it, or when the waiter was already final and nothing was satisfied.
 func delivery(op *writeOp, entry *SatisfiedEntry, opts FinalizeTaskOpts) *SatisfiedEntry {
-	if !op.applied() || opts.DeliveredBy == nil || entry.TaskID == uuid.Nil {
+	if !op.applied() || opts.DeliveredBy == nil || entry == nil || entry.TaskID == uuid.Nil {
 		return nil
 	}
 
 	return entry
 }
 
+// retryOp ends a failed attempt with TASK_REQUEUED: the task is queued again on its next attempt,
+// held back until retryAt when it has one. Only the attempt that failed can retry the task.
+func (r *viewController) retryOp(ctx context.Context, place Placement, opts FinalizeTaskOpts, attempt int32, retryAt *time.Time) *writeOp {
+	if opts.ErrorMessage != nil && strings.ContainsRune(*opts.ErrorMessage, 0) {
+		msg := strings.ReplaceAll(*opts.ErrorMessage, "\x00", "")
+		opts.ErrorMessage = &msg
+	}
+
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{opts.TaskID}, durables: []uuid.UUID{opts.TaskID}}}
+
+	var started bool
+
+	op.guard = func(s *lockedRows) error {
+		t, ok := s.tasks[opts.TaskID]
+		started = opts.StartedAt != nil && ok && t.status == sqlcv2.V2RunActiveStatusASSIGNED
+
+		return s.task(opts.TaskID, taskRetry, &attempt)
+	}
+
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		if started {
+			if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, ReportHeader{Attempt: &attempt, At: *opts.StartedAt}, nil); err != nil {
+				return err
+			}
+
+			r.queries.UpdateActiveTaskStarted(ctx, p.GenericDB(), []sqlcv2.UpdateActiveTaskStartedParams{{
+				StartedAt:     pgtype.Timestamptz{Time: *opts.StartedAt, Valid: true},
+				EventSequence: place.EventSequence,
+				ChunkID:       place.ChunkID,
+				ID:            opts.TaskID,
+			}})
+		}
+
+		header := TaskRequeuedHeader{AbandonedAttempt: attempt, Reason: RequeueRetry, At: time.Now(), RetryAt: retryAt, Error: opts.ErrorMessage, Requested: opts.RetryAfter != nil}
+
+		if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskRequeued, header, nil); err != nil {
+			return err
+		}
+
+		r.queries.UpdateActiveTaskRetried(ctx, p.DB(), []sqlcv2.UpdateActiveTaskRetriedParams{{
+			RetryAfter:    nullTimestamptz(retryAt),
+			EventSequence: place.EventSequence,
+			ChunkID:       place.ChunkID,
+			ID:            opts.TaskID,
+		}})
+
+		return nil
+	}
+
+	return op
+}
+
+// failOp is FailTask's op: a retry while the task has one left and retryable, else the final
+// FAILED. The retry state is read ahead of the batch; the attempt the op is guarded on is what
+// keeps a stale read from applying.
+func (r *viewController) failOp(ctx context.Context, tenantID uuid.UUID, place Placement, opts FinalizeTaskOpts, attempt int32, retryable bool) (*writeOp, *SatisfiedEntry, bool, error) {
+	if retryable {
+		retryAt, ok, err := r.retryDue(ctx, tenantID, opts.TaskID, opts.RetryAfter)
+
+		if err != nil {
+			return nil, nil, false, err
+		}
+
+		if ok {
+			return r.retryOp(ctx, place, opts, attempt, retryAt), nil, true, nil
+		}
+	}
+
+	op, entry, err := r.finalizeOp(ctx, tenantID, place, opts)
+
+	return op, entry, false, err
+}
+
 // startOp writes a worker's start report: TASK_STARTED, once, while the task is assigned. A start
 // that is reported twice, or carried by a later request after it was written, adds nothing.
 func (r *viewController) startOp(ctx context.Context, place Placement, taskID uuid.UUID, attempt *int32, at time.Time) *writeOp {
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}, durables: []uuid.UUID{taskID}}}
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}, dagSteps: []uuid.UUID{taskID}, durables: []uuid.UUID{taskID}}}
 
 	var started bool
 
@@ -221,8 +323,8 @@ func (r *viewController) startOp(ctx context.Context, place Placement, taskID uu
 	return op
 }
 
-// queueTaskStarted queues TASK_STARTED and its projection; started_at is the time in the event's
-// header.
+// queueTaskStarted queues TASK_STARTED and its projections; started_at is the time in the event's
+// header, and the task's DAG run takes it as its first step's start.
 func (r *viewController) queueTaskStarted(ctx context.Context, p *Pipeline, w *wakeup, place Placement, taskID uuid.UUID, attempt *int32, at time.Time) error {
 	if err := w.append(ctx, r.log, p, taskID, EventKindTaskStarted, ReportHeader{Attempt: attempt, At: at}, nil); err != nil {
 		return err
@@ -235,7 +337,57 @@ func (r *viewController) queueTaskStarted(ctx context.Context, p *Pipeline, w *w
 		ID:            taskID,
 	}})
 
+	r.queries.MarkDAGRunStepStarted(ctx, p.GenericDB(), []sqlcv2.MarkDAGRunStepStartedParams{{
+		StartedAt: pgtype.Timestamptz{Time: at, Valid: true},
+		ID:        taskID,
+	}})
+
 	return nil
+}
+
+// refreshTimeoutOp moves the deadline of the task's running attempt on by increment; timeoutAt is
+// the new deadline once the batch has run, nil when the attempt has none.
+func (r *viewController) refreshTimeoutOp(ctx context.Context, place Placement, taskID uuid.UUID, attempt int32, increment time.Duration) (*writeOp, **time.Time) {
+	op := &writeOp{locks: locks{tasks: []uuid.UUID{taskID}, durables: []uuid.UUID{taskID}}}
+	timeoutAt := new(*time.Time)
+
+	op.guard = func(s *lockedRows) error {
+		return s.task(taskID, taskRefreshTimeout, &attempt)
+	}
+
+	var res *sqlcv2.UpdateActiveTaskTimeoutRefreshedBatchResults
+
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		if err := w.append(ctx, r.log, p, taskID, EventKindTaskTimeoutRefreshed, TimeoutRefreshedHeader{Attempt: attempt, Increment: increment, At: time.Now()}, nil); err != nil {
+			return err
+		}
+
+		res = r.queries.UpdateActiveTaskTimeoutRefreshed(ctx, p.DB(), []sqlcv2.UpdateActiveTaskTimeoutRefreshedParams{{
+			IncrementSeconds: increment.Seconds(),
+			EventSequence:    place.EventSequence,
+			ChunkID:          place.ChunkID,
+			ID:               taskID,
+		}})
+
+		return nil
+	}
+
+	op.read = func() error {
+		var err error
+
+		res.QueryRow(func(_ int, at pgtype.Timestamptz, rowErr error) {
+			if rowErr != nil && !errors.Is(rowErr, pgx.ErrNoRows) {
+				err = rowErr
+				return
+			}
+
+			*timeoutAt = timestamptzPtr(at)
+		})
+
+		return err
+	}
+
+	return op, timeoutAt
 }
 
 // extendLocks is what an op extending a durable task's log locks: its log row, and its active row
@@ -245,6 +397,7 @@ func extendLocks(parent DurableSpawn) locks {
 
 	if parent.StartedAt != nil {
 		l.tasks = []uuid.UUID{parent.TaskID}
+		l.dagSteps = []uuid.UUID{parent.TaskID}
 	}
 
 	return l
@@ -255,7 +408,14 @@ func extendLocks(parent DurableSpawn) locks {
 // still to be written (the task has not started yet).
 func (s *lockedRows) extend(parent DurableSpawn, latestNode, node int64) (started bool, err error) {
 	if parent.StartedAt != nil {
-		if err := s.task(parent.TaskID, taskSpawnFromWorker, parent.Attempt); err != nil {
+		// a worker's held start applies to a task with a worker; a DAG run's is the operator's
+		write := taskSpawnFromWorker
+
+		if parent.DAG {
+			write = taskSpawnFrom
+		}
+
+		if err := s.task(parent.TaskID, write, parent.Attempt); err != nil {
 			return false, err
 		}
 	}
@@ -269,4 +429,26 @@ func (s *lockedRows) extend(parent DurableSpawn, latestNode, node int64) (starte
 	}
 
 	return true, s.task(parent.TaskID, taskStart, parent.Attempt)
+}
+
+// queueEntry queues a DURABLE_ENTRY_CREATED on the parent's log, after its start when started.
+func (r *viewController) queueEntry(ctx context.Context, p *Pipeline, w *wakeup, place Placement, parent DurableSpawn, latestNode int64, entry DurableEntryHeader, started bool) error {
+	if started {
+		if err := r.queueTaskStarted(ctx, p, w, place, parent.TaskID, parent.Attempt, *parent.StartedAt); err != nil {
+			return err
+		}
+	}
+
+	if err := w.append(ctx, r.log, p, parent.TaskID, EventKindDurableEntryCreated, entry, nil); err != nil {
+		return err
+	}
+
+	r.queries.UpdateDurableTaskEntryCreated(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntryCreatedParams{{
+		NodeID:        max(entry.NodeID, latestNode),
+		EventSequence: place.EventSequence,
+		ChunkID:       place.ChunkID,
+		TaskID:        parent.TaskID,
+	}})
+
+	return nil
 }

@@ -1,8 +1,8 @@
 # V2 partition models
 
-The models check the code in #5777. **Holds** means TLC found no violation within the config's bounds. A green `check.sh` means all four verdicts match `expected.txt`.
+**Holds** means TLC found no violation within the config's bounds, and **breaks** marks an accepted trade-off. A green `check.sh` means all five verdicts match `expected.txt`, including the one that breaks.
 
-They cover partition ownership and chunk sealing only. The scheduler that runs on the owned partitions, and the reader that follows their event log, arrive with #5779.
+The models cover partition ownership and chunk sealing, not the reader that follows the event log or the passes of the namespaces.
 
 ## PartitionOwnership
 
@@ -12,11 +12,11 @@ They cover partition ownership and chunk sealing only. The scheduler that runs o
 
 ## LeaseLiveness
 
-**Does every partition eventually have a live owner that keeps polling it?** `healthy` and `claim-fails` **hold**.
+**Does every partition eventually have a live owner that keeps polling it?** `healthy` and `claim-fails` **hold**. In `stuck-loops`, `EventuallyServed` **breaks**.
 
 `v2_claim_partitions` in `sql/schema/v2.sql` renews the lease in the claim itself. A process whose claims always fail never counts toward `FairShare` in `pkg/repository/v2/ownership.go`. Deleting expired processes frees partitions that were already claimable. The model checks `reconcile` and `releaseExcess` in `pkg/scheduling/v2/pool.go` with bounded churn, fair ticks and lease expiry. Both checks assume that a running scheduler renews in time (`reconcile` gives a tick a third of the lease), that its claims and releases eventually succeed, and that claims read current leases atomically. When a running scheduler's lease lapses, two schedulers can briefly run a manager for the same partition, and `PartitionOwnership` covers their writes.
 
-The lease proves that a process is alive, not that its loops are progressing. #5779 models a scheduler whose partition loops stall while its lease keeps renewing.
+**Accepted trade-off.** The lease proves that a process is alive, not that its loops are progressing. In `stuck-loops`, scheduler C claims partitions but its managers (`partition_manager.go`) never poll, while the ownership tick goes on renewing C's lease. Healthy peers cannot take C's share, so those partitions stay idle until C restarts. Nothing is lost or written twice. A stalled partition is left to monitoring: whatever stalled C's loops may stall a new owner too, so handing the partition over is not a fix.
 
 ## ChunkSeal
 

@@ -14,9 +14,9 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 )
 
-// packedPayloadBytes bounds one payload of a packed message. pg_notify takes 8000 bytes and the
-// payload travels base64 inside two JSON envelopes; a larger one falls back to a table the
-// subscriber polls.
+// packedPayloadBytes bounds one payload of a packed message (wake-ups, dispatch pushes). pg_notify
+// takes 8000 bytes and the payload travels base64 inside two JSON envelopes; a larger one falls
+// back to a table the subscriber polls.
 const packedPayloadBytes = 4000
 
 // wakeQueue publishes the process's wake-ups, with what queued while the last publish ran packed

@@ -140,6 +140,44 @@ func TestRejectsTokenWhenSubjectDoesNotMatchStoredTenant(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// TestVerifiedTokenIsCheckedAgainstItsRowEveryCall: a token whose signature was verified once is
+// still rejected once its row is revoked or expired, and a token differing from it in any byte is
+// verified afresh.
+func TestVerifiedTokenIsCheckedAgainstItsRowEveryCall(t *testing.T) {
+	ctx := context.Background()
+	opts := &token.TokenOpts{Issuer: "hatchet", Audience: "hatchet", ServerURL: "http://localhost:8080"}
+	repo := &stubAPITokenRepository{}
+
+	mgr, err := token.NewJWTManager(newLocalEncryption(t), repo, opts)
+	require.NoError(t, err)
+
+	tenantID := uuid.New()
+	tok, err := mgr.GenerateTenantToken(ctx, tenantID, "cached", false, false, nil)
+	require.NoError(t, err)
+
+	for range 2 {
+		got, _, err := mgr.ValidateTenantToken(ctx, tok.Token)
+		require.NoError(t, err)
+		assert.Equal(t, tenantID, got)
+	}
+
+	tampered := []byte(tok.Token)
+	tampered[len(tampered)-2] ^= 1
+	_, _, err = mgr.ValidateTenantToken(ctx, string(tampered))
+	assert.Error(t, err)
+
+	row := repo.tokens[tok.TokenId]
+
+	row.Revoked = true
+	_, _, err = mgr.ValidateTenantToken(ctx, tok.Token)
+	assert.ErrorContains(t, err, "revoked")
+
+	row.Revoked = false
+	row.ExpiresAt = pgtype.Timestamp{Time: time.Now().Add(-time.Minute), Valid: true}
+	_, _, err = mgr.ValidateTenantToken(ctx, tok.Token)
+	assert.ErrorContains(t, err, "expired")
+}
+
 func newLocalEncryption(t *testing.T) encryption.EncryptionService {
 	t.Helper()
 

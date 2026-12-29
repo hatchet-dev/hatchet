@@ -121,7 +121,7 @@ func run(reset, bootstrap bool, schemaPath string) error {
 		}
 	}
 
-	fmt.Printf("bootstrapped %d partitions and the finalized view partitions for yesterday through the day after tomorrow\n", partitionCount)
+	fmt.Printf("bootstrapped %d partitions and the finalized view and event list partitions for yesterday through the day after tomorrow\n", partitionCount)
 
 	return nil
 }

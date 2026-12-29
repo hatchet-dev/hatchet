@@ -29,7 +29,7 @@ type multiplexedListener struct {
 
 	l *zerolog.Logger
 
-	subscribers   map[string][]chan *PubSubMessage
+	subscribers   map[string][]*subscriber
 	subscribersMu sync.RWMutex
 
 	listenerCtx context.Context
@@ -41,7 +41,7 @@ func newMultiplexedListener(l *zerolog.Logger, pool *pgxpool.Pool) *multiplexedL
 
 	return &multiplexedListener{
 		pool:        pool,
-		subscribers: make(map[string][]chan *PubSubMessage),
+		subscribers: make(map[string][]*subscriber),
 		cancel:      cancel,
 		listenerCtx: listenerCtx,
 		l:           l,
@@ -113,75 +113,74 @@ func (m *multiplexedListener) startListening() {
 	m.isListening = true
 }
 
+// subscriber is a listen call's handler. An inline one runs on the listener's goroutine, in
+// order; any other runs in a goroutine of its own. Neither waits in a buffer, so a burst that
+// outruns its handler is never dropped.
+type subscriber struct {
+	ctx    context.Context
+	f      func(ctx context.Context, notification *PubSubMessage) error
+	inline bool
+}
+
 func (m *multiplexedListener) publishToSubscribers(msg *PubSubMessage) {
 	m.subscribersMu.RLock()
-	defer m.subscribersMu.RUnlock()
+	subscribers := slices.Clone(m.subscribers[msg.QueueName])
+	m.subscribersMu.RUnlock()
 
-	if subscribers, exists := m.subscribers[msg.QueueName]; exists {
-		for _, ch := range subscribers {
-			select {
-			case ch <- msg:
-			default:
-				// Channel is full or closed, skip this subscriber
-				m.l.Warn().Str("queue", msg.QueueName).Msg("failed to send message to subscriber channel")
-			}
+	// called unlocked: a handler may wait on a lock whose holder is subscribing
+	for _, s := range subscribers {
+		if s.inline {
+			m.handle(s, msg)
+		} else {
+			go m.handle(s, msg)
 		}
 	}
 }
 
-func (m *multiplexedListener) subscribe(queueName string) chan *PubSubMessage {
-	m.subscribersMu.Lock()
-	defer m.subscribersMu.Unlock()
-
-	ch := make(chan *PubSubMessage, 100) // Buffered channel
-	m.subscribers[queueName] = append(m.subscribers[queueName], ch)
-	return ch
+func (m *multiplexedListener) handle(s *subscriber, msg *PubSubMessage) {
+	if err := s.f(s.ctx, msg); err != nil {
+		m.l.Error().Err(err).Msg("error processing notification")
+	}
 }
 
-func (m *multiplexedListener) unsubscribe(queueName string, ch chan *PubSubMessage) {
+func (m *multiplexedListener) subscribe(queueName string, s *subscriber) {
 	m.subscribersMu.Lock()
 	defer m.subscribersMu.Unlock()
 
-	if subscribers, exists := m.subscribers[queueName]; exists {
-		for i, subscriber := range subscribers {
-			if subscriber == ch {
-				close(ch)
-				m.subscribers[queueName] = slices.Delete(subscribers, i, i+1)
-				if len(m.subscribers[queueName]) == 0 {
-					delete(m.subscribers, queueName)
-				}
-				break
-			}
-		}
+	m.subscribers[queueName] = append(m.subscribers[queueName], s)
+}
+
+func (m *multiplexedListener) unsubscribe(queueName string, s *subscriber) {
+	m.subscribersMu.Lock()
+	defer m.subscribersMu.Unlock()
+
+	m.subscribers[queueName] = slices.DeleteFunc(m.subscribers[queueName], func(other *subscriber) bool { return other == s })
+
+	if len(m.subscribers[queueName]) == 0 {
+		delete(m.subscribers, queueName)
 	}
 }
 
 // NOTE: name is the target channel, not the global multiplex channel
 func (m *multiplexedListener) listen(ctx context.Context, name string, f func(ctx context.Context, notification *PubSubMessage) error) error {
+	return m.subscribeUntilDone(ctx, name, &subscriber{ctx: ctx, f: f})
+}
+
+// listenInline is listen with the handler called on the listener's goroutine, in order. A slow
+// handler holds up every channel's notifications, which wait in Postgres meanwhile.
+func (m *multiplexedListener) listenInline(ctx context.Context, name string, f func(ctx context.Context, notification *PubSubMessage) error) error {
+	return m.subscribeUntilDone(ctx, name, &subscriber{ctx: ctx, f: f, inline: true})
+}
+
+func (m *multiplexedListener) subscribeUntilDone(ctx context.Context, name string, s *subscriber) error {
 	m.startListening()
 
-	// Subscribe to the channel for the specific queue
-	ch := m.subscribe(name)
-	defer m.unsubscribe(name, ch)
+	m.subscribe(name, s)
+	defer m.unsubscribe(name, s)
 
-	for {
-		select {
-		case msg, ok := <-ch:
-			if !ok {
-				// Channel was closed
-				return nil
-			}
-			// Spawn handler as goroutine to avoid blocking message processing
-			go func(msg *PubSubMessage) {
-				err := f(ctx, msg)
-				if err != nil {
-					m.l.Error().Err(err).Msg("error processing notification")
-				}
-			}(msg)
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	<-ctx.Done()
+
+	return ctx.Err()
 }
 
 // wrapMessage wraps a payload in a PubSubMessage and marshals it.

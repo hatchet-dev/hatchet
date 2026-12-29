@@ -541,6 +541,12 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not start operator claimer: %w", err)
 		}
 
+		stopDAGOperatorsV2, err := startDAGOperatorsV2(sc, dv2)
+
+		if err != nil {
+			return fmt.Errorf("could not start v2 dag operators: %w", err)
+		}
+
 		grpcOpts := []grpc.ServerOpt{
 			grpc.WithConfig(sc),
 			grpc.WithIngestor(ei),
@@ -633,6 +639,10 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 			// the claimed operators are paused, drained and closed next, for the same reason
 			if err := operators.stop(); err != nil {
+				return err
+			}
+
+			if err := stopDAGOperatorsV2(); err != nil {
 				return err
 			}
 
@@ -986,14 +996,22 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		localScheduler = sv1
 
-		// the v2 scheduler runs next to the v1 scheduler: it owns the v2 partitions and closes
-		// and seals their chunks; it does nothing until a tenant opts in to v2
+		// the v2 scheduler runs next to the v1 scheduler: it owns the v2 partitions, closes and
+		// seals their chunks, and schedules the namespaces on them; it does nothing until a tenant
+		// opts in to v2
 		sv2, err := schedulerv2.New(
 			schedulerv2.WithRepository(sc.V2),
+			schedulerv2.WithPubSub(sc.PubSubV1),
 			schedulerv2.WithLogger(sc.Logger),
 			schedulerv2.WithPoolOpts(schedulingv2.PoolOpts{
 				OwnershipInterval:  sc.Runtime.V2OwnershipInterval,
 				ChunkCheckInterval: sc.Runtime.V2ChunkCheckInterval,
+				AckTimeout:         sc.Runtime.V2AckTimeout,
+				HeartbeatTimeout:   sc.Runtime.V2HeartbeatTimeout,
+				WaitHorizon:        sc.Runtime.V2WaitHorizon,
+				MaxReassignments:   sc.Runtime.MaxInternalRetryCount,
+				TailInterval:       sc.Runtime.V2TailInterval,
+				TailPage:           sc.Runtime.V2TailPage,
 				Chunks: repov2.ChunkPolicy{
 					MaxRows:   sc.Runtime.V2ChunkMaxRows,
 					MaxAge:    sc.Runtime.V2ChunkMaxAge,
@@ -1126,6 +1144,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		streamsSvc, err := streamssvc.NewService(
 			streamssvc.WithPubSub(sc.PubSubV1),
 			streamssvc.WithRepositoryV1(sc.V1),
+			streamssvc.WithRepositoryV2(sc.V2),
 			streamssvc.WithLogger(sc.Logger),
 			streamssvc.WithUsage(o11yUsage),
 			streamssvc.WithAnalytics(sc.Analytics),
@@ -1141,6 +1160,12 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		if err != nil {
 			return fmt.Errorf("could not start operator claimer: %w", err)
+		}
+
+		stopDAGOperatorsV2, err := startDAGOperatorsV2(sc, dv2)
+
+		if err != nil {
+			return fmt.Errorf("could not start v2 dag operators: %w", err)
 		}
 
 		grpcOpts := []grpc.ServerOpt{
@@ -1236,6 +1261,10 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 			// the claimed operators are paused, drained and closed next, for the same reason
 			if err := operators.stop(); err != nil {
+				return err
+			}
+
+			if err := stopDAGOperatorsV2(); err != nil {
 				return err
 			}
 

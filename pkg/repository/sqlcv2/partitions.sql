@@ -65,6 +65,7 @@ FROM
 
 -- name: ListNamespacesOnPartitions :many
 SELECT
+    id,
     tenant_id,
     namespace,
     partition_id
@@ -72,7 +73,79 @@ FROM
     v2_tenant_namespace
 WHERE
     partition_id = ANY(@partition_ids::smallint[])
-    AND state = 'ACTIVE';
+    AND state = 'ACTIVE'
+ORDER BY
+    last_active_at DESC;
+
+-- name: ListNamespaceStarts :many
+-- Where a new owner starts each namespace's cursor: the position the namespace's PRIMARY rows hold
+-- (the predecessor's; a namespace with none starts a bounded distance below the partition
+-- sequence's last_value, which the caller reads in the same snapshot).
+SELECT
+    tp.id AS tenant_namespace_id,
+    max(c.applied_event_id)::bigint AS applied_event_id
+FROM
+    v2_namespace_consumer c
+JOIN
+    v2_tenant_namespace tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
+WHERE
+    tp.partition_id = @partition_id::smallint
+    AND c.role = 'PRIMARY'
+    AND c.applied_event_id IS NOT NULL
+GROUP BY
+    tp.id;
+
+-- name: UpsertNamespaceConsumer :batchexec
+-- The consumer's row, inserted at its first checkpoint, in the batch that writes it; its position
+-- moves through CheckpointNamespace.
+INSERT INTO v2_namespace_consumer (
+    tenant_id,
+    namespace,
+    process_id,
+    role
+) VALUES (
+    @tenant_id::uuid,
+    @namespace::text,
+    @process_id::uuid,
+    @role::v2_consumer_role
+) ON CONFLICT (tenant_id, namespace, process_id) DO NOTHING;
+
+-- name: CheckpointNamespace :batchexec
+-- The namespace's own applied position, one row per namespace. Fenced by the function: an PRIMARY row
+-- is written only by the owner of the namespace's partition.
+SELECT
+    v2_checkpoint_namespace(@tenant_id::uuid, @namespace::text, @process_id::uuid, @event_id::bigint);
+
+-- name: DeleteDeadNamespaceConsumers :exec
+-- The rows of processes that are gone, on the partitions this process owns: a takeover has read
+-- its predecessor's position by the time its owner runs this.
+DELETE FROM
+    v2_namespace_consumer c
+USING
+    v2_tenant_namespace tp
+WHERE
+    tp.tenant_id = c.tenant_id
+    AND tp.namespace = c.namespace
+    AND tp.partition_id = ANY(@partition_ids::smallint[])
+    AND NOT EXISTS (
+        SELECT 1
+        FROM v2_process p
+        WHERE
+            p.process_id = c.process_id
+            AND p.expires_at > now()
+    );
+
+-- name: DeleteNamespaceConsumers :exec
+-- A process's own rows on the partitions it releases.
+DELETE FROM
+    v2_namespace_consumer c
+USING
+    v2_tenant_namespace tp
+WHERE
+    tp.tenant_id = c.tenant_id
+    AND tp.namespace = c.namespace
+    AND tp.partition_id = ANY(@partition_ids::smallint[])
+    AND c.process_id = @process_id::uuid;
 
 -- name: ActivateNextChunk :one
 SELECT
@@ -107,6 +180,10 @@ WHERE
 -- name: CreateFinalizedRunPartition :one
 SELECT
     create_v2_uuid7_range_partition('v2_finalized_runs', @target_date::date);
+
+-- name: CreateOlapEventPartition :one
+SELECT
+    create_v2_uuid7_range_partition('v2_olap_event', @target_date::date);
 
 -- name: AssertPartitionOwner :batchexec
 -- Fencing: aborts the batch it rides in when the process no longer holds the partition under the

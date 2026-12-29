@@ -23,6 +23,7 @@ import (
 // writeEnv is a tenant placed on a partition, with one task definition.
 type writeEnv struct {
 	vc       *viewController
+	sched    *schedulerRepository
 	pool     *pgxpool.Pool
 	tenantID uuid.UUID
 	place    Placement
@@ -51,7 +52,7 @@ func newWriteEnvOn(t testing.TB, pool *pgxpool.Pool, repo Repository) *writeEnv 
 	place, err := repo.Partitions().Resolve(ctx, tenantID, DefaultNamespace)
 	require.NoError(t, err)
 
-	e := &writeEnv{vc: repo.Views().(*viewController), pool: pool, tenantID: tenantID, place: place, repo: repo}
+	e := &writeEnv{vc: repo.Views().(*viewController), sched: repo.Scheduler().(*schedulerRepository), pool: pool, tenantID: tenantID, place: place, repo: repo}
 	e.cfg = e.define(t, "task", false)
 
 	return e
@@ -109,6 +110,35 @@ func (e *writeEnv) task(t testing.TB, status string) uuid.UUID {
 	return id
 }
 
+// passContext is a scheduler's pass over the tenant's namespace. A write of it is fenced on grant.
+func (e *writeEnv) passContext(processID uuid.UUID, grant Grant) PassContext {
+	return PassContext{
+		Placement: e.place,
+		Namespace: Namespace{ID: e.place.TenantNamespaceID, TenantID: e.tenantID, Namespace: DefaultNamespace, PartitionID: e.place.PartitionID},
+		ProcessID: processID,
+		Grant:     grant,
+		Now:       time.Now(),
+	}
+}
+
+// claim is a pass of a scheduler that has claimed the tenant's partition.
+func (e *writeEnv) claim(t testing.TB) PassContext {
+	t.Helper()
+
+	processID := uuid.New()
+	grants, err := e.sched.ClaimPartitions(context.Background(), processID, time.Hour)
+	require.NoError(t, err)
+
+	i := slices.IndexFunc(grants, func(g Grant) bool { return g.PartitionID == e.place.PartitionID })
+	require.GreaterOrEqual(t, i, 0)
+
+	return e.passContext(processID, grants[i])
+}
+
+func (e *writeEnv) assignment(id uuid.UUID) Assignment {
+	return Assignment{TaskID: id, WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID}
+}
+
 func (e *writeEnv) start(id uuid.UUID) *writeOp {
 	attempt := int32(0)
 	return e.vc.startOp(context.Background(), e.place, id, &attempt, time.Now())
@@ -130,6 +160,12 @@ func (e *writeEnv) status(t testing.TB, id uuid.UUID) string {
 	return queryOne[string](t, e.pool, `SELECT COALESCE((SELECT status::text FROM v2_active_runs WHERE id = $1), 'FINAL')`, id)
 }
 
+func (e *writeEnv) attempt(t testing.TB, id uuid.UUID) int32 {
+	t.Helper()
+
+	return queryOne[int32](t, e.pool, `SELECT retry_count + internal_retry_count FROM v2_active_runs WHERE id = $1`, id)
+}
+
 // events is how many events the task's topic has.
 func (e *writeEnv) events(t testing.TB, id uuid.UUID) int {
 	t.Helper()
@@ -146,13 +182,27 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 	e := newWriteEnv(t)
 	ctx := context.Background()
 
+	ps := &pass{PassContext: e.passContext(uuid.New(), Grant{}), vc: e.vc, r: e.sched, messages: map[uuid.UUID][]*DispatchMessage{}}
+
 	writes := map[taskWrite]func(id uuid.UUID) *writeOp{
-		taskStart: e.start,
+		taskAssign: func(id uuid.UUID) *writeOp { return ps.assign(ctx, e.assignment(id)) },
+		taskRequeueUnacked: func(id uuid.UUID) *writeOp {
+			return ps.requeue(ctx, Requeue{TaskID: id, Reason: RequeueUnacknowledged})
+		},
+		taskRequeueWorkerDown: func(id uuid.UUID) *writeOp { return ps.requeue(ctx, Requeue{TaskID: id, Reason: RequeueWorkerDown}) },
+		taskStart:             e.start,
+		taskRefreshTimeout: func(id uuid.UUID) *writeOp {
+			op, _ := e.vc.refreshTimeoutOp(ctx, e.place, id, 0, time.Minute)
+			return op
+		},
 		taskReport: func(id uuid.UUID) *writeOp {
 			return e.finalize(t, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCompleted, FromWorker: true})
 		},
 		taskFinalize: func(id uuid.UUID) *writeOp {
 			return e.finalize(t, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCancelled})
+		},
+		taskRetry: func(id uuid.UUID) *writeOp {
+			return e.vc.retryOp(ctx, e.place, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusFailed}, 0, nil)
 		},
 	}
 
@@ -165,7 +215,7 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 				before := e.events(t, id)
 
 				o := op(id)
-				require.NoError(t, e.vc.write(ctx, e.tenantID, e.place, o))
+				require.NoError(t, e.vc.write(ctx, e.tenantID, e.place, nil, o))
 
 				if write == taskStart && from == "RUNNING" {
 					// a start reported again on the attempt it started: accepted, and nothing to write
@@ -185,10 +235,14 @@ func TestTaskWritesFollowTheirRules(t *testing.T) {
 				}
 
 				require.NoError(t, o.err)
-				require.Equal(t, before+1, e.events(t, id))
+				require.Greater(t, e.events(t, id), before)
 
-				want := map[taskTo]string{toSame: from, toRunning: "RUNNING", toFinal: "FINAL"}[rule.to]
+				want := map[taskTo]string{toSame: from, toAssigned: "ASSIGNED", toRunning: "RUNNING", toQueuedNext: "QUEUED", toFinal: "FINAL"}[rule.to]
 				require.Equal(t, want, e.status(t, id))
+
+				if rule.to == toQueuedNext {
+					require.Equal(t, int32(1), e.attempt(t, id))
+				}
 			})
 		}
 	}
@@ -203,7 +257,7 @@ func TestStaleOpInBatchIsSkipped(t *testing.T) {
 	report := FinalizeTaskOpts{TaskID: a, Status: TaskFinalStatusCompleted, FromWorker: true}
 	first, again, other := e.finalize(t, report), e.finalize(t, report), e.start(b)
 
-	require.NoError(t, e.vc.write(context.Background(), e.tenantID, e.place, first, again, other))
+	require.NoError(t, e.vc.write(context.Background(), e.tenantID, e.place, nil, first, again, other))
 
 	require.NoError(t, first.err)
 	require.True(t, IsTaskNotActive(again.err))
@@ -225,7 +279,7 @@ func TestWriteOfSeveralNamespaces(t *testing.T) {
 	// a's id under f's tenant: the row is not f's, so there is nothing to start
 	foreign := f.start(a)
 
-	require.NoError(t, e.vc.writeGroups(context.Background(), []*writeGroup{
+	require.NoError(t, e.vc.writeGroups(context.Background(), nil, []*writeGroup{
 		{tenantID: f.tenantID, place: f.place, ops: []*writeOp{foreign, other}},
 		{tenantID: e.tenantID, place: e.place, ops: []*writeOp{first}},
 	}))
@@ -238,6 +292,48 @@ func TestWriteOfSeveralNamespaces(t *testing.T) {
 	require.Equal(t, 2, f.events(t, b), "TASK_CREATED and one TASK_STARTED")
 	require.Equal(t, "RUNNING", e.status(t, a))
 	require.Equal(t, "RUNNING", f.status(t, b))
+}
+
+// TestPassWriteSkipsStaleDecisions: a task assigned twice in one pass is assigned once, a lost
+// assignment on a task that is not assigned writes nothing, and the rest of the pass is written.
+func TestPassWriteSkipsStaleDecisions(t *testing.T) {
+	ctx := context.Background()
+	e := newWriteEnv(t)
+
+	a, b, c := e.task(t, "QUEUED"), e.task(t, "QUEUED"), e.task(t, "ASSIGNED")
+
+	written, err := e.sched.WriteDecisions(ctx, e.claim(t), Decisions{
+		Assignments: []Assignment{e.assignment(a), e.assignment(a), e.assignment(b)},
+		Lost:        []Assignment{e.assignment(c), e.assignment(b)},
+	})
+	require.NoError(t, err)
+
+	kinds := map[uuid.UUID][]EventKind{}
+
+	for _, row := range written.Events {
+		kinds[row.TopicID] = append(kinds[row.TopicID], row.Kind)
+	}
+
+	require.Equal(t, []EventKind{EventKindTaskAssigned}, kinds[a])
+	require.Equal(t, []EventKind{EventKindTaskAssigned}, kinds[b])
+	require.Equal(t, []EventKind{EventKindTaskAssignmentLost}, kinds[c])
+	require.Equal(t, 2, e.events(t, b), "TASK_CREATED and TASK_ASSIGNED")
+	require.Equal(t, "ASSIGNED", e.status(t, a))
+}
+
+// TestLargePassWritesEveryAssignment: a pass of more assignments than one statement takes.
+func TestLargePassWritesEveryAssignment(t *testing.T) {
+	e := newWriteEnv(t)
+
+	as := make([]Assignment, 1000)
+
+	for i := range as {
+		as[i] = e.assignment(e.task(t, "QUEUED"))
+	}
+
+	written, err := e.sched.WriteDecisions(context.Background(), e.claim(t), Decisions{Assignments: as})
+	require.NoError(t, err)
+	require.Len(t, written.Events, len(as))
 }
 
 // TestCachedPlansUseIndexes: a generic plan built while the active runs were drained still serves
@@ -262,8 +358,8 @@ func TestCachedPlansUseIndexes(t *testing.T) {
 	for range 10 {
 		id := e.task(t, "ASSIGNED")
 
-		require.NoError(t, vc.write(ctx, e.tenantID, e.place, e.start(id)))
-		require.NoError(t, vc.write(ctx, e.tenantID, e.place, e.finalize(t, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCompleted})))
+		require.NoError(t, vc.write(ctx, e.tenantID, e.place, nil, e.start(id)))
+		require.NoError(t, vc.write(ctx, e.tenantID, e.place, nil, e.finalize(t, FinalizeTaskOpts{TaskID: id, Status: TaskFinalStatusCompleted})))
 	}
 
 	rows, err := one.Query(ctx, `

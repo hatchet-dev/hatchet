@@ -107,8 +107,8 @@ func assignedDurableTask(ctx context.Context, t *testing.T) (d *Dispatcher, tena
 
 // TestHeldStartIsWrittenWhenItsClaimFails: the start report is the acknowledgement the scheduler's
 // timeout looks for, so the task must end up RUNNING whatever happens to the request that claimed
-// the held report. Here a durable task's first TriggerRuns claims it and then fails on a workflow
-// name nobody registered.
+// the held report. Here a durable task's first TriggerRuns claims it and is then refused, because
+// another process has the task's log at another node.
 func TestHeldStartIsWrittenWhenItsClaimFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -138,6 +138,10 @@ func TestHeldStartIsWrittenWhenItsClaimFails(t *testing.T) {
 			info.startMu.Lock()
 			held = info.start != nil
 			info.startMu.Unlock()
+
+			info.mu.Lock()
+			info.nextNodeID = 7
+			info.mu.Unlock()
 		}
 	}
 
@@ -145,11 +149,11 @@ func TestHeldStartIsWrittenWhenItsClaimFails(t *testing.T) {
 
 	_, err := d.handleTriggerRuns(ctx, tenantID, taskID, session, &v1contracts.DurableTaskTriggerRunsRequest{
 		DurableTaskExternalId: taskID.String(),
-		TriggerOpts:           []*v1contracts.TriggerWorkflowRequest{{Name: "not-registered"}},
+		TriggerOpts:           []*v1contracts.TriggerWorkflowRequest{{Name: "child", Input: `{}`}},
 	})
 
-	if err == nil {
-		t.Fatal("TriggerRuns for a workflow nobody registered succeeded, want it refused")
+	if !repov2.IsStaleInvocation(err) {
+		t.Fatalf("TriggerRuns on a stale view of the log returned %v, want it refused as stale", err)
 	}
 
 	if err := <-started; err != nil {

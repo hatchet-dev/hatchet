@@ -15,14 +15,25 @@ import (
 type taskWrite string
 
 const (
+	// the scheduler's decisions
+	taskAssign            taskWrite = "assign"
+	taskRequeueUnacked    taskWrite = "requeue_unacked"
+	taskRequeueWorkerDown taskWrite = "requeue_worker_down"
 	// a worker's reports
-	taskStart  taskWrite = "start"
-	taskReport taskWrite = "report"
-	// a final status that is not a worker's report
+	taskStart          taskWrite = "start"
+	taskRefreshTimeout taskWrite = "refresh_timeout"
+	taskReport         taskWrite = "report"
+	// a failed attempt queued again on its next attempt, by its worker's report or the scheduler's timeout
+	taskRetry taskWrite = "retry"
+	// a final status that is not a worker's report: a cancel, a timeout, a schedule timeout
 	taskFinalize taskWrite = "finalize"
 	// a spawn carrying its parent's start report: the parent must still be with its worker, on the
-	// attempt
+	// attempt; a DAG run, which the operator runs, in whatever status it is in
 	taskSpawnFromWorker taskWrite = "spawn_from_worker"
+	taskSpawnFrom       taskWrite = "spawn_from"
+	// a durable task's worker gives it up while it waits, and it is queued again once restored
+	taskEvict   taskWrite = "evict"
+	taskRestore taskWrite = "restore"
 )
 
 // taskTo is what a write leaves the active row in.
@@ -30,9 +41,13 @@ type taskTo int
 
 const (
 	toSame taskTo = iota
+	toAssigned
 	toRunning
+	// queued on the next attempt
+	toQueuedNext
 	// removed from the active rows: finalized
 	toFinal
+	toEvicted
 )
 
 type taskRule struct {
@@ -42,17 +57,27 @@ type taskRule struct {
 }
 
 var (
+	queued   = []sqlcv2.V2RunActiveStatus{sqlcv2.V2RunActiveStatusQUEUED}
 	assigned = []sqlcv2.V2RunActiveStatus{sqlcv2.V2RunActiveStatusASSIGNED}
 	// withWorker: a worker's report applies only while the task is assigned to a worker. A task
 	// queued again (its assignment lost, or requeued) refuses the report of the worker that still runs it.
 	withWorker = []sqlcv2.V2RunActiveStatus{sqlcv2.V2RunActiveStatusASSIGNED, sqlcv2.V2RunActiveStatusRUNNING}
+	evicted    = []sqlcv2.V2RunActiveStatus{sqlcv2.V2RunActiveStatusEVICTED}
 )
 
 var taskRules = map[taskWrite]taskRule{
-	taskStart:           {from: assigned, to: toRunning},
-	taskReport:          {from: withWorker, to: toFinal},
-	taskFinalize:        {to: toFinal},
-	taskSpawnFromWorker: {from: withWorker, to: toSame},
+	taskAssign:            {from: queued, to: toAssigned},
+	taskRequeueUnacked:    {from: assigned, to: toQueuedNext},
+	taskRequeueWorkerDown: {from: withWorker, to: toQueuedNext},
+	taskStart:             {from: assigned, to: toRunning},
+	taskRefreshTimeout:    {from: withWorker, to: toSame},
+	taskReport:            {from: withWorker, to: toFinal},
+	taskRetry:             {to: toQueuedNext},
+	taskFinalize:          {to: toFinal},
+	taskSpawnFromWorker:   {from: withWorker, to: toSame},
+	taskSpawnFrom:         {to: toSame},
+	taskEvict:             {from: withWorker, to: toEvicted},
+	taskRestore:           {from: evicted, to: toQueuedNext},
 }
 
 // guardError is a write that its guard refused: the row is not in a state the write is valid in.
@@ -104,10 +129,17 @@ func (s *lockedRows) task(id uuid.UUID, write taskWrite, attempt *int32) error {
 
 	switch rule.to {
 	case toSame:
+	case toAssigned:
+		t.status = sqlcv2.V2RunActiveStatusASSIGNED
 	case toRunning:
 		t.status = sqlcv2.V2RunActiveStatusRUNNING
+	case toQueuedNext:
+		t.status = sqlcv2.V2RunActiveStatusQUEUED
+		t.attempt++
 	case toFinal:
 		delete(s.tasks, id)
+	case toEvicted:
+		t.status = sqlcv2.V2RunActiveStatusEVICTED
 	}
 
 	return nil
@@ -117,28 +149,56 @@ func (s *lockedRows) task(id uuid.UUID, write taskWrite, attempt *int32) error {
 type lockedDurable struct {
 	invocation int32
 	latestNode int64
+	// satisfiedOrder is the order of the log's last satisfied entry, moved on by the batch's own
+	satisfiedOrder int64
 }
 
-// extendLog checks a write that appends entries to the task's durable log, up to node: the current
-// invocation, after latestNode, the log's end as the caller read it.
-func (s *lockedRows) extendLog(id uuid.UUID, invocation int32, latestNode, node int64) error {
+// onInvocation checks a write of the task's current invocation and returns its log row.
+func (s *lockedRows) onInvocation(id uuid.UUID, invocation int32) (*lockedDurable, error) {
 	d, ok := s.durables[id]
 
 	if !ok {
-		return refused(codeTaskNotActive, "durable task %s is not active", id)
+		return nil, refused(codeTaskNotActive, "durable task %s is not active", id)
 	}
 
 	if d.invocation != invocation {
-		return refused(codeStaleInvocation, "durable task %s is on invocation %d, not %d", id, d.invocation, invocation)
+		return nil, refused(codeStaleInvocation, "durable task %s is on invocation %d, not %d", id, d.invocation, invocation)
+	}
+
+	return d, nil
+}
+
+// extendLog checks a write that appends entries to the task's durable log, up to node: the current
+// invocation, after latestNode, the log's end as the caller read it. An entry registered again at
+// an earlier node leaves the end where it is.
+func (s *lockedRows) extendLog(id uuid.UUID, invocation int32, latestNode, node int64) error {
+	d, err := s.onInvocation(id, invocation)
+
+	if err != nil {
+		return err
 	}
 
 	if d.latestNode != latestNode {
 		return refused(codeDurableLogMoved, "durable task %s log is at node %d, not %d", id, d.latestNode, latestNode)
 	}
 
-	d.latestNode = node
+	d.latestNode = max(node, latestNode)
 
 	return nil
+}
+
+// nextSatisfiedOrder is the order the task's entry satisfied next is released to its worker in,
+// as UpdateDurableTaskEntrySatisfied counts it; zero with no durable log row locked.
+func (s *lockedRows) nextSatisfiedOrder(id uuid.UUID) int64 {
+	d, ok := s.durables[id]
+
+	if !ok {
+		return 0
+	}
+
+	d.satisfiedOrder++
+
+	return d.satisfiedOrder
 }
 
 // workerDown checks a WORKER_DOWN: valid while the worker is up on the process whose stream the
@@ -151,6 +211,19 @@ func (s *lockedRows) workerDown(id, processID uuid.UUID) error {
 	}
 
 	w.IsActive = false
+
+	return nil
+}
+
+// replay checks the replay of a finalized run: valid once, while the run is final. The run is then
+// active again, queued on attempt.
+func (s *lockedRows) replay(id uuid.UUID, attempt int32) error {
+	if !s.finals[id] {
+		return refused(codeTaskNotFinal, "task %s is not final", id)
+	}
+
+	delete(s.finals, id)
+	s.tasks[id] = &lockedTask{status: sqlcv2.V2RunActiveStatusQUEUED, attempt: attempt}
 
 	return nil
 }

@@ -14,7 +14,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
-	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
@@ -43,10 +42,8 @@ func (oc *otelCollectorImpl) Export(ctx context.Context, req *collectortracev1.E
 		return &collectortracev1.ExportTraceServiceResponse{}, nil
 	}
 
-	if routing.IsV2(ctx) {
-		return oc.exportV2(ctx, tenant, req)
-	}
-
+	// spans and their run lookups are keyed by run id alone and read by the API from these tables
+	// for either engine, so v2 stores them as v1 does
 	tenantId := tenant.ID
 
 	olapRepo := oc.repo.OLAP()

@@ -35,6 +35,14 @@ FROM
 WHERE
     id = @id::uuid;
 
+-- name: GetDAGVersion :one
+SELECT
+    *
+FROM
+    v2_dag_version
+WHERE
+    task_version_id = @task_version_id::uuid;
+
 -- name: ListDAGSteps :many
 -- The steps of a DAG version in registration order, the on-failure step among them.
 SELECT
@@ -132,6 +140,7 @@ INSERT INTO v2_task_version (
     schedule_timeout,
     execution_timeout,
     retries,
+    max_reassignments,
     retry_backoff_factor,
     retry_max_backoff,
     default_priority,
@@ -163,6 +172,7 @@ INSERT INTO v2_task_version (
     @schedule_timeout::interval,
     @execution_timeout::interval,
     @retries::integer,
+    sqlc.narg('max_reassignments')::integer,
     sqlc.narg('retry_backoff_factor')::double precision,
     sqlc.narg('retry_max_backoff')::interval,
     @default_priority::integer,
@@ -193,6 +203,7 @@ SET
     schedule_timeout = @schedule_timeout::interval,
     execution_timeout = @execution_timeout::interval,
     retries = @retries::integer,
+    max_reassignments = sqlc.narg('max_reassignments')::integer,
     retry_backoff_factor = sqlc.narg('retry_backoff_factor')::double precision,
     retry_max_backoff = sqlc.narg('retry_max_backoff')::interval,
     default_priority = @default_priority::integer,
@@ -395,7 +406,7 @@ SELECT
     @task_version_id::uuid
 ON CONFLICT DO NOTHING;
 
--- name: PauseTaskVersion :exec
+-- name: PauseTaskVersion :many
 -- Pause is state of the definition: every version row of the name and the definitions of their steps. Run under
 -- LockTaskVersionName in the same transaction, so a registration cannot add rows it misses.
 WITH roots AS (
@@ -418,9 +429,11 @@ SET
     paused_queue_ttl = @paused_queue_ttl::interval
 WHERE
     id IN (SELECT id FROM roots)
-    OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots));
+    OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots))
+RETURNING
+    id;
 
--- name: UnpauseTaskVersion :exec
+-- name: UnpauseTaskVersion :many
 -- Run under LockTaskVersionName in the same transaction, as PauseTaskVersion.
 WITH roots AS (
     SELECT
@@ -442,7 +455,24 @@ SET
     paused_queue_ttl = NULL
 WHERE
     id IN (SELECT id FROM roots)
-    OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots));
+    OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots))
+RETURNING
+    id;
+
+-- name: ListPausedTaskVersions :many
+-- The scheduler's snapshot of a namespace's paused definitions: their tasks stay queued, and are
+-- cancelled once queued past the pause's queue TTL.
+SELECT
+    id,
+    paused_at,
+    paused_queue_ttl
+FROM
+    v2_task_version
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND namespace = @namespace::text
+    AND paused_at IS NOT NULL
+    AND deleted_at IS NULL;
 
 -- name: UpsertConcurrencyStrategy :exec
 -- A shared strategy is declared by the registrations that reference it; the latest declaration wins,
@@ -475,3 +505,122 @@ INSERT INTO v2_concurrency_strategy (
     max_runs = EXCLUDED.max_runs,
     max_runs_expression = EXCLUDED.max_runs_expression,
     updated_at = now();
+
+-- name: ListTaskVersionConcurrency :many
+-- A version's concurrency strategies in position order, a shared one resolved to its row; a shared
+-- strategy that is not declared (yet) is left out.
+SELECT
+    c.position,
+    c.shared_strategy_name,
+    (CASE WHEN c.shared_strategy_name IS NULL THEN c.strategy ELSE s.strategy END)::v2_concurrency_limit_strategy AS strategy,
+    (CASE WHEN c.shared_strategy_name IS NULL THEN c.expression ELSE s.expression END)::text AS expression,
+    COALESCE(CASE WHEN c.shared_strategy_name IS NULL THEN c.max_runs ELSE s.max_runs END, 0)::integer AS max_runs,
+    COALESCE(CASE WHEN c.shared_strategy_name IS NULL THEN c.max_runs_expression ELSE s.max_runs_expression END, '')::text AS max_runs_expression
+FROM
+    v2_task_version_concurrency c
+JOIN
+    v2_task_version v ON v.id = c.task_version_id
+LEFT JOIN
+    v2_concurrency_strategy s ON s.tenant_id = v.tenant_id AND s.namespace = v.namespace AND s.name = c.shared_strategy_name
+WHERE
+    c.task_version_id = @task_version_id::uuid
+    AND (c.shared_strategy_name IS NULL OR s.name IS NOT NULL)
+ORDER BY
+    c.position;
+
+-- name: ListTaskVersionWaitConditions :many
+SELECT
+    kind,
+    readable_data_key,
+    action,
+    or_group_id,
+    expression,
+    sleep_duration,
+    event_key,
+    parent_readable_id
+FROM
+    v2_task_version_wait_condition
+WHERE
+    task_version_id = @task_version_id::uuid
+ORDER BY
+    position;
+
+-- name: ListTaskVersionDesiredWorkerLabels :many
+SELECT
+    key,
+    str_value,
+    int_value,
+    required,
+    comparator,
+    weight
+FROM
+    v2_task_version_desired_worker_label
+WHERE
+    task_version_id = @task_version_id::uuid
+ORDER BY
+    key;
+
+-- name: ListTaskVersionRateLimits :many
+SELECT
+    key,
+    key_expression,
+    units,
+    units_expression,
+    limit_value,
+    limit_expression,
+    duration,
+    duration_expression
+FROM
+    v2_task_version_rate_limit
+WHERE
+    task_version_id = @task_version_id::uuid
+ORDER BY
+    key;
+
+-- name: ListLatestTaskVersions :many
+-- The API's workflow list: the latest version of each of a tenant's DAGs and standalone tasks (not
+-- the definitions of a DAG's steps), by name, optionally those whose name contains name_filter.
+SELECT
+    id,
+    namespace,
+    name,
+    created_at,
+    updated_at,
+    paused_at
+FROM
+    v2_task_version
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND is_latest
+    AND deleted_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM v2_dag_step s WHERE s.task_version_id = v2_task_version.id)
+    AND (sqlc.narg('name_filter')::text IS NULL OR name ILIKE '%' || sqlc.narg('name_filter')::text || '%')
+ORDER BY
+    name, namespace
+LIMIT @lim::bigint
+OFFSET @off::bigint;
+
+-- name: SetDynamicDAGRequest :exec
+UPDATE
+    v2_dag_version
+SET
+    dynamic_request = @request::bytea
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: GetLatestDAGKind :one
+-- Whether the latest version of a name is a DAG, and a dynamic one.
+SELECT
+    v.id,
+    (d.task_version_id IS NOT NULL)::boolean AS is_dag,
+    (d.dynamic_request IS NOT NULL)::boolean AS is_dynamic
+FROM
+    v2_task_version v
+LEFT JOIN
+    v2_dag_version d ON d.task_version_id = v.id
+WHERE
+    v.tenant_id = @tenant_id::uuid
+    AND v.namespace = @namespace::text
+    AND v.name = @name::text
+    AND v.is_latest
+    AND v.deleted_at IS NULL;

@@ -13,35 +13,51 @@ import (
 
 // Every write to the log and the views goes through write, in two round trips on one connection:
 //
-//  1. BEGIN and the rows the ops touch, locked in one fixed order (sqlcv2/writes.sql) and read.
+//  1. BEGIN, the fence when the writer has one, and the rows the ops touch, locked in one fixed
+//     order (sqlcv2/writes.sql) and read.
 //  2. Each op's guard checks it against the locked rows (transitions.go) and moves them on, so a
 //     later op of the batch sees the earlier ones; the statements of the ops that hold are sent
 //     with COMMIT. An op whose guard does not hold writes nothing and the rest go on.
 //
 // An op that has to claim or read more before it can decide (prepare) adds a round trip between
-// the two.
+// the two. A fenced write whose ops all guard themselves in SQL goes in one.
 //
 // So only events that took effect are in the log, the views are written in the same transaction,
 // and a topic's ids are handed out in commit order (its row is locked before any of them is taken).
 
+// waitNode is a durable task's wait, by the node of its log entry.
+type waitNode struct {
+	taskID uuid.UUID
+	nodeID int64
+}
+
 // locks is the rows an op needs locked, and read, before its guard runs.
 type locks struct {
-	workers  []uuid.UUID
-	tasks    []uuid.UUID
+	workers []uuid.UUID
+	tasks   []uuid.UUID
+	// dagSteps are DAG steps whose start may write their run's row
+	dagSteps []uuid.UUID
+	finals   []uuid.UUID
 	durables []uuid.UUID
+	waits    []waitNode
 }
 
 func (l *locks) add(o locks) {
 	l.workers = append(l.workers, o.workers...)
 	l.tasks = append(l.tasks, o.tasks...)
+	l.dagSteps = append(l.dagSteps, o.dagSteps...)
+	l.finals = append(l.finals, o.finals...)
 	l.durables = append(l.durables, o.durables...)
+	l.waits = append(l.waits, o.waits...)
 }
 
 // lockedRows is what the first round trip read, as the ops accepted so far left it.
 type lockedRows struct {
 	workers  map[uuid.UUID]*sqlcv2.LockWorkersForWriteRow
 	tasks    map[uuid.UUID]*lockedTask
+	finals   map[uuid.UUID]bool
 	durables map[uuid.UUID]*lockedDurable
+	waits    map[waitNode]bool
 }
 
 // hasDurable reports whether the task's durable log row exists: whether the task is durable and
@@ -68,6 +84,9 @@ type writeOp struct {
 	// read reads the op's own results once the batch has run. Its statements must come after the
 	// op's last event: the events are read first.
 	read func() error
+	// quiet leaves the op's events out of the wake-up: the scheduler's own decisions, which it
+	// applies from the write's result, and which no run subscription waits on
+	quiet bool
 
 	// err is the guard's verdict, once write has run
 	err    error
@@ -77,6 +96,23 @@ type writeOp struct {
 // applied reports whether the op's guard held and its statements committed.
 func (op *writeOp) applied() bool {
 	return op.err == nil
+}
+
+// rows is the events the op appended, as they were written.
+func (op *writeOp) rows() []EventRow {
+	rows := make([]EventRow, len(op.events))
+
+	for i, e := range op.events {
+		rows[i] = e.EventRow
+	}
+
+	return rows
+}
+
+// writeFence is the partition claim a scheduler's write is fenced on.
+type writeFence struct {
+	grant     Grant
+	processID uuid.UUID
 }
 
 // writeGroup is the ops of one namespace in a write: they share its tenant, its placement and the
@@ -92,23 +128,24 @@ type writeGroup struct {
 // one is a write of a single op whose refusal is the caller's error: a worker's report on a task
 // that is no longer active comes back as IsTaskNotActive.
 func (r *viewController) one(ctx context.Context, tenantID uuid.UUID, place Placement, op *writeOp) error {
-	if err := r.write(ctx, tenantID, place, op); err != nil {
+	if err := r.write(ctx, tenantID, place, nil, op); err != nil {
 		return err
 	}
 
 	return op.err
 }
 
-// write runs the ops as one transaction (see above). Its error is the batch's own (the connection,
-// a statement), and then nothing was written; each op's guard verdict is in op.err. The wake-up is
-// published once the batch has committed.
-func (r *viewController) write(ctx context.Context, tenantID uuid.UUID, place Placement, ops ...*writeOp) error {
-	return r.writeGroups(ctx, []*writeGroup{{tenantID: tenantID, place: place, ops: ops}})
+// write runs the ops as one transaction (see above). Its error is the batch's own (the fence, the
+// connection, a statement), and then nothing was written; each op's guard verdict is in op.err. The
+// wake-up is published once the batch has committed.
+func (r *viewController) write(ctx context.Context, tenantID uuid.UUID, place Placement, fence *writeFence, ops ...*writeOp) error {
+	return r.writeGroups(ctx, fence, []*writeGroup{{tenantID: tenantID, place: place, ops: ops}})
 }
 
-// writeGroups runs the ops of several namespaces of one partition as one transaction: each group's
-// ops are locked, guarded and woken up as their own write would, and all of them commit or none do.
-func (r *viewController) writeGroups(ctx context.Context, groups []*writeGroup) error {
+// writeGroups runs the ops of several namespaces of one partition as one transaction, under one
+// fence: each group's ops are locked, guarded and woken up as their own write would, and all of
+// them commit or none do.
+func (r *viewController) writeGroups(ctx context.Context, fence *writeFence, groups []*writeGroup) error {
 	conn, err := r.pool.Acquire(ctx)
 
 	if err != nil {
@@ -125,7 +162,15 @@ func (r *viewController) writeGroups(ctx context.Context, groups []*writeGroup) 
 		}
 	}()
 
-	if err := r.lock(ctx, conn, groups); err != nil {
+	p := NewPipeline()
+
+	// the locks and the statements go together when no guard has to read the locked rows in Go;
+	// finishLocks reads the locks' results then
+	var finishLocks func() error
+
+	if fence != nil && guardsInSQL(groups) {
+		finishLocks = r.queueLocks(ctx, p, fence, groups)
+	} else if err := r.lock(ctx, conn, fence, groups); err != nil {
 		return err
 	}
 
@@ -143,7 +188,6 @@ func (r *viewController) writeGroups(ctx context.Context, groups []*writeGroup) 
 		}
 	}
 
-	p := NewPipeline()
 	wakeups := make([]*wakeup, len(groups))
 
 	for i, g := range groups {
@@ -182,6 +226,13 @@ func (r *viewController) writeGroups(ctx context.Context, groups []*writeGroup) 
 		return err
 	}
 
+	if finishLocks != nil {
+		if err := finishLocks(); err != nil {
+			_ = p.Close()
+			return err
+		}
+	}
+
 	var readErr error
 
 	for _, g := range groups {
@@ -218,11 +269,34 @@ func (r *viewController) writeGroups(ctx context.Context, groups []*writeGroup) 
 		return nil
 	}
 
-	for _, w := range wakeups {
-		w.publish()
+	for i, g := range groups {
+		var published []*AppendedEvent
+
+		for _, op := range g.ops {
+			if op.applied() && !op.quiet {
+				published = append(published, op.events...)
+			}
+		}
+
+		wakeups[i].events = published
+		wakeups[i].publish()
 	}
 
 	return nil
+}
+
+// guardsInSQL reports whether no op of the write guards or prepares in Go, so its statements can be
+// sent with its locks.
+func guardsInSQL(groups []*writeGroup) bool {
+	for _, g := range groups {
+		for _, op := range g.ops {
+			if op.guard != nil || op.prepare != nil {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 func firstErr(a, b error) error {
@@ -249,15 +323,50 @@ func rollback(ctx context.Context, conn *pgxpool.Conn) {
 	}
 }
 
-// lock is the first round trip: BEGIN, and every group's rows locked and read into its locked rows.
-//
-// Every write takes its rows kind by kind in the same order, workers, runs, durable logs, whichever
-// namespaces it writes for: a write of several namespaces that took one namespace's rows before the
-// next one's could hold a run and wait on a worker that a single write holds while it waits on that
-// run.
-func (r *viewController) lock(ctx context.Context, conn *pgxpool.Conn, groups []*writeGroup) error {
+// lock is the first round trip: BEGIN, the fence, and every group's rows locked and read into its
+// locked rows.
+func (r *viewController) lock(ctx context.Context, conn *pgxpool.Conn, fence *writeFence, groups []*writeGroup) error {
 	p := NewPipeline()
+	finish := r.queueLocks(ctx, p, fence, groups)
+
+	// the next round trip's pipeline starts from the pool's mode
+	p.planCache(false)
+
+	if err := p.Send(ctx, conn); err != nil {
+		return err
+	}
+
+	err := finish()
+
+	if closeErr := p.Close(); err == nil {
+		err = closeErr
+	}
+
+	return err
+}
+
+// queueLocks queues BEGIN, the fence and the lock queries on p; finish reads their results once p
+// is sent, before anything queued after them.
+//
+// Every write takes its rows kind by kind in the same order, workers, runs, finalized runs, durable
+// logs, whichever namespaces it writes for: a write of several namespaces that took one namespace's
+// rows before the next one's could hold a run and wait on a worker that a single write holds while
+// it waits on that run.
+func (r *viewController) queueLocks(ctx context.Context, p *Pipeline, fence *writeFence, groups []*writeGroup) (finish func() error) {
 	p.queue("BEGIN")
+
+	var reads []func() error
+
+	if fence != nil {
+		res := r.queries.AssertPartitionOwner(ctx, p.DB(), []sqlcv2.AssertPartitionOwnerParams{{PartitionID: fence.grant.PartitionID, ProcessID: fence.processID, Generation: fence.grant.Generation}})
+
+		reads = append(reads, func() error {
+			var err error
+			res.Exec(func(_ int, e error) { err = e })
+
+			return fenceErr(err, fence.grant)
+		})
+	}
 
 	alls := make([]locks, len(groups))
 
@@ -269,11 +378,11 @@ func (r *viewController) lock(ctx context.Context, conn *pgxpool.Conn, groups []
 		g.locked = &lockedRows{
 			workers:  make(map[uuid.UUID]*sqlcv2.LockWorkersForWriteRow),
 			tasks:    make(map[uuid.UUID]*lockedTask),
+			finals:   make(map[uuid.UUID]bool),
 			durables: make(map[uuid.UUID]*lockedDurable),
+			waits:    make(map[waitNode]bool),
 		}
 	}
-
-	var reads []func() error
 
 	for i, g := range groups {
 		if ids := uniq(alls[i].workers); len(ids) > 0 {
@@ -287,8 +396,8 @@ func (r *viewController) lock(ctx context.Context, conn *pgxpool.Conn, groups []
 	}
 
 	for i, g := range groups {
-		if ids := uniq(alls[i].tasks); len(ids) > 0 {
-			res := r.queries.LockActiveRunsForWrite(ctx, p.GenericDB(), []sqlcv2.LockActiveRunsForWriteParams{{TenantID: g.tenantID, Ids: ids}})
+		if ids, steps := uniq(alls[i].tasks), uniq(alls[i].dagSteps); len(ids) > 0 || len(steps) > 0 {
+			res := r.queries.LockActiveRunsForWrite(ctx, p.GenericDB(), []sqlcv2.LockActiveRunsForWriteParams{{TenantID: g.tenantID, Ids: ids, DagSteps: steps}})
 			s := g.locked
 
 			reads = append(reads, func() error {
@@ -300,38 +409,62 @@ func (r *viewController) lock(ctx context.Context, conn *pgxpool.Conn, groups []
 	}
 
 	for i, g := range groups {
+		if ids := uniq(alls[i].finals); len(ids) > 0 {
+			res := r.queries.LockFinalizedRunsForWrite(ctx, p.GenericDB(), []sqlcv2.LockFinalizedRunsForWriteParams{{TenantID: g.tenantID, Ids: ids}})
+			s := g.locked
+
+			reads = append(reads, func() error {
+				return readMany(res.Query, func(id uuid.UUID) { s.finals[id] = true })
+			})
+		}
+	}
+
+	for i, g := range groups {
 		if ids := uniq(alls[i].durables); len(ids) > 0 {
 			res := r.queries.LockDurableLogsForWrite(ctx, p.GenericDB(), []sqlcv2.LockDurableLogsForWriteParams{{TenantID: g.tenantID, TaskIds: ids}})
 			s := g.locked
 
 			reads = append(reads, func() error {
 				return readMany(res.Query, func(row *sqlcv2.LockDurableLogsForWriteRow) {
-					s.durables[row.TaskID] = &lockedDurable{invocation: row.InvocationCount, latestNode: row.LatestNodeID}
+					s.durables[row.TaskID] = &lockedDurable{invocation: row.InvocationCount, latestNode: row.LatestNodeID, satisfiedOrder: row.LatestSatisfiedOrder}
 				})
 			})
 		}
 	}
 
-	// the next round trip's pipeline starts from the pool's mode
-	p.planCache(false)
+	for i, g := range groups {
+		waits := uniq(alls[i].waits)
 
-	if err := p.Send(ctx, conn); err != nil {
-		return err
-	}
-
-	var err error
-
-	for _, read := range reads {
-		if err = read(); err != nil {
-			break
+		if len(waits) == 0 {
+			continue
 		}
+
+		params := sqlcv2.ListWaitNodesForWriteParams{}
+
+		for _, k := range waits {
+			params.TaskIds = append(params.TaskIds, k.taskID)
+			params.NodeIds = append(params.NodeIds, k.nodeID)
+		}
+
+		res := r.queries.ListWaitNodesForWrite(ctx, p.DB(), []sqlcv2.ListWaitNodesForWriteParams{params})
+		s := g.locked
+
+		reads = append(reads, func() error {
+			return readMany(res.Query, func(row *sqlcv2.ListWaitNodesForWriteRow) {
+				s.waits[waitNode{taskID: row.TaskID, nodeID: row.DurableNodeID.Int64}] = true
+			})
+		})
 	}
 
-	if closeErr := p.Close(); err == nil {
-		err = closeErr
-	}
+	return func() error {
+		for _, read := range reads {
+			if err := read(); err != nil {
+				return err
+			}
+		}
 
-	return err
+		return nil
+	}
 }
 
 // readMany reads a :batchmany result of one batch entry.
@@ -352,9 +485,9 @@ func readMany[R any](query func(func(int, []R, error)), f func(R)) error {
 	return err
 }
 
-func uniq(in []uuid.UUID) []uuid.UUID {
-	seen := make(map[uuid.UUID]struct{}, len(in))
-	out := make([]uuid.UUID, 0, len(in))
+func uniq[T comparable](in []T) []T {
+	seen := make(map[T]struct{}, len(in))
+	out := make([]T, 0, len(in))
 
 	for _, v := range in {
 		if _, ok := seen[v]; ok {

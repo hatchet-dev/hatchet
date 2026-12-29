@@ -1190,6 +1190,7 @@ const (
 	V2RunActiveStatusPAUSED               V2RunActiveStatus = "PAUSED"
 	V2RunActiveStatusASSIGNED             V2RunActiveStatus = "ASSIGNED"
 	V2RunActiveStatusRUNNING              V2RunActiveStatus = "RUNNING"
+	V2RunActiveStatusEVICTED              V2RunActiveStatus = "EVICTED"
 )
 
 func (e *V2RunActiveStatus) Scan(src interface{}) error {
@@ -1236,7 +1237,8 @@ func (e V2RunActiveStatus) Valid() bool {
 		V2RunActiveStatusWAITINGFORCONDITIONS,
 		V2RunActiveStatusPAUSED,
 		V2RunActiveStatusASSIGNED,
-		V2RunActiveStatusRUNNING:
+		V2RunActiveStatusRUNNING,
+		V2RunActiveStatusEVICTED:
 		return true
 	}
 	return false
@@ -1252,6 +1254,7 @@ func AllV2RunActiveStatusValues() []V2RunActiveStatus {
 		V2RunActiveStatusPAUSED,
 		V2RunActiveStatusASSIGNED,
 		V2RunActiveStatusRUNNING,
+		V2RunActiveStatusEVICTED,
 	}
 }
 
@@ -2259,6 +2262,7 @@ type V2ActiveRuns struct {
 	AssignedAt          pgtype.Timestamptz                           `json:"assigned_at"`
 	StartedAt           pgtype.Timestamptz                           `json:"started_at"`
 	TimeoutAt           pgtype.Timestamptz                           `json:"timeout_at"`
+	FirstStepStartedAt  pgtype.Timestamptz                           `json:"first_step_started_at"`
 }
 
 type V2ApiToken struct {
@@ -2320,11 +2324,12 @@ type V2DagStep struct {
 }
 
 type V2DagVersion struct {
-	TaskVersionID uuid.UUID          `json:"task_version_id"`
-	TenantID      uuid.UUID          `json:"tenant_id"`
-	Namespace     string             `json:"namespace"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	TaskVersionID  uuid.UUID          `json:"task_version_id"`
+	TenantID       uuid.UUID          `json:"tenant_id"`
+	Namespace      string             `json:"namespace"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	DynamicRequest []byte             `json:"dynamic_request"`
 }
 
 type V2DurableStream struct {
@@ -2338,6 +2343,7 @@ type V2DurableStream struct {
 	LastPublishedAt pgtype.Timestamptz                           `json:"last_published_at"`
 	LastOffset      int64                                        `json:"last_offset"`
 	StartingOffset  int64                                        `json:"starting_offset"`
+	StartingEventID int64                                        `json:"starting_event_id"`
 }
 
 type V2DurableStreamProducerCursor struct {
@@ -2480,13 +2486,14 @@ type V2NamespaceConsumer struct {
 }
 
 type V2OlapEvent struct {
-	TenantID           uuid.UUID `json:"tenant_id"`
-	TenantNamespaceID  int64     `json:"tenant_namespace_id"`
-	LastEventID        int64     `json:"last_event_id"`
-	ChunkID            int64     `json:"chunk_id"`
-	ID                 uuid.UUID `json:"id"`
-	Key                string    `json:"key"`
-	AdditionalMetadata []byte    `json:"additional_metadata"`
+	TenantID           uuid.UUID   `json:"tenant_id"`
+	TenantNamespaceID  int64       `json:"tenant_namespace_id"`
+	LastEventID        int64       `json:"last_event_id"`
+	ChunkID            int64       `json:"chunk_id"`
+	ID                 uuid.UUID   `json:"id"`
+	Key                string      `json:"key"`
+	Scope              pgtype.Text `json:"scope"`
+	AdditionalMetadata []byte      `json:"additional_metadata"`
 }
 
 type V2OlapEventMinute struct {
@@ -3139,6 +3146,10 @@ type V2WaitCondition struct {
 	ReadableDataKey   string                                       `json:"readable_data_key"`
 	Expression        pgtype.Text                                  `json:"expression"`
 	EventKey          pgtype.Text                                  `json:"event_key"`
+	EventScope        pgtype.Text                                  `json:"event_scope"`
+	MatchedChunkID    pgtype.Int8                                  `json:"matched_chunk_id"`
+	MatchedTopicID    *uuid.UUID                                   `json:"matched_topic_id"`
+	MatchedEventID    pgtype.Int8                                  `json:"matched_event_id"`
 	WaitForTaskID     *uuid.UUID                                   `json:"wait_for_task_id"`
 	SleepUntil        pgtype.Timestamptz                           `json:"sleep_until"`
 	RegisteredAt      pgtype.Timestamptz                           `json:"registered_at"`

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -26,14 +27,115 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/validator"
 )
 
-var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("the v2 engine does not serve this RPC yet"))
-
 func (a *AdminServiceImpl) cancelTasksV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.CancelTasksRequest) (*contracts.CancelTasksResponse, error) {
-	return nil, errUnimplemented
+	cancelled, err := a.onRunsV2(ctx, tenant.ID, req.ExternalIds, req.Filter, "cancel", a.repov2.Views().CancelRuns)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &contracts.CancelTasksResponse{CancelledTasks: cancelled}, nil
 }
 
 func (a *AdminServiceImpl) replayTasksV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.ReplayTasksRequest) (*contracts.ReplayTasksResponse, error) {
-	return nil, errUnimplemented
+	replayed, err := a.onRunsV2(ctx, tenant.ID, req.ExternalIds, req.Filter, "replay", a.repov2.Views().ReplayRuns)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &contracts.ReplayTasksResponse{ReplayedTasks: replayed}, nil
+}
+
+// onRunsV2 applies a cancel or replay to the runs the request names, and gives the ids it applied to.
+func (a *AdminServiceImpl) onRunsV2(ctx context.Context, tenantID uuid.UUID, externalIDs []string, filter *contracts.TasksFilter, verb string, apply func(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error)) ([]string, error) {
+	ids, err := a.selectRunsV2(ctx, tenantID, externalIDs, filter)
+
+	if err != nil {
+		return nil, err
+	}
+
+	done, err := apply(ctx, tenantID, ids)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not %s runs: %w", verb, err)
+	}
+
+	return uuidStrings(done), nil
+}
+
+// selectRunsV2 is the runs a cancel or replay request names: its ids, or the runs its filter
+// matches.
+func (a *AdminServiceImpl) selectRunsV2(ctx context.Context, tenantID uuid.UUID, externalIDs []string, filter *contracts.TasksFilter) ([]uuid.UUID, error) {
+	if len(externalIDs) > 0 && filter != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot provide both external ids and filter"))
+	}
+
+	if filter == nil {
+		ids := make([]uuid.UUID, 0, len(externalIDs))
+
+		for _, s := range externalIDs {
+			id, err := uuid.Parse(s)
+
+			if err != nil {
+				return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid external id"))
+			}
+
+			ids = append(ids, id)
+		}
+
+		return ids, nil
+	}
+
+	opts := repov2.ListRunsOpts{Since: filter.GetSince().AsTime(), Until: time.Now().Add(time.Minute), Statuses: filter.Statuses, Limit: 10000}
+
+	if filter.Until != nil {
+		opts.Until = filter.Until.AsTime()
+	}
+
+	for _, s := range filter.WorkflowIds {
+		id, err := uuid.Parse(s)
+
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
+		}
+
+		opts.TaskVersionIDs = append(opts.TaskVersionIDs, id)
+	}
+
+	if len(filter.AdditionalMetadata) > 0 {
+		opts.AdditionalMetadata = make(map[string]string, len(filter.AdditionalMetadata))
+
+		for _, kv := range filter.AdditionalMetadata {
+			if k, v, ok := strings.Cut(kv, ":"); ok {
+				opts.AdditionalMetadata[k] = v
+			}
+		}
+	}
+
+	runs, err := a.repov2.Views().ListRuns(ctx, tenantID, opts)
+
+	if err != nil {
+		return nil, err
+	}
+
+	ids := make([]uuid.UUID, 0, len(runs))
+
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+
+	return ids, nil
+}
+
+func uuidStrings(ids []uuid.UUID) []string {
+	out := make([]string, len(ids))
+
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+
+	return out
 }
 
 // triggerWorkflowRunV2 creates one run of a task version by name for a tenant on the v2 engine: no
@@ -139,8 +241,28 @@ func (a *AdminServiceImpl) triggerWorkflowRunV2(ctx context.Context, tenant *sql
 	return &contracts.TriggerWorkflowRunResponse{ExternalId: taskID.String()}, nil
 }
 
+// branchDurableTaskV2 resets a finalized durable task from a node of its current branch. v2 keeps one
+// history per task, so only the current branch can be branched off.
 func (a *AdminServiceImpl) branchDurableTaskV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.BranchDurableTaskRequest) (*contracts.BranchDurableTaskResponse, error) {
-	return nil, errUnimplemented
+	taskID, err := uuid.Parse(req.TaskExternalId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid task external id"))
+	}
+
+	branch, err := a.repov2.Views().ResetDurableTask(ctx, tenant.ID, taskID, repov2.DurableReset{NodeID: req.NodeId, BranchID: req.BranchId})
+
+	var invalid *repov2.InvalidResetError
+
+	if errors.As(err, &invalid) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, invalid)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &contracts.BranchDurableTaskResponse{TaskExternalId: req.TaskExternalId, NodeId: req.NodeId, BranchId: branch}, nil
 }
 
 // getRunDetailsV2 is GetRunDetails for a v2 run, which the Python SDK's run() and result() poll
@@ -190,6 +312,10 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 		return nil, fmt.Errorf("could not decode the run's header: %w", err)
 	}
 
+	if v1.IsDAGOrchestratorActionId(created.ActionID) {
+		return a.getDAGRunDetailsV2(ctx, run.ID, input, created)
+	}
+
 	// the action id of the header, not of the version row, which a registration rewrites in place
 	name := repov2.TaskName(run.DisplayName, created.ActionID)
 	status := contracts.RunStatus_QUEUED
@@ -221,6 +347,10 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 		}
 	case run.Status == string(sqlcv2.V2RunActiveStatusASSIGNED), run.Status == string(sqlcv2.V2RunActiveStatusRUNNING):
 		status = contracts.RunStatus_RUNNING
+	case run.Status == string(sqlcv2.V2RunActiveStatusEVICTED):
+		// clients treat an evicted run as still running, as v1 tells them
+		status = contracts.RunStatus_RUNNING
+		detail.IsEvicted = true
 	}
 
 	detail.Status = status
@@ -231,7 +361,64 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 		TaskRuns:           map[string]*contracts.TaskRunDetail{name: detail},
 		Status:             status,
 		Done:               run.Final != nil,
+		IsEvicted:          detail.IsEvicted,
 	}, nil
+}
+
+// getDAGRunDetailsV2 is GetRunDetails for a DAG run: task_runs has one entry per step, keyed by its
+// readable id.
+func (a *AdminServiceImpl) getDAGRunDetailsV2(ctx context.Context, runID uuid.UUID, input []byte, created repov2.TaskCreatedHeader) (*contracts.GetRunDetailsResponse, error) {
+	details, err := a.repov2.Views().GetRunDetails(ctx, runID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if details == nil {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("workflow run not found"))
+	}
+
+	statuses := map[string]contracts.RunStatus{
+		"QUEUED":    contracts.RunStatus_QUEUED,
+		"RUNNING":   contracts.RunStatus_RUNNING,
+		"COMPLETED": contracts.RunStatus_COMPLETED,
+		"FAILED":    contracts.RunStatus_FAILED,
+		"CANCELLED": contracts.RunStatus_CANCELLED,
+	}
+
+	res := &contracts.GetRunDetailsResponse{
+		Input:              input,
+		AdditionalMetadata: []byte(created.AdditionalMetadata),
+		TaskRuns:           make(map[string]*contracts.TaskRunDetail, len(details.Tasks)),
+		Status:             statuses[details.Run.Status],
+		Done:               details.Run.Status != "QUEUED" && details.Run.Status != "RUNNING",
+	}
+
+	// a completed run's output has each step's as the run's result shows it, a skipped step's
+	// {"skipped": true} where its task's own is empty
+	var outputs map[string]json.RawMessage
+
+	if details.Run.Status == "COMPLETED" {
+		_ = json.Unmarshal(details.Run.Output, &outputs)
+	}
+
+	for _, task := range details.Tasks {
+		output := task.Output
+
+		if out, ok := outputs[task.Name]; ok {
+			output = out
+		}
+
+		res.TaskRuns[task.Name] = &contracts.TaskRunDetail{
+			ExternalId: task.ID.String(),
+			ReadableId: task.Name,
+			Status:     statuses[task.Status],
+			Output:     output,
+			Error:      task.Error,
+		}
+	}
+
+	return res, nil
 }
 
 // putWorkflowV2 registers a definition for a tenant on the v2 engine: a single task is one
@@ -254,6 +441,70 @@ func (a *AdminServiceImpl) putWorkflowV2(ctx context.Context, tenant *sqlcv1.Ten
 		Id:         cfg.ID.String(),
 		WorkflowId: cfg.ID.String(),
 	}, nil
+}
+
+// createDynamicDagV2 registers the DAG as a worker's registration would, and keeps the request on
+// its version for GetDynamicDag. A name another workflow holds is refused.
+func (a *AdminServiceImpl) createDynamicDagV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
+	taken, err := a.repov2.Configs().NameTakenByOther(ctx, tenant.ID, repov2.DefaultNamespace, req.Name)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if taken {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("the name %q belongs to a workflow that is not a dynamic dag", req.Name))
+	}
+
+	created, err := a.putWorkflowV2(ctx, tenant, req)
+
+	if err != nil {
+		return nil, err
+	}
+
+	versionID, err := uuid.Parse(created.Id)
+
+	if err != nil {
+		return nil, err
+	}
+
+	request, err := proto.Marshal(req)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if err := a.repov2.Configs().SetDynamicDAG(ctx, versionID, request); err != nil {
+		return nil, fmt.Errorf("could not keep the dynamic dag's request: %w", err)
+	}
+
+	return &contracts.DynamicDag{Dag: req, WorkflowId: created.WorkflowId, WorkflowVersionId: created.Id}, nil
+}
+
+func (a *AdminServiceImpl) getDynamicDagV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.GetDynamicDagRequest) (*contracts.DynamicDag, error) {
+	versionID, err := uuid.Parse(req.WorkflowId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
+	}
+
+	request, err := a.repov2.Configs().DynamicDAG(ctx, tenant.ID, versionID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if request == nil {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("dynamic dag not found"))
+	}
+
+	var dag contracts.CreateWorkflowVersionRequest
+
+	if err := proto.Unmarshal(request, &dag); err != nil {
+		return nil, err
+	}
+
+	return &contracts.DynamicDag{Dag: &dag, WorkflowId: req.WorkflowId, WorkflowVersionId: req.WorkflowId}, nil
 }
 
 // validateResourceName is the rule of the hatchet_resource_id domain (sql/schema/v2.sql) applied to a
@@ -351,8 +602,9 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 		return nil, err
 	}
 
-	// a single task is one definition; anything else is a DAG whose steps are definitions of their own
-	if len(req.Tasks) == 1 && req.OnFailureTask == nil {
+	// a single task is its own root row; anything else is a DAG with step rows. A task with
+	// conditions is a DAG's only step: the run waits on them before the task is created.
+	if len(req.Tasks) == 1 && req.OnFailureTask == nil && !hasConditions(req.Tasks[0]) {
 		task := req.Tasks[0]
 
 		if opts.TaskConfigOpts, err = taskConfigOpts(task, append(concurrency, task.Concurrency...), opts); err != nil {
@@ -469,6 +721,7 @@ func taskConfigOpts(task *contracts.CreateTaskOpts, concurrency []*contracts.Con
 		ScheduleTimeout:  5 * time.Minute,
 		ExecutionTimeout: 60 * time.Second,
 		Retries:          task.Retries,
+		MaxReassignments: task.MaxReassignmentsAllowed,
 		SlotRequests:     task.SlotRequests,
 	}
 
@@ -641,6 +894,12 @@ func concurrencyOpts(concurrency []*contracts.Concurrency, put *repov2.PutTaskCo
 	}
 
 	return opts, nil
+}
+
+func hasConditions(task *contracts.CreateTaskOpts) bool {
+	c := task.Conditions
+
+	return c != nil && len(c.SleepConditions)+len(c.UserEventConditions)+len(c.ParentOverrideConditions) > 0
 }
 
 // waitConditionOpts maps the task's conditions to wait condition rows: user events, then sleeps,

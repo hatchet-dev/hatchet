@@ -1106,16 +1106,16 @@ func validateNoReservedNames(req *contracts.CreateWorkflowVersionRequest) error 
 func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 
-	if routing.IsV2(ctx) {
-		return nil, errUnimplemented
-	}
-
 	if fields := unsupportedDynamicDagFields(req); len(fields) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dynamic dags do not support %s", strings.Join(fields, ", ")))
 	}
 
 	if err := validateNoReservedNames(req); err != nil {
 		return nil, err
+	}
+
+	if routing.IsV2(ctx) {
+		return a.createDynamicDagV2(ctx, tenant, req)
 	}
 
 	workflowVersion, err := a.putWorkflow(ctx, req, true)
@@ -1161,7 +1161,7 @@ func (a *AdminServiceImpl) GetDynamicDag(ctx context.Context, req *contracts.Get
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 
 	if routing.IsV2(ctx) {
-		return nil, errUnimplemented
+		return a.getDynamicDagV2(ctx, tenant, req)
 	}
 
 	workflowId, err := uuid.Parse(req.WorkflowId)
