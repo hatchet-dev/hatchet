@@ -19,6 +19,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/retention"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
+	dispatcherv2 "github.com/hatchet-dev/hatchet/internal/services/dispatcher/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/grpc"
 	"github.com/hatchet-dev/hatchet/internal/services/grpcoperator"
 	"github.com/hatchet-dev/hatchet/internal/services/health"
@@ -429,8 +430,12 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("grpc") {
 		cacheInstance := cache.New(10 * time.Second)
 
+		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
+		dv2 := &dispatcherv2.Dispatcher{}
+
 		// create the dispatcher
 		d, err := dispatcher.New(
+			dispatcher.WithDispatcherV2(dv2),
 			dispatcher.WithAlerter(sc.Alerter),
 			dispatcher.WithMessageQueueV1(sc.MessageQueueV1),
 			dispatcher.WithPubSub(sc.PubSubV1),
@@ -966,8 +971,12 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("all") || sc.HasService("grpc-api") {
 		cacheInstance := cache.New(10 * time.Second)
 
+		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
+		dv2 := &dispatcherv2.Dispatcher{}
+
 		// create the dispatcher
 		d, err := dispatcher.New(
+			dispatcher.WithDispatcherV2(dv2),
 			dispatcher.WithAlerter(sc.Alerter),
 			dispatcher.WithMessageQueueV1(sc.MessageQueueV1),
 			dispatcher.WithPubSub(sc.PubSubV1),

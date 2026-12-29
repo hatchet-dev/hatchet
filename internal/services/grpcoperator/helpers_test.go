@@ -17,6 +17,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc/operatorsvctest"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1/v1connect"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
@@ -103,7 +104,7 @@ func (r *durableRecorder) Register() *v1contracts.DurableTaskRequest {
 }
 
 func tenantContext(tenant *sqlcv1.Tenant) context.Context {
-	return context.WithValue(context.Background(), "tenant", tenant) //nolint:staticcheck // key must match the gRPC auth middleware's
+	return context.WithValue(routing.WithV2(context.Background(), false), "tenant", tenant) //nolint:staticcheck // key must match the gRPC auth middleware's
 }
 
 // registeredOperator seeds an operator with one worker and returns the tenant-scoped context
@@ -130,7 +131,7 @@ func (i tenantInterceptor) withTenant(ctx context.Context) context.Context {
 		return ctx
 	}
 
-	return context.WithValue(ctx, "tenant", i.tenant) //nolint:staticcheck // key must match the gRPC auth middleware's
+	return context.WithValue(routing.WithV2(ctx, false), "tenant", i.tenant) //nolint:staticcheck // key must match the gRPC auth middleware's
 }
 
 func (i tenantInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {

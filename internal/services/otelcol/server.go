@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
@@ -40,6 +41,10 @@ func (oc *otelCollectorImpl) Export(ctx context.Context, req *collectortracev1.E
 	if !ok {
 		oc.l.Warn().Msg("no tenant in context for trace export")
 		return &collectortracev1.ExportTraceServiceResponse{}, nil
+	}
+
+	if routing.IsV2(ctx) {
+		return oc.exportV2(ctx, tenant, req)
 	}
 
 	tenantId := tenant.ID

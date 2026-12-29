@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/streams"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
@@ -43,7 +44,7 @@ func newTestDispatcher() *DispatcherServiceImpl {
 
 func tenantContext() context.Context {
 	//nolint:staticcheck // the handler reads the tenant with a plain string key
-	return context.WithValue(context.Background(), "tenant", &sqlcv1.Tenant{ID: uuid.New()})
+	return context.WithValue(routing.WithV2(context.Background(), false), "tenant", &sqlcv1.Tenant{ID: uuid.New()})
 }
 
 func runDurableTask(d *DispatcherServiceImpl, server *fakeDurableTaskServer) <-chan error {
