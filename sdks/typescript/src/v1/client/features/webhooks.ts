@@ -1,6 +1,10 @@
 import {
+  V1CreateOutboundWebhookRequest,
   V1CreateWebhookRequest,
   V1CreateWebhookRequestBase,
+  V1OutboundWebhook,
+  V1OutboundWebhookEventType,
+  V1OutboundWebhookList,
   V1UpdateWebhookRequest,
   V1Webhook,
   V1WebhookAuthType,
@@ -15,6 +19,52 @@ import type { RestApi, RestClientDeps } from '@hatchet/clients/rest/rest-api';
 export type CreateWebhookOptions = V1CreateWebhookRequestBase & {
   auth: V1WebhookBasicAuth | V1WebhookAPIKeyAuth | V1WebhookHMACAuth;
 };
+
+export type OutboundWebhookEventType = `${V1OutboundWebhookEventType}`;
+
+export type CreateOutboundWebhookOptions = Omit<V1CreateOutboundWebhookRequest, 'subscriptions'> & {
+  /** The task events that cause a request to be sent to the destination URL. */
+  subscriptions: OutboundWebhookEventType[];
+};
+
+export type TaskWebhookData = {
+  task_external_id: string;
+  retry_count: number;
+  task_name: string;
+  step_id: string;
+  workflow_run_id: string;
+};
+
+export type TaskStartedWebhookData = TaskWebhookData & {
+  worker_id: string | null;
+  /** RFC 3339 timestamp in UTC. */
+  assigned_at: string | null;
+  /** RFC 3339 timestamp in UTC. */
+  acked_at: string;
+};
+
+export type TaskFailedWebhookData = TaskWebhookData & {
+  reason: 'error' | 'execution-timed-out' | 'scheduling-timed-out' | 'max-reassignments-reached';
+};
+
+type WebhookPayload<EventType extends OutboundWebhookEventType, Data> = {
+  event_type: EventType;
+  timestamp_unix_seconds: number;
+  workflow_id: string;
+  data: Data;
+};
+
+export type TaskStartedWebhookPayload = WebhookPayload<'task-started', TaskStartedWebhookData>;
+export type TaskCompletedWebhookPayload = WebhookPayload<'task-completed', TaskWebhookData>;
+export type TaskFailedWebhookPayload = WebhookPayload<'task-failed', TaskFailedWebhookData>;
+export type TaskCancelledWebhookPayload = WebhookPayload<'task-cancelled', TaskWebhookData>;
+
+/** The body of an outbound webhook request. Check `event_type` to narrow the type of `data`. */
+export type OutboundWebhookPayload =
+  | TaskStartedWebhookPayload
+  | TaskCompletedWebhookPayload
+  | TaskFailedWebhookPayload
+  | TaskCancelledWebhookPayload;
 
 function getAuthType(
   auth: V1WebhookBasicAuth | V1WebhookAPIKeyAuth | V1WebhookHMACAuth
@@ -43,12 +93,15 @@ function toCreateWebhookRequest(options: CreateWebhookOptions): V1CreateWebhookR
 }
 
 /**
- * Client for managing incoming webhooks in Hatchet.
+ * Client for managing incoming and outbound webhooks in Hatchet.
  *
- * Webhooks allow external systems to trigger Hatchet workflows by sending
+ * Incoming webhooks allow external systems to trigger Hatchet workflows by sending
  * HTTP requests to dedicated endpoints. This enables real-time integration
  * with third-party services like GitHub, Stripe, Slack, or any system that
  * can send webhook events.
+ *
+ * Outbound webhooks send HTTP requests from Hatchet to a URL you choose when
+ * tasks change state. They are managed with the methods ending in `Outbound`.
  */
 export class WebhooksClient {
   api: RestApi;
@@ -125,6 +178,40 @@ export class WebhooksClient {
    */
   async delete(webhookName: string): Promise<V1Webhook> {
     const response = await this.api.v1WebhookDelete(this.tenantId, webhookName);
+    return response.data;
+  }
+
+  /**
+   * Lists all outbound webhooks for the current tenant.
+   * @returns A promise that resolves to the list of outbound webhooks.
+   */
+  async listOutbound(): Promise<V1OutboundWebhookList> {
+    const response = await this.api.v1OutboundWebhookList(this.tenantId);
+    return response.data;
+  }
+
+  /**
+   * Creates an outbound webhook, which sends a request to a URL when one of the subscribed events
+   * happens to a task in the workflow. If an outbound webhook with this name already exists, it is
+   * overwritten.
+   * @param options - The options for the create operation.
+   * @returns A promise that resolves to the created outbound webhook.
+   */
+  async createOutbound(options: CreateOutboundWebhookOptions): Promise<V1OutboundWebhook> {
+    const response = await this.api.v1OutboundWebhookCreate(this.tenantId, {
+      ...options,
+      subscriptions: options.subscriptions as V1OutboundWebhookEventType[],
+    });
+    return response.data;
+  }
+
+  /**
+   * Deletes an outbound webhook by its name.
+   * @param webhookName - The name of the outbound webhook to delete.
+   * @returns A promise that resolves to the deleted outbound webhook.
+   */
+  async deleteOutbound(webhookName: string): Promise<V1OutboundWebhook> {
+    const response = await this.api.v1OutboundWebhookDelete(this.tenantId, webhookName);
     return response.data;
   }
 }

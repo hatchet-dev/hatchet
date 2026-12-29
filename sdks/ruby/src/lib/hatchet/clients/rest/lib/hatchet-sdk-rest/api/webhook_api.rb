@@ -19,6 +19,236 @@ module HatchetSdkRest
     def initialize(api_client = ApiClient.default)
       @api_client = api_client
     end
+    # Create an outbound webhook
+    # Create an outbound webhook, or overwrite the existing one with the same name
+    # @param tenant [String] The tenant id
+    # @param v1_create_outbound_webhook_request [V1CreateOutboundWebhookRequest] The outbound webhook to create
+    # @param [Hash] opts the optional parameters
+    # @return [V1OutboundWebhook]
+    def v1_outbound_webhook_create(tenant, v1_create_outbound_webhook_request, opts = {})
+      data, _status_code, _headers = v1_outbound_webhook_create_with_http_info(tenant, v1_create_outbound_webhook_request, opts)
+      data
+    end
+
+    # Create an outbound webhook
+    # Create an outbound webhook, or overwrite the existing one with the same name
+    # @param tenant [String] The tenant id
+    # @param v1_create_outbound_webhook_request [V1CreateOutboundWebhookRequest] The outbound webhook to create
+    # @param [Hash] opts the optional parameters
+    # @return [Array<(V1OutboundWebhook, Integer, Hash)>] V1OutboundWebhook data, response status code and response headers
+    def v1_outbound_webhook_create_with_http_info(tenant, v1_create_outbound_webhook_request, opts = {})
+      if @api_client.config.debugging
+        @api_client.config.logger.debug 'Calling API: WebhookApi.v1_outbound_webhook_create ...'
+      end
+      # verify the required parameter 'tenant' is set
+      if @api_client.config.client_side_validation && tenant.nil?
+        fail ArgumentError, "Missing the required parameter 'tenant' when calling WebhookApi.v1_outbound_webhook_create"
+      end
+      if @api_client.config.client_side_validation && tenant.to_s.length > 36
+        fail ArgumentError, 'invalid value for "tenant" when calling WebhookApi.v1_outbound_webhook_create, the character length must be smaller than or equal to 36.'
+      end
+
+      if @api_client.config.client_side_validation && tenant.to_s.length < 36
+        fail ArgumentError, 'invalid value for "tenant" when calling WebhookApi.v1_outbound_webhook_create, the character length must be greater than or equal to 36.'
+      end
+
+      # verify the required parameter 'v1_create_outbound_webhook_request' is set
+      if @api_client.config.client_side_validation && v1_create_outbound_webhook_request.nil?
+        fail ArgumentError, "Missing the required parameter 'v1_create_outbound_webhook_request' when calling WebhookApi.v1_outbound_webhook_create"
+      end
+      # resource path
+      local_var_path = '/api/v1/stable/tenants/{tenant}/outbound-webhooks'.sub('{' + 'tenant' + '}', CGI.escape(tenant.to_s))
+
+      # query parameters
+      query_params = opts[:query_params] || {}
+
+      # header parameters
+      header_params = opts[:header_params] || {}
+      # HTTP header 'Accept' (if needed)
+      header_params['Accept'] = @api_client.select_header_accept(['application/json']) unless header_params['Accept']
+      # HTTP header 'Content-Type'
+      content_type = @api_client.select_header_content_type(['application/json'])
+      if !content_type.nil?
+          header_params['Content-Type'] = content_type
+      end
+
+      # form parameters
+      form_params = opts[:form_params] || {}
+
+      # http body (model)
+      post_body = opts[:debug_body] || @api_client.object_to_http_body(v1_create_outbound_webhook_request)
+
+      # return_type
+      return_type = opts[:debug_return_type] || 'V1OutboundWebhook'
+
+      # auth_names
+      auth_names = opts[:debug_auth_names] || ['cookieAuth', 'bearerAuth']
+
+      new_options = opts.merge(
+        :operation => :"WebhookApi.v1_outbound_webhook_create",
+        :header_params => header_params,
+        :query_params => query_params,
+        :form_params => form_params,
+        :body => post_body,
+        :auth_names => auth_names,
+        :return_type => return_type
+      )
+
+      data, status_code, headers = @api_client.call_api(:POST, local_var_path, new_options)
+      if @api_client.config.debugging
+        @api_client.config.logger.debug "API called: WebhookApi#v1_outbound_webhook_create\nData: #{data.inspect}\nStatus code: #{status_code}\nHeaders: #{headers}"
+      end
+      return data, status_code, headers
+    end
+
+    # Delete an outbound webhook
+    # Delete an outbound webhook
+    # @param tenant [String] The tenant id
+    # @param outbound_webhook [String] The name of the outbound webhook to delete
+    # @param [Hash] opts the optional parameters
+    # @return [V1OutboundWebhook]
+    def v1_outbound_webhook_delete(tenant, outbound_webhook, opts = {})
+      data, _status_code, _headers = v1_outbound_webhook_delete_with_http_info(tenant, outbound_webhook, opts)
+      data
+    end
+
+    # Delete an outbound webhook
+    # Delete an outbound webhook
+    # @param tenant [String] The tenant id
+    # @param outbound_webhook [String] The name of the outbound webhook to delete
+    # @param [Hash] opts the optional parameters
+    # @return [Array<(V1OutboundWebhook, Integer, Hash)>] V1OutboundWebhook data, response status code and response headers
+    def v1_outbound_webhook_delete_with_http_info(tenant, outbound_webhook, opts = {})
+      if @api_client.config.debugging
+        @api_client.config.logger.debug 'Calling API: WebhookApi.v1_outbound_webhook_delete ...'
+      end
+      # verify the required parameter 'tenant' is set
+      if @api_client.config.client_side_validation && tenant.nil?
+        fail ArgumentError, "Missing the required parameter 'tenant' when calling WebhookApi.v1_outbound_webhook_delete"
+      end
+      if @api_client.config.client_side_validation && tenant.to_s.length > 36
+        fail ArgumentError, 'invalid value for "tenant" when calling WebhookApi.v1_outbound_webhook_delete, the character length must be smaller than or equal to 36.'
+      end
+
+      if @api_client.config.client_side_validation && tenant.to_s.length < 36
+        fail ArgumentError, 'invalid value for "tenant" when calling WebhookApi.v1_outbound_webhook_delete, the character length must be greater than or equal to 36.'
+      end
+
+      # verify the required parameter 'outbound_webhook' is set
+      if @api_client.config.client_side_validation && outbound_webhook.nil?
+        fail ArgumentError, "Missing the required parameter 'outbound_webhook' when calling WebhookApi.v1_outbound_webhook_delete"
+      end
+      # resource path
+      local_var_path = '/api/v1/stable/tenants/{tenant}/outbound-webhooks/{outbound-webhook}'.sub('{' + 'tenant' + '}', CGI.escape(tenant.to_s)).sub('{' + 'outbound-webhook' + '}', CGI.escape(outbound_webhook.to_s))
+
+      # query parameters
+      query_params = opts[:query_params] || {}
+
+      # header parameters
+      header_params = opts[:header_params] || {}
+      # HTTP header 'Accept' (if needed)
+      header_params['Accept'] = @api_client.select_header_accept(['application/json']) unless header_params['Accept']
+
+      # form parameters
+      form_params = opts[:form_params] || {}
+
+      # http body (model)
+      post_body = opts[:debug_body]
+
+      # return_type
+      return_type = opts[:debug_return_type] || 'V1OutboundWebhook'
+
+      # auth_names
+      auth_names = opts[:debug_auth_names] || ['cookieAuth', 'bearerAuth']
+
+      new_options = opts.merge(
+        :operation => :"WebhookApi.v1_outbound_webhook_delete",
+        :header_params => header_params,
+        :query_params => query_params,
+        :form_params => form_params,
+        :body => post_body,
+        :auth_names => auth_names,
+        :return_type => return_type
+      )
+
+      data, status_code, headers = @api_client.call_api(:DELETE, local_var_path, new_options)
+      if @api_client.config.debugging
+        @api_client.config.logger.debug "API called: WebhookApi#v1_outbound_webhook_delete\nData: #{data.inspect}\nStatus code: #{status_code}\nHeaders: #{headers}"
+      end
+      return data, status_code, headers
+    end
+
+    # List outbound webhooks
+    # List all outbound webhooks for a tenant
+    # @param tenant [String] The tenant id
+    # @param [Hash] opts the optional parameters
+    # @return [V1OutboundWebhookList]
+    def v1_outbound_webhook_list(tenant, opts = {})
+      data, _status_code, _headers = v1_outbound_webhook_list_with_http_info(tenant, opts)
+      data
+    end
+
+    # List outbound webhooks
+    # List all outbound webhooks for a tenant
+    # @param tenant [String] The tenant id
+    # @param [Hash] opts the optional parameters
+    # @return [Array<(V1OutboundWebhookList, Integer, Hash)>] V1OutboundWebhookList data, response status code and response headers
+    def v1_outbound_webhook_list_with_http_info(tenant, opts = {})
+      if @api_client.config.debugging
+        @api_client.config.logger.debug 'Calling API: WebhookApi.v1_outbound_webhook_list ...'
+      end
+      # verify the required parameter 'tenant' is set
+      if @api_client.config.client_side_validation && tenant.nil?
+        fail ArgumentError, "Missing the required parameter 'tenant' when calling WebhookApi.v1_outbound_webhook_list"
+      end
+      if @api_client.config.client_side_validation && tenant.to_s.length > 36
+        fail ArgumentError, 'invalid value for "tenant" when calling WebhookApi.v1_outbound_webhook_list, the character length must be smaller than or equal to 36.'
+      end
+
+      if @api_client.config.client_side_validation && tenant.to_s.length < 36
+        fail ArgumentError, 'invalid value for "tenant" when calling WebhookApi.v1_outbound_webhook_list, the character length must be greater than or equal to 36.'
+      end
+
+      # resource path
+      local_var_path = '/api/v1/stable/tenants/{tenant}/outbound-webhooks'.sub('{' + 'tenant' + '}', CGI.escape(tenant.to_s))
+
+      # query parameters
+      query_params = opts[:query_params] || {}
+
+      # header parameters
+      header_params = opts[:header_params] || {}
+      # HTTP header 'Accept' (if needed)
+      header_params['Accept'] = @api_client.select_header_accept(['application/json']) unless header_params['Accept']
+
+      # form parameters
+      form_params = opts[:form_params] || {}
+
+      # http body (model)
+      post_body = opts[:debug_body]
+
+      # return_type
+      return_type = opts[:debug_return_type] || 'V1OutboundWebhookList'
+
+      # auth_names
+      auth_names = opts[:debug_auth_names] || ['cookieAuth', 'bearerAuth']
+
+      new_options = opts.merge(
+        :operation => :"WebhookApi.v1_outbound_webhook_list",
+        :header_params => header_params,
+        :query_params => query_params,
+        :form_params => form_params,
+        :body => post_body,
+        :auth_names => auth_names,
+        :return_type => return_type
+      )
+
+      data, status_code, headers = @api_client.call_api(:GET, local_var_path, new_options)
+      if @api_client.config.debugging
+        @api_client.config.logger.debug "API called: WebhookApi#v1_outbound_webhook_list\nData: #{data.inspect}\nStatus code: #{status_code}\nHeaders: #{headers}"
+      end
+      return data, status_code, headers
+    end
+
     # Create a webhook
     # Create a new webhook
     # @param tenant [String] The tenant id

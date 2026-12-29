@@ -211,6 +211,9 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::UserApi* | [**user_update_password**](docs/UserApi.md#user_update_password) | **POST** /api/v1/users/password | Change user password
 *HatchetSdkRest::UserApi* | [**user_update_slack_oauth_callback**](docs/UserApi.md#user_update_slack_oauth_callback) | **GET** /api/v1/users/slack/callback | Complete OAuth flow
 *HatchetSdkRest::UserApi* | [**user_update_slack_oauth_start**](docs/UserApi.md#user_update_slack_oauth_start) | **GET** /api/v1/tenants/{tenant}/slack/start | Start OAuth flow
+*HatchetSdkRest::WebhookApi* | [**v1_outbound_webhook_create**](docs/WebhookApi.md#v1_outbound_webhook_create) | **POST** /api/v1/stable/tenants/{tenant}/outbound-webhooks | Create an outbound webhook
+*HatchetSdkRest::WebhookApi* | [**v1_outbound_webhook_delete**](docs/WebhookApi.md#v1_outbound_webhook_delete) | **DELETE** /api/v1/stable/tenants/{tenant}/outbound-webhooks/{outbound-webhook} | Delete an outbound webhook
+*HatchetSdkRest::WebhookApi* | [**v1_outbound_webhook_list**](docs/WebhookApi.md#v1_outbound_webhook_list) | **GET** /api/v1/stable/tenants/{tenant}/outbound-webhooks | List outbound webhooks
 *HatchetSdkRest::WebhookApi* | [**v1_webhook_create**](docs/WebhookApi.md#v1_webhook_create) | **POST** /api/v1/stable/tenants/{tenant}/webhooks | Create a webhook
 *HatchetSdkRest::WebhookApi* | [**v1_webhook_delete**](docs/WebhookApi.md#v1_webhook_delete) | **DELETE** /api/v1/stable/tenants/{tenant}/webhooks/{v1-webhook} | Delete a webhook
 *HatchetSdkRest::WebhookApi* | [**v1_webhook_get**](docs/WebhookApi.md#v1_webhook_get) | **GET** /api/v1/stable/tenants/{tenant}/webhooks/{v1-webhook} | Get a webhook
@@ -426,6 +429,7 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1ConcurrencyTotals](docs/V1ConcurrencyTotals.md)
  - [HatchetSdkRest::V1CreateDynamicDagRequest](docs/V1CreateDynamicDagRequest.md)
  - [HatchetSdkRest::V1CreateFilterRequest](docs/V1CreateFilterRequest.md)
+ - [HatchetSdkRest::V1CreateOutboundWebhookRequest](docs/V1CreateOutboundWebhookRequest.md)
  - [HatchetSdkRest::V1CreateSandboxProviderRequest](docs/V1CreateSandboxProviderRequest.md)
  - [HatchetSdkRest::V1CreateServerlessEndpointRequest](docs/V1CreateServerlessEndpointRequest.md)
  - [HatchetSdkRest::V1CreateWebhookRequest](docs/V1CreateWebhookRequest.md)
@@ -457,6 +461,9 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1LogLineOrderByDirection](docs/V1LogLineOrderByDirection.md)
  - [HatchetSdkRest::V1LogsPointMetric](docs/V1LogsPointMetric.md)
  - [HatchetSdkRest::V1LogsPointMetrics](docs/V1LogsPointMetrics.md)
+ - [HatchetSdkRest::V1OutboundWebhook](docs/V1OutboundWebhook.md)
+ - [HatchetSdkRest::V1OutboundWebhookEventType](docs/V1OutboundWebhookEventType.md)
+ - [HatchetSdkRest::V1OutboundWebhookList](docs/V1OutboundWebhookList.md)
  - [HatchetSdkRest::V1ReplayTaskRequest](docs/V1ReplayTaskRequest.md)
  - [HatchetSdkRest::V1ReplayedTasks](docs/V1ReplayedTasks.md)
  - [HatchetSdkRest::V1RestoreTaskResponse](docs/V1RestoreTaskResponse.md)

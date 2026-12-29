@@ -1,6 +1,6 @@
 {
   "name": "@hatchet-dev/typescript-sdk",
-  "version": "1.53.2",
+  "version": "1.54.0",
   "engines": {
     "node": ">=22"
   },

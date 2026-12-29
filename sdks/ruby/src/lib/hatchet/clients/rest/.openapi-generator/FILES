@@ -200,6 +200,7 @@ lib/hatchet-sdk-rest/models/v1_concurrency_strategy_usage.rb
 lib/hatchet-sdk-rest/models/v1_concurrency_totals.rb
 lib/hatchet-sdk-rest/models/v1_create_dynamic_dag_request.rb
 lib/hatchet-sdk-rest/models/v1_create_filter_request.rb
+lib/hatchet-sdk-rest/models/v1_create_outbound_webhook_request.rb
 lib/hatchet-sdk-rest/models/v1_create_sandbox_provider_request.rb
 lib/hatchet-sdk-rest/models/v1_create_serverless_endpoint_request.rb
 lib/hatchet-sdk-rest/models/v1_create_webhook_request.rb
@@ -231,6 +232,9 @@ lib/hatchet-sdk-rest/models/v1_log_line_list.rb
 lib/hatchet-sdk-rest/models/v1_log_line_order_by_direction.rb
 lib/hatchet-sdk-rest/models/v1_logs_point_metric.rb
 lib/hatchet-sdk-rest/models/v1_logs_point_metrics.rb
+lib/hatchet-sdk-rest/models/v1_outbound_webhook.rb
+lib/hatchet-sdk-rest/models/v1_outbound_webhook_event_type.rb
+lib/hatchet-sdk-rest/models/v1_outbound_webhook_list.rb
 lib/hatchet-sdk-rest/models/v1_replay_task_request.rb
 lib/hatchet-sdk-rest/models/v1_replayed_tasks.rb
 lib/hatchet-sdk-rest/models/v1_restore_task_response.rb
