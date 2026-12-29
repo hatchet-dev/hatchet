@@ -613,7 +613,7 @@ func (r *TriggerRepositoryImpl) PopulateWorkflowIdempotencyPresence(ctx context.
 		row, ok := nameToRow[opt.WorkflowName]
 
 		if !ok {
-			r.l.Error().Str("workflowName", opt.WorkflowName).Msg("workflow name not found when populating idempotency presence")
+			r.l.Warn().Str("workflowName", opt.WorkflowName).Msg("workflow name not found when populating idempotency presence")
 			continue
 		}
 

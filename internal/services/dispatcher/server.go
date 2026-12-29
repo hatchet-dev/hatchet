@@ -210,7 +210,7 @@ func (s *DispatcherImpl) Listen(ctx context.Context, request *contracts.WorkerLi
 	worker, err := s.repov1.Workers().GetWorkerForEngine(ctx, tenantId, workerId)
 
 	if err != nil {
-		s.l.Error().Ctx(ctx).Err(err).Msgf("could not get worker %s", request.WorkerId)
+		logger.ShutdownAware(ctx, s.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msgf("could not get worker %s", request.WorkerId)
 		return err
 	}
 
@@ -338,7 +338,7 @@ func (s *DispatcherImpl) ListenV2(ctx context.Context, request *contracts.Worker
 	worker, err := s.repov1.Workers().GetWorkerForEngine(ctx, tenantId, workerId)
 
 	if err != nil {
-		s.l.Error().Ctx(ctx).Err(err).Msgf("could not get worker %s", request.WorkerId)
+		logger.ShutdownAware(ctx, s.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msgf("could not get worker %s", request.WorkerId)
 		return err
 	}
 

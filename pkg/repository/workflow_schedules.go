@@ -752,7 +752,7 @@ func (w *workflowScheduleRepository) GetCronWorkflow(ctx context.Context, tenant
 	}
 
 	if len(cronWorkflows) == 0 {
-		return nil, fmt.Errorf("cron workflow not found")
+		return nil, fmt.Errorf("cron workflow %s not found: %w", cronWorkflowId, pgx.ErrNoRows)
 	}
 
 	return cronWorkflows[0], nil

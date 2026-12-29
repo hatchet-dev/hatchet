@@ -359,7 +359,7 @@ func (t *MessageQueueImpl) pubMessage(ctx context.Context, q msgqueue.Queue, msg
 			acquireSpan.RecordError(err)
 			acquireSpan.SetStatus(codes.Error, "error acquiring publish channel")
 			acquireSpan.End()
-			t.l.Error().Msgf("[pubMessage] cannot acquire channel: %v", err)
+			logger.ShutdownAware(ctx, t.l, err, zerolog.ErrorLevel).Msgf("[pubMessage] cannot acquire channel: %v", err)
 			// we don't retry this error, because it's always a timeout on acquiring the channel/connection, and is
 			// unlikely to succeed on retry
 			return err

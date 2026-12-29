@@ -27,6 +27,8 @@ type SlackRepository interface {
 
 	GetSlackWebhookById(ctx context.Context, id uuid.UUID) (*sqlcv1.SlackAppWebhook, error)
 
+	DisableSlackWebhook(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) error
+
 	DeleteSlackWebhook(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) error
 }
 
@@ -76,6 +78,19 @@ func (r *slackRepository) GetSlackWebhookById(ctx context.Context, id uuid.UUID)
 		ctx,
 		r.pool.ForShared(),
 		id,
+	)
+}
+
+func (r *slackRepository) DisableSlackWebhook(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) error {
+	db := r.pool.ForTenant(tenantId)
+
+	return r.queries.DisableSlackWebhook(
+		ctx,
+		db,
+		sqlcv1.DisableSlackWebhookParams{
+			Tenantid: tenantId,
+			ID:       id,
+		},
 	)
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -906,6 +907,11 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 			statusCode := v.Status
 			if v.Error != nil && statusCode == http.StatusOK {
 				statusCode = http.StatusInternalServerError
+
+				// the client disconnected while the response was being written
+				if errors.Is(v.Error, syscall.EPIPE) || errors.Is(v.Error, syscall.ECONNRESET) {
+					statusCode = hatchetmiddleware.StatusClientClosedRequest
+				}
 			}
 
 			level := accessLogLevel(statusCode)

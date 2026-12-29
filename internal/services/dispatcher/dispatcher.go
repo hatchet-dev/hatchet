@@ -580,7 +580,7 @@ func (d *DispatcherImpl) handleTaskBulkAssignedTask(ctx context.Context, msg *ms
 		dispatchData, err := d.repov1.Tasks().ListTasksForDispatch(ctx, msg.TenantID, taskIds)
 
 		if err != nil {
-			d.l.Error().Ctx(ctx).Err(err).Msgf("could not bulk list step run data:")
+			logger.ShutdownAware(ctx, d.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msgf("could not bulk list step run data:")
 			d.requeueTasksAfterFailedDispatchRead(ctx, requeue, msg.TenantID, attempts)
 			continue
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/queueutils"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
+	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -231,7 +232,7 @@ func (c *ConcurrencyStrategy) buildIndexLoop(ctx context.Context) {
 			return
 		}
 
-		c.l.Error().Err(err).Msgf("failed to build concurrency index for topic %s, retrying", c.topic)
+		logger.ShutdownAware(ctx, c.l, err, zerolog.ErrorLevel).Err(err).Msgf("failed to build concurrency index for topic %s, retrying", c.topic)
 
 		queueutils.SleepWithExponentialBackoff(minBackoffDuration, maxBackoffDuration, retryCount)
 		retryCount++

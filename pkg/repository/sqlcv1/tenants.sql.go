@@ -492,11 +492,12 @@ func (q *Queries) GetMemberEmailGroup(ctx context.Context, db DBTX, tenantid uui
 
 const getSlackWebhooks = `-- name: GetSlackWebhooks :many
 SELECT
-    id, "createdAt", "updatedAt", "deletedAt", "tenantId", "teamId", "teamName", "channelId", "channelName", "webhookURL"
+    id, "createdAt", "updatedAt", "deletedAt", "tenantId", "teamId", "teamName", "channelId", "channelName", "webhookURL", "disabledAt"
 FROM
     "SlackAppWebhook" as slackWebhooks
 WHERE
     "tenantId" = $1::uuid
+    AND "disabledAt" IS NULL
 `
 
 func (q *Queries) GetSlackWebhooks(ctx context.Context, db DBTX, tenantid uuid.UUID) ([]*SlackAppWebhook, error) {
@@ -519,6 +520,7 @@ func (q *Queries) GetSlackWebhooks(ctx context.Context, db DBTX, tenantid uuid.U
 			&i.ChannelId,
 			&i.ChannelName,
 			&i.WebhookURL,
+			&i.DisabledAt,
 		); err != nil {
 			return nil, err
 		}

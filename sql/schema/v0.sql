@@ -442,6 +442,7 @@ CREATE TABLE "SlackAppWebhook" (
     "channelId" TEXT NOT NULL,
     "channelName" TEXT NOT NULL,
     "webhookURL" BYTEA NOT NULL,
+    "disabledAt" TIMESTAMPTZ,
 
     CONSTRAINT "SlackAppWebhook_pkey" PRIMARY KEY ("id")
 );

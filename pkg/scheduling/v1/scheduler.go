@@ -14,6 +14,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/queueutils"
+	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/randomticker"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -836,7 +837,7 @@ func (s *Scheduler) loopReplenish(ctx context.Context) {
 		defer cancel()
 
 		if err := s.replenish(innerCtx, mustReplenish); err != nil {
-			s.l.Error().Ctx(ctx).Err(err).Msg("error replenishing slots")
+			logger.ShutdownAware(ctx, s.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("error replenishing slots")
 		}
 	}
 
