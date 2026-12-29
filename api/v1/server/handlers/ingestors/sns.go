@@ -2,11 +2,13 @@ package ingestors
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
 	"github.com/labstack/echo/v4"
 
+	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 
 	"github.com/hatchet-dev/hatchet/internal/integrations/ingestors/sns"
@@ -28,6 +30,10 @@ func (i *IngestorsService) SnsUpdate(ctx echo.Context, req gen.SnsUpdateRequestO
 	}
 
 	if err := payload.VerifyPayload(); err != nil {
+		if errors.Is(err, sns.ErrInvalidTimestamp) {
+			return gen.SnsUpdate400JSONResponse(apierrors.NewAPIErrors(err.Error())), nil
+		}
+
 		return nil, err
 	}
 

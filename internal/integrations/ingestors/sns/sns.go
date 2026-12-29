@@ -120,15 +120,17 @@ func (payload *Payload) SignatureAlgorithm() x509.SignatureAlgorithm {
 func (payload *Payload) validateTimestamp() error {
 	t, err := time.Parse(time.RFC3339, payload.Timestamp)
 	if err != nil {
-		return fmt.Errorf("invalid message timestamp: %w", err)
+		return fmt.Errorf("%w: %w", ErrInvalidTimestamp, err)
 	}
 
 	if time.Since(t).Abs() > maxTimestampSkew {
-		return errors.New("message timestamp is outside the allowed window")
+		return fmt.Errorf("%w: outside the allowed window", ErrInvalidTimestamp)
 	}
 
 	return nil
 }
+
+var ErrInvalidTimestamp = errors.New("invalid message timestamp")
 
 // VerifyPayload will verify that a payload came from SNS
 func (payload *Payload) VerifyPayload() error {
