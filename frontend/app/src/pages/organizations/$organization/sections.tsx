@@ -19,6 +19,10 @@ export function OrganizationTenantsPage() {
   return <OrganizationSectionPage section="tenants" />;
 }
 
+export function OrganizationEnvironmentsPage() {
+  return <OrganizationSectionPage section="environments" />;
+}
+
 export function OrganizationTeamPage() {
   return <OrganizationSectionPage section="team" />;
 }

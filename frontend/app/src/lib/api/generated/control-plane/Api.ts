@@ -23,6 +23,7 @@ import {
   CreateManagementTokenRequest,
   CreateManagementTokenResponse,
   CreateNewTenantForOrganizationRequest,
+  CreateOrganizationEnvironmentRequest,
   CreateOrganizationInviteRequest,
   CreateOrganizationRequest,
   CreateOrganizationSsoDomainRequest,
@@ -40,6 +41,8 @@ import {
   OrganizationBillingState,
   OrganizationCreditBalance,
   OrganizationEntitlements,
+  OrganizationEnvironment,
+  OrganizationEnvironmentList,
   OrganizationForUserList,
   OrganizationInviteList,
   OrganizationInvoices,
@@ -52,7 +55,9 @@ import {
   RejectOrganizationInviteRequest,
   RejectTenantInviteRequest,
   RemoveOrganizationMembersRequest,
+  ReorderOrganizationEnvironmentsRequest,
   SetTagsRequest,
+  SetTenantEnvironmentRequest,
   SsoConfig,
   SsoDomainArray,
   SubscriptionPlanList,
@@ -65,6 +70,7 @@ import {
   TenantName,
   TenantTransferMemberPreviewList,
   TransferTenantRequest,
+  UpdateOrganizationEnvironmentRequest,
   UpdateOrganizationMemberRequest,
   UpdateOrganizationRequest,
   UpdateOrganizationSubscriptionRequest,
@@ -1158,6 +1164,161 @@ export class Api<
       body: data,
       secure: true,
       type: ContentType.Json,
+      ...params,
+    });
+  /**
+   * @description Assign an environment of the organization to a tenant
+   *
+   * @tags Management
+   * @name OrganizationTenantSetEnvironment
+   * @summary Set Tenant Environment
+   * @request PUT:/api/v1/control-plane/organizations/{organization}/tenants/{tenant}/environment
+   * @secure
+   */
+  organizationTenantSetEnvironment = (
+    organization: string,
+    tenant: string,
+    data: SetTenantEnvironmentRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<OrganizationTenant, APIError>({
+      path: `/api/v1/control-plane/organizations/${organization}/tenants/${tenant}/environment`,
+      method: "PUT",
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Remove the environment from a tenant
+   *
+   * @tags Management
+   * @name OrganizationTenantDeleteEnvironment
+   * @summary Remove Tenant Environment
+   * @request DELETE:/api/v1/control-plane/organizations/{organization}/tenants/{tenant}/environment
+   * @secure
+   */
+  organizationTenantDeleteEnvironment = (
+    organization: string,
+    tenant: string,
+    params: RequestParams = {},
+  ) =>
+    this.request<OrganizationTenant, APIError>({
+      path: `/api/v1/control-plane/organizations/${organization}/tenants/${tenant}/environment`,
+      method: "DELETE",
+      secure: true,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description List the environments of an organization, in display order
+   *
+   * @tags Management
+   * @name OrganizationEnvironmentsList
+   * @summary List Organization Environments
+   * @request GET:/api/v1/control-plane/organizations/{organization}/environments
+   * @secure
+   */
+  organizationEnvironmentsList = (
+    organization: string,
+    params: RequestParams = {},
+  ) =>
+    this.request<OrganizationEnvironmentList, APIError>({
+      path: `/api/v1/control-plane/organizations/${organization}/environments`,
+      method: "GET",
+      secure: true,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Create an environment in an organization. It is added at the end of the display order.
+   *
+   * @tags Management
+   * @name OrganizationEnvironmentsCreate
+   * @summary Create Organization Environment
+   * @request POST:/api/v1/control-plane/organizations/{organization}/environments
+   * @secure
+   */
+  organizationEnvironmentsCreate = (
+    organization: string,
+    data: CreateOrganizationEnvironmentRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<OrganizationEnvironment, APIError>({
+      path: `/api/v1/control-plane/organizations/${organization}/environments`,
+      method: "POST",
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Set the display order of an organization's environments. The request must list every environment of the organization exactly once.
+   *
+   * @tags Management
+   * @name OrganizationEnvironmentsReorder
+   * @summary Reorder Organization Environments
+   * @request PUT:/api/v1/control-plane/organizations/{organization}/environments/order
+   * @secure
+   */
+  organizationEnvironmentsReorder = (
+    organization: string,
+    data: ReorderOrganizationEnvironmentsRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<OrganizationEnvironmentList, APIError>({
+      path: `/api/v1/control-plane/organizations/${organization}/environments/order`,
+      method: "PUT",
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Update an environment's name, badge label or color
+   *
+   * @tags Management
+   * @name OrganizationEnvironmentUpdate
+   * @summary Update Organization Environment
+   * @request PATCH:/api/v1/control-plane/organizations/{organization}/environments/{environment}
+   * @secure
+   */
+  organizationEnvironmentUpdate = (
+    organization: string,
+    environment: string,
+    data: UpdateOrganizationEnvironmentRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<OrganizationEnvironment, APIError>({
+      path: `/api/v1/control-plane/organizations/${organization}/environments/${environment}`,
+      method: "PATCH",
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Delete an environment. Tenants that used it are left without an environment.
+   *
+   * @tags Management
+   * @name OrganizationEnvironmentDelete
+   * @summary Delete Organization Environment
+   * @request DELETE:/api/v1/control-plane/organizations/{organization}/environments/{environment}
+   * @secure
+   */
+  organizationEnvironmentDelete = (
+    organization: string,
+    environment: string,
+    params: RequestParams = {},
+  ) =>
+    this.request<void, APIError>({
+      path: `/api/v1/control-plane/organizations/${organization}/environments/${environment}`,
+      method: "DELETE",
+      secure: true,
       ...params,
     });
   /**
