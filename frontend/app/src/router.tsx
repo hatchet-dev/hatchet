@@ -370,7 +370,10 @@ const organizationsNewRoute = createRoute({
 
 const authenticatedRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: '/',
+  // A layout must be pathless: a route with `path: '/'` only matches as an
+  // index, which leaves its children unreachable. The '/' id keeps child route
+  // ids equal to their paths, which `from` lookups rely on.
+  id: '/',
   loader: async () => {
     const mod = await import('./pages/authenticated');
     return mod.loader({ request: new Request(window.location.href) });
@@ -380,6 +383,11 @@ const authenticatedRoute = createRoute({
     'default',
   ),
   notFoundComponent: () => <NotFound />,
+});
+
+const authenticatedIndexRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  id: 'index',
 });
 
 const onboardingCreateTenantRoute = createRoute({
@@ -1221,6 +1229,7 @@ const routeTree = rootRoute.addChildren([
   authMFARoute,
   onboardingVerifyRoute,
   authenticatedRoute.addChildren([
+    authenticatedIndexRoute,
     onboardingCreateTenantRoute,
     onboardingCreateOrganizationRoute,
     onboardingNoTenantsRoute,

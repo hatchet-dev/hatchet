@@ -395,7 +395,8 @@ function AuthenticatedInner() {
   }, [
     tenant?.metadata.id,
     currentUser,
-    pendingInvitesQuery,
+    pendingInvitesQuery.isSuccess,
+    pendingInvitesQuery.data,
     tenantMemberships,
     tenant?.version,
     userError,
