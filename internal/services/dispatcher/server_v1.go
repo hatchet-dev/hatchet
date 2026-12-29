@@ -505,13 +505,20 @@ func (s *durableTaskInvocation) clearRelease(key orderedReleaseKey) {
 // Older SDKs don't report the highest satisfied_order they received, so a release pruned while its
 // task is still waiting would restart at 0 and hold the next satisfied entry until the gap timeout
 // evicts the task.
-func (s *durableTaskInvocation) keepReleaseOfWaitingTask(key orderedReleaseKey) {
+func (s *durableTaskInvocation) keepReleasesOfWaitingTasks(waitingInvocationCounts map[uuid.UUID]int32) {
 	s.releasesMu.Lock()
 	defer s.releasesMu.Unlock()
 
-	if rel, ok := s.releases[key]; ok {
+	now := time.Now()
+
+	for taskExternalId, invocationCount := range waitingInvocationCounts {
+		rel, ok := s.releases[orderedReleaseKey{taskExternalId: taskExternalId, invocationCount: invocationCount}]
+		if !ok {
+			continue
+		}
+
 		rel.mu.Lock()
-		rel.lastActivityAt = time.Now()
+		rel.lastActivityAt = now
 		rel.mu.Unlock()
 	}
 }
@@ -1785,6 +1792,8 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 		return nil
 	}
 
+	invocation.keepReleasesOfWaitingTasks(uniqueExternalIds)
+
 	staleExternalIds := make(map[uuid.UUID]struct{})
 	var taskInsertedAtRange v1.TaskInsertedAtRange
 
@@ -1844,8 +1853,6 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 					if err != nil {
 						d.l.Error().Err(err).Msgf("failed to send server eviction notification for task %s", extId.String())
 					}
-				} else {
-					invocation.keepReleaseOfWaitingTask(orderedReleaseKey{taskExternalId: extId, invocationCount: workerInvocationCount})
 				}
 			}
 		}

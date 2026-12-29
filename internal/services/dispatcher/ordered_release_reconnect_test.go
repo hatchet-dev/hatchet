@@ -70,7 +70,7 @@ func TestIdleReleasesArePrunedAndPurgesAreThrottled(t *testing.T) {
 
 	// a task that waits longer than the TTL must keep its place in the satisfied order
 	makeReleasesIdle()
-	session.keepReleaseOfWaitingTask(orderedReleaseKey{taskExternalId: taskId, invocationCount: 1})
+	session.keepReleasesOfWaitingTasks(map[uuid.UUID]int32{taskId: 1})
 	session.pruneIdleReleases(durableReleaseIdleTTL)
 	deliverSatisfiedEntry(t, d, tenantId, taskId, 2, 2)
 	require.Empty(t, session.timedOutOrderedReleases(0))
