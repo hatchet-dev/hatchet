@@ -527,7 +527,7 @@ func reattachValidatesParent(serverVersionNum int) bool {
 func (r *TaskRepositoryImpl) UpdateTablePartitions(ctx context.Context) error {
 	const leaseKey = "v1_task_partitions"
 
-	leases, err := r.acquirePartitionLease(ctx, r.ddlPool, leaseKey)
+	leases, err := r.acquirePartitionLease(ctx, r.ddlPool, leaseKey, partitionUpdateLeaseDuration)
 	if err != nil {
 		return fmt.Errorf("failed to acquire partition lease: %w", err)
 	}
@@ -5165,6 +5165,29 @@ func (r *TaskRepositoryImpl) ListSignalCompletedEvents(ctx context.Context, tena
 }
 
 func (r *TaskRepositoryImpl) AnalyzeTaskTables(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, analyzeTimeout)
+	defer cancel()
+
+	leases, err := r.acquirePartitionLease(ctx, r.ddlPool, "analyze-task-tables", analyzeLeaseDuration)
+
+	if err != nil {
+		return fmt.Errorf("error acquiring analyze lease: %w", err)
+	}
+
+	if len(leases) == 0 {
+		r.l.Info().Ctx(ctx).Msg("analyze already running on another controller instance, skipping task table analysis")
+		return nil
+	}
+
+	defer func() {
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		if releaseErr := r.releasePartitionLease(releaseCtx, r.ddlPool, leases); releaseErr != nil {
+			r.l.Warn().Ctx(ctx).Err(releaseErr).Msg("failed to release analyze lease")
+		}
+	}()
+
 	// important: these must not run inside of a transaction. Outside of one, ANALYZE commits after each partition.
 	// Inside of one, vacuum can't remove dead rows from any table in the database until every ANALYZE has finished.
 	conn, release, err := sqlchelpers.AcquireConnectionWithStatementTimeout(ctx, r.ddlPool, r.l, 60*60*1000) // 60 minutes
