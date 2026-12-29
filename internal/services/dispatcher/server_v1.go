@@ -1348,6 +1348,15 @@ func (d *DispatcherServiceImpl) handleTriggerRuns(
 		if triggerErr != nil {
 			return connect.NewError(connect.CodeInternal, fmt.Errorf("failed to create trigger options: %v", triggerErr))
 		}
+
+		if err := v1.ValidateJSONB(triggerTaskData.Data, "payload"); err != nil {
+			return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid trigger for workflow %s: %w", triggerReq.Name, err))
+		}
+
+		if err := v1.ValidateJSONB(triggerTaskData.AdditionalMetadata, "additionalMetadata"); err != nil {
+			return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid trigger for workflow %s: %w", triggerReq.Name, err))
+		}
+
 		triggerOpts = append(triggerOpts, &v1.WorkflowNameTriggerOpts{
 			TriggerTaskData: triggerTaskData,
 		})

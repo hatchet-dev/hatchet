@@ -725,6 +725,14 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 		return nil, fmt.Errorf("could not create trigger opt: %w", err)
 	}
 
+	if err := v1.ValidateJSONB(opt.Data, "payload"); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
+	}
+
+	if err := v1.ValidateJSONB(opt.AdditionalMetadata, "additionalMetadata"); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
+	}
+
 	opt.AuthContext, err = runtoken.Authorize(ctx, a.repo, tenantId, req.WorkflowName, false)
 
 	if err != nil {
