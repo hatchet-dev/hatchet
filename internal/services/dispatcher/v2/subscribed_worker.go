@@ -1,7 +1,9 @@
 package v2
 
 import (
+	"context"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -12,6 +14,10 @@ import (
 type subscribedWorker struct {
 	tenantID  uuid.UUID
 	namespace string
+	// since is when the stream came up; cancel ends it (the scheduler's verdict that the worker
+	// is down, when the verdict is about this stream and not a newer one)
+	since  time.Time
+	cancel context.CancelFunc
 
 	mu     sync.Mutex
 	sendFn func(*contracts.AssignedAction) error

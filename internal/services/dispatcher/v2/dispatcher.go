@@ -14,17 +14,19 @@ package v2
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	"github.com/hatchet-dev/hatchet/internal/syncx"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -54,6 +56,8 @@ type inflightTask struct {
 	// what the task's children inherit from it (repov2.InheritParentMetadata)
 	rootTaskID uuid.UUID
 	metadata   []byte
+	// dagRun: the task is a DAG run, whose operator replays its log by other means (operator.go)
+	dagRun bool
 	// attempt is the assignment this entry is for; a report from another attempt is not applied
 	// to it
 	attempt int32
@@ -71,8 +75,29 @@ type inflightTask struct {
 	mu              sync.Mutex
 	invocationCount int32
 	nextNodeID      int64
-	// replays: an earlier invocation wrote to the task's log, so this one has to replay it
-	replays bool
+	// replays: an earlier invocation wrote to the task's log, so this one has to replay it. Its
+	// requests resolve against log, read on the first of them, in node order: replayed is the
+	// last node resolved, and nextNodeID the log's last node until the replay reaches it.
+	replays  bool
+	log      map[int64]*repov2.DurableLogEntry
+	replayed int64
+	// unreleased are the satisfied entries whose results the replay has yet to release, in the
+	// order they were satisfied (releaseInOrder); held their nodes, which nothing else sends
+	unreleased     []*repov2.DurableLogEntry
+	unreleasedNode map[int64]bool
+	// live completions go out in their satisfied order (deliverInOrder) once ordersKnown, which
+	// the assignment tells: sentOrder is the last one sent, held the ones that came early, and
+	// gapWait whether a wait for the ones missing before them is on
+	ordersKnown bool
+	sentOrder   int64
+	held        map[int64]*repov2.SatisfiedEntry
+	gapWait     bool
+	// spawned are the spawn keys (durableSpawnKey) this invocation has spawned under: a spawn that
+	// names one of them again resolves to that spawn's entry
+	spawned map[string]bool
+	// inherited: the log held entries when the task came to this process, which an earlier
+	// invocation or a replay wrote
+	inherited bool
 
 	// start is the worker's start report while it is held back (see startLinger)
 	startMu sync.Mutex
@@ -233,7 +258,7 @@ func (d *Dispatcher) Start() (func() error, error) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 
-		return d.process.Delete(cleanupCtx)
+		return errors.Join(d.runs.close(), d.process.Delete(cleanupCtx))
 	}, nil
 }
 
@@ -251,7 +276,15 @@ func (d *Dispatcher) sweep(now time.Time) {
 			return true
 		}
 
-		if _, connected := d.workers.Load(t.workerID); t.replays && connected {
+		// a request on the task holds the lock while it is served
+		if !t.mu.TryLock() {
+			return true
+		}
+
+		replays := t.replays
+		t.mu.Unlock()
+
+		if _, connected := d.workers.Load(t.workerID); replays && connected {
 			return true
 		}
 
@@ -263,7 +296,8 @@ func (d *Dispatcher) sweep(now time.Time) {
 
 // handleDispatch is one push on the dispatch subject. Nothing is written: an assignment is already
 // in the log and its message carries the task, so it goes straight to the worker; a satisfied entry
-// routed here is already in the log too, and the pass reads what to send.
+// routed here is already in the log too, and the pass reads what to send; a worker the scheduler
+// downed has its stream closed.
 func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) error {
 	ctx, span := telemetry.NewSpan(ctx, "v2-dispatch")
 	defer span.End()
@@ -272,20 +306,35 @@ func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) 
 
 	assignments := 0
 
-	for _, payload := range msg.Payloads {
-		dm := &repov2.DispatchMessage{}
+	var dms []*repov2.DispatchMessage
 
-		if err := json.Unmarshal(payload, dm); err != nil {
+	for _, payload := range msg.Payloads {
+		got, err := repov2.DecodeDispatchPayload(payload)
+
+		if err != nil {
 			d.l.Error().Err(err).Msg("v2 dispatcher: dropping undecodable dispatch message")
 			continue
 		}
 
+		dms = append(dms, got...)
+	}
+
+	for _, dm := range dms {
 		switch dm.Kind {
 		case repov2.DispatchMessageAssign:
 			assignments++
 			d.sendAssigned(ctx, dm)
 		case repov2.DispatchMessageEntrySatisfied:
 			satisfied = append(satisfied, dm)
+		case repov2.DispatchMessageWorkerDown:
+			// the scheduler downed the worker (no heartbeat): its stream ends, and the SDK
+			// reconnects when it can. A stream that came up after the verdict is not the one it
+			// is about.
+			if w, ok := d.workers.Load(dm.WorkerID); ok && w.tenantID == dm.TenantID && (dm.At == nil || w.since.Before(*dm.At)) {
+				w.cancel()
+			}
+		case repov2.DispatchMessageCancel:
+			d.sendCancel(dm)
 		}
 	}
 
@@ -305,10 +354,36 @@ func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) 
 	}
 
 	for _, e := range entries {
-		d.sendSatisfied(ctx, e)
+		d.deliverInOrder(ctx, e)
 	}
 
 	return nil
+}
+
+// sendCancel tells the worker running a task the scheduler cancelled to stop it. Its final event
+// is written already: whatever the worker reports on the task afterwards is refused.
+func (d *Dispatcher) sendCancel(msg *repov2.DispatchMessage) {
+	d.tasks.Delete(msg.TaskID)
+
+	w, ok := d.workers.Load(msg.WorkerID)
+
+	if !ok || w.tenantID != msg.TenantID {
+		return
+	}
+
+	taskID := msg.TaskID.String()
+
+	action := &contracts.AssignedAction{
+		TenantId:          msg.TenantID.String(),
+		JobRunId:          taskID,
+		TaskRunExternalId: taskID,
+		ActionType:        contracts.ActionType_CANCEL_STEP_RUN,
+		RetryCount:        msg.Attempt,
+	}
+
+	if err := w.send(action); err != nil {
+		d.l.Error().Err(err).Str("task_id", taskID).Msg("v2 dispatcher: could not send cancel to worker")
+	}
 }
 
 // sendAssigned sends an assigned task to its worker.
@@ -366,6 +441,7 @@ func (d *Dispatcher) sendAssigned(ctx context.Context, msg *repov2.DispatchMessa
 		namespace:  msg.Namespace,
 		taskName:   repov2.TaskName(msg.Task.DisplayName, msg.Task.ActionID),
 		isDurable:  msg.IsDurable,
+		dagRun:     repository.IsDAGOrchestratorActionId(msg.Task.ActionID),
 		rootTaskID: msg.Task.RootTaskID,
 		metadata:   msg.Task.AdditionalMetadata,
 		attempt:    msg.Attempt,
@@ -382,6 +458,11 @@ func (d *Dispatcher) sendAssigned(ctx context.Context, msg *repov2.DispatchMessa
 	if msg.LatestNodeID != nil {
 		t.nextNodeID = *msg.LatestNodeID
 		t.replays = *msg.LatestNodeID > 0
+		t.inherited = t.replays
+	}
+
+	if msg.LatestSatisfiedOrder != nil {
+		t.ordersKnown, t.sentOrder = true, *msg.LatestSatisfiedOrder
 	}
 
 	d.tasks.Store(msg.TaskID, t)
@@ -402,11 +483,18 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 		input = []byte("{}")
 	}
 
-	// the envelope SDKs expect around a task's input
-	payload := make([]byte, 0, len(input)+48)
-	payload = append(payload, `{"input":`...)
-	payload = append(payload, input...)
-	payload = append(payload, `,"parents":{},"triggers":{}}`...)
+	dagStep := msg.Waiter != nil && msg.Waiter.DAG
+
+	// the envelope SDKs expect around a task's input; a DAG step's input is written as one, with
+	// its parents' outputs
+	payload := input
+
+	if !dagStep {
+		payload = make([]byte, 0, len(input)+48)
+		payload = append(payload, `{"input":`...)
+		payload = append(payload, input...)
+		payload = append(payload, `,"parents":{},"triggers":{}}`...)
+	}
 
 	action := &contracts.AssignedAction{
 		TenantId:          msg.TenantID.String(),
@@ -433,6 +521,12 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 		action.DurableTaskInvocationCount = &count
 	}
 
+	// a task's id is a UUIDv7, minted when it was created
+	if row.ID.Version() == 7 {
+		sec, nsec := row.ID.Time().UnixTime()
+		action.TaskInsertedAt = timestamppb.New(time.Unix(sec, nsec))
+	}
+
 	// a row without metadata rides in the message as JSON null; the SDKs take an unset field as
 	// none and a literal null as a bad value
 	if len(row.AdditionalMetadata) > 0 && string(row.AdditionalMetadata) != "null" {
@@ -440,7 +534,7 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 		action.AdditionalMetadata = &meta
 	}
 
-	if row.ParentTaskID != nil {
+	if row.ParentTaskID != nil && !dagStep {
 		parent := row.ParentTaskID.String()
 		action.ParentWorkflowRunId = &parent
 	}

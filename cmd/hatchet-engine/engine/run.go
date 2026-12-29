@@ -1134,6 +1134,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		streamsSvc, err := streamssvc.NewService(
 			streamssvc.WithPubSub(sc.PubSubV1),
 			streamssvc.WithRepositoryV1(sc.V1),
+			streamssvc.WithRepositoryV2(sc.V2),
 			streamssvc.WithLogger(sc.Logger),
 			streamssvc.WithUsage(o11yUsage),
 			streamssvc.WithAnalytics(sc.Analytics),
