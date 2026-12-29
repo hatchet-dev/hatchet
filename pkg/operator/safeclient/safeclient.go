@@ -238,8 +238,8 @@ func noRedirects(_ *http.Request, _ []*http.Request) error {
 //
 // It returns a *DeliveryResult on a completed request (including 3xx), or a typed error:
 // ErrBadScheme, ErrBadPort, ErrBlockedDestination (do not retry — surface to the user),
-// ErrResponseTooLarge, or an *EndpointError wrapping the context/network error
-// (retryable). Use errors.Is to distinguish them; an EndpointError's message is safe to
+// ErrResponseTooLarge (returned along with the result, whose body is cut off at the maximum),
+// or an *EndpointError wrapping the context/network error (retryable). Use errors.Is to distinguish them; an EndpointError's message is safe to
 // show the tenant and the wrapped detail is logged here.
 func (s *Sender) Deliver(ctx context.Context, method, endpoint string, body []byte, headers http.Header) (*DeliveryResult, error) {
 	start := time.Now()
@@ -301,7 +301,11 @@ func (s *Sender) Deliver(ctx context.Context, method, endpoint string, body []by
 	}
 
 	if int64(len(prefix)) > s.maxBytes {
-		return nil, ErrResponseTooLarge
+		return &DeliveryResult{
+			StatusCode: resp.StatusCode,
+			BodyPrefix: prefix[:s.maxBytes],
+			Duration:   time.Since(start),
+		}, ErrResponseTooLarge
 	}
 
 	return &DeliveryResult{

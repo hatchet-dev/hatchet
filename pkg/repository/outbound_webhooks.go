@@ -395,10 +395,8 @@ func (w *outboundWebhookRepository) DeliverOutboundWebhook(ctx context.Context, 
 	var endpointErr *safeclient.EndpointError
 
 	switch {
-	case err == nil:
+	case err == nil, errors.Is(err, safeclient.ErrResponseTooLarge):
 		return deliveryErrorForStatusCode(result.StatusCode)
-	case errors.Is(err, safeclient.ErrResponseTooLarge):
-		return nil
 	case errors.Is(err, safeclient.ErrBlockedDestination), errors.Is(err, safeclient.ErrBadScheme), errors.Is(err, safeclient.ErrBadPort):
 		return &OutboundWebhookDeliveryError{Message: "sending requests to this destination is not allowed"}
 	case ctx.Err() == nil && deliverCtx.Err() != nil:
