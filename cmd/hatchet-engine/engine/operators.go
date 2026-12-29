@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
 	"github.com/hatchet-dev/hatchet/internal/operator/claimer"
+	"github.com/hatchet-dev/hatchet/internal/operator/enginev2"
 	"github.com/hatchet-dev/hatchet/internal/operator/hostinproc"
 	adminv1 "github.com/hatchet-dev/hatchet/internal/services/admin/v1"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
+	dispatcherv2 "github.com/hatchet-dev/hatchet/internal/services/dispatcher/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
@@ -102,5 +106,68 @@ func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 
 			return svc.Cleanup()
 		},
+	}, nil
+}
+
+// startDAGOperatorsV2 hosts the DAG operators of the tenants on v2 in this process: every process
+// hosts every one, each with a worker of its own on the process's v2 dispatcher, which serves its
+// DAG runs as durable tasks. There are none while no tenant is on v2.
+func startDAGOperatorsV2(sc *server.ServerConfig, dv2 *dispatcherv2.Dispatcher) (func() error, error) {
+	l := sc.Logger.With().Str("service", "dag-operators-v2").Logger()
+	backend := enginev2.New(sc.V2, dv2)
+
+	svc, err := operatorsvc.New(
+		operatorsvc.WithOperatorStore(backend),
+		operatorsvc.WithWorkerStore(backend),
+		operatorsvc.WithDispatcherBackend(backend),
+		operatorsvc.WithDispatcherId(dv2.ProcessID()),
+		operatorsvc.WithLogger(&l),
+		operatorsvc.WithValidator(sc.Validator),
+		operatorsvc.WithAnalytics(sc.Analytics),
+		operatorsvc.WithMaxActionsPerOperator(sc.Runtime.GRPCOperatorMaxActionsPerOperator),
+	)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not create operator service: %w", err)
+	}
+
+	host, err := hostinproc.New(
+		hostinproc.WithService(svc),
+		// the operators it hosts are those of tenants on v2
+		hostinproc.WithTenantStore(sc.V1.Tenant(), func(uuid.UUID) bool { return true }),
+		hostinproc.WithHeartbeatStore(backend),
+		hostinproc.WithLogger(&l),
+	)
+
+	if err != nil {
+		_ = svc.Cleanup()
+		return nil, fmt.Errorf("could not create in-process operator host: %w", err)
+	}
+
+	c, err := claimer.New(
+		claimer.WithHost(host),
+		claimer.WithClaims(backend),
+		claimer.WithDispatcherId(dv2.ProcessID()),
+		claimer.WithFactory(sqlcv1.V1OperatorKindDAG, enginev2.DAGFactory(&l, sc.V2, dv2, sc.Runtime.DagOperatorDefaultSlots)),
+		claimer.WithLogger(&l),
+	)
+
+	if err != nil {
+		host.Close()
+		_ = svc.Cleanup()
+
+		return nil, fmt.Errorf("could not create operator claimer: %w", err)
+	}
+
+	c.Start(context.Background())
+
+	return func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), operatorStopTimeout)
+		defer cancel()
+
+		c.Stop(ctx)
+		host.Close()
+
+		return svc.Cleanup()
 	}, nil
 }

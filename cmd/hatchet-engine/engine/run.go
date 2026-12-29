@@ -541,6 +541,12 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not start operator claimer: %w", err)
 		}
 
+		stopDAGOperatorsV2, err := startDAGOperatorsV2(sc, dv2)
+
+		if err != nil {
+			return fmt.Errorf("could not start v2 dag operators: %w", err)
+		}
+
 		grpcOpts := []grpc.ServerOpt{
 			grpc.WithConfig(sc),
 			grpc.WithIngestor(ei),
@@ -633,6 +639,10 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 			// the claimed operators are paused, drained and closed next, for the same reason
 			if err := operators.stop(); err != nil {
+				return err
+			}
+
+			if err := stopDAGOperatorsV2(); err != nil {
 				return err
 			}
 
@@ -1152,6 +1162,12 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not start operator claimer: %w", err)
 		}
 
+		stopDAGOperatorsV2, err := startDAGOperatorsV2(sc, dv2)
+
+		if err != nil {
+			return fmt.Errorf("could not start v2 dag operators: %w", err)
+		}
+
 		grpcOpts := []grpc.ServerOpt{
 			grpc.WithConfig(sc),
 			grpc.WithIngestor(ei),
@@ -1245,6 +1261,10 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 			// the claimed operators are paused, drained and closed next, for the same reason
 			if err := operators.stop(); err != nil {
+				return err
+			}
+
+			if err := stopDAGOperatorsV2(); err != nil {
 				return err
 			}
 
