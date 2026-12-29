@@ -211,7 +211,10 @@ export class WebhooksClient {
    * @returns A promise that resolves to the deleted outbound webhook.
    */
   async deleteOutbound(webhookName: string): Promise<V1OutboundWebhook> {
-    const response = await this.api.v1OutboundWebhookDelete(this.tenantId, webhookName);
+    const response = await this.api.v1OutboundWebhookDelete(
+      this.tenantId,
+      encodeURIComponent(webhookName)
+    );
     return response.data;
   }
 }

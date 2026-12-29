@@ -47,7 +47,7 @@ func main() {
 	signingSecret := os.Getenv("HATCHET_OUTBOUND_WEBHOOK_SECRET")
 
 	http.HandleFunc("POST /hatchet-webhooks", func(w http.ResponseWriter, r *http.Request) {
-		rawBody, err := io.ReadAll(r.Body)
+		rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 		if err != nil {
 			http.Error(w, "could not read body", http.StatusBadRequest)
 			return
