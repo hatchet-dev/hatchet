@@ -292,6 +292,9 @@ CREATE INDEX ix_v1_runs_olap_additional_metadata_gin ON v1_runs_olap USING gin (
 
 CREATE INDEX ix_v1_runs_olap_tenant_failed_finished_at ON v1_runs_olap (tenant_id, finished_at) WHERE readable_status = 'FAILED';
 
+-- The API's RUNNING filter also matches EVICTED, so an index on RUNNING alone would not be used.
+CREATE INDEX ix_v1_runs_olap_tenant_running_inserted_at ON v1_runs_olap (tenant_id, inserted_at) WHERE readable_status IN ('RUNNING', 'EVICTED');
+
 -- LOOKUP TABLES --
 CREATE TABLE v1_lookup_table_olap (
     tenant_id UUID NOT NULL,
