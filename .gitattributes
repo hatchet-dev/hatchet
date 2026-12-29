@@ -10,6 +10,10 @@ frontend/app/** linguist-detectable=false
 
 ### sqlc
 pkg/repository/sqlcv1/**/*.sql.go linguist-generated=true
+pkg/repository/sqlcv2/*.sql.go linguist-generated=true
+pkg/repository/sqlcv2/batch.go linguist-generated=true
+pkg/repository/sqlcv2/db.go linguist-generated=true
+pkg/repository/sqlcv2/models.go linguist-generated=true
 
 ### openapi
 api/v1/server/oas/gen/** linguist-generated=true
