@@ -21,6 +21,10 @@ import (
 // replica would close the first stream and the two would take turns forever.
 const streamDialerLockID int64 = 0x7368617264537472 // ASCII "sharDStr"
 
+// consecutiveDialFailuresBeforeErrorLog keeps a brief control plane outage, which every shard
+// recovers from within a few retries, from logging an error on each of them.
+const consecutiveDialFailuresBeforeErrorLog = 5
+
 // Start runs the shard stream until its returned stop function is called.
 // Stop waits for the leader to release its database connection before pool shutdown.
 func Start(sc *server.ServerConfig) func() {
@@ -79,6 +83,8 @@ func run(ctx context.Context, sc *server.ServerConfig, config server.ShardStream
 }
 
 func dialLeader(ctx context.Context, l *zerolog.Logger, syncRepo repository.SyncRepository, config server.ShardStreamConfig, handlers map[string]shardstream.Handler, backoff *time.Duration) {
+	consecutiveDialFailures := 0
+
 	for {
 		if ctx.Err() != nil {
 			return
@@ -112,9 +118,15 @@ func dialLeader(ctx context.Context, l *zerolog.Logger, syncRepo repository.Sync
 		// connected keeps the backoff.
 		if err == nil || shardstream.Accepted(err) {
 			*backoff = time.Second
+			consecutiveDialFailures = 0
 		}
 		if err != nil {
-			l.Error().Err(err).Msg("shard stream dial failed")
+			consecutiveDialFailures++
+			level := zerolog.WarnLevel
+			if consecutiveDialFailures >= consecutiveDialFailuresBeforeErrorLog {
+				level = zerolog.ErrorLevel
+			}
+			l.WithLevel(level).Err(err).Int("consecutive_failures", consecutiveDialFailures).Msg("shard stream dial failed")
 			if !wait(ctx, backoff) {
 				return
 			}
