@@ -63,7 +63,7 @@ func main() {
 		}
 	})
 
-	server := &http.Server{Addr: ":8000", ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Addr: ":8000", ReadTimeout: 5 * time.Second}
 
 	log.Fatal(server.ListenAndServe())
 }
