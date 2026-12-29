@@ -21,7 +21,7 @@ export type NodeData = {
   isSkipped?: boolean;
 };
 
-export default memo(({ data }: { data: NodeData }) => {
+export default memo(function StepRunNode({ data }: { data: NodeData }) {
   const variant = data.graphVariant;
 
   const startedAtEpoch = data.taskRun?.startedAt
