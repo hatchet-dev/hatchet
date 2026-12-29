@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"log"
-	"time"
 
 	"github.com/pressly/goose/v3"
 )
@@ -26,7 +24,7 @@ func upV10227(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 
-	for i, partition := range partitions {
+	for _, partition := range partitions {
 		indexName := v10227IndexName(partition)
 
 		valid, err := indexIsValid(ctx, db, indexName)
@@ -37,9 +35,6 @@ func upV10227(ctx context.Context, db *sql.DB) error {
 		if valid {
 			continue
 		}
-
-		log.Printf("v1_0_227: building %s (partition %d/%d)", indexName, i+1, len(partitions))
-		start := time.Now()
 
 		if _, err := db.ExecContext(ctx, fmt.Sprintf(`DROP INDEX CONCURRENTLY IF EXISTS %s;`, quoteIdent(indexName))); err != nil {
 			return fmt.Errorf("failed to drop invalid index %s: %w", indexName, err)
@@ -55,8 +50,6 @@ func upV10227(ctx context.Context, db *sql.DB) error {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("failed to create index concurrently on %s: %w", partition, err)
 		}
-
-		log.Printf("v1_0_227: built %s in %s", indexName, time.Since(start).Round(time.Second))
 	}
 
 	stmt := fmt.Sprintf(
