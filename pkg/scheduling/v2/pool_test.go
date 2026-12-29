@@ -44,7 +44,7 @@ func newTestPool(t testing.TB, db *pgxpool.Pool, interval time.Duration) *Schedu
 	opts.OwnershipInterval = interval
 	opts.ChunkCheckInterval = time.Hour
 
-	repo, stop, err := repov2.NewRepository(context.Background(), db, &l)
+	repo, stop, err := repov2.NewRepository(context.Background(), db, nil, &l)
 	require.NoError(t, err)
 	t.Cleanup(stop)
 

@@ -32,7 +32,7 @@ func TestPutTaskConfig(t *testing.T) {
 	require.NoError(t, err)
 
 	logger := zerolog.Nop()
-	repo, stop, err := repov2.NewRepository(ctx, pool, &logger)
+	repo, stop, err := repov2.NewRepository(ctx, pool, nil, &logger)
 	require.NoError(t, err)
 	defer stop()
 

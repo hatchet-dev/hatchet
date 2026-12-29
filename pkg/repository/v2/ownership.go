@@ -191,6 +191,12 @@ func (r *schedulerRepository) CloseAndSealChunks(ctx context.Context, processID 
 
 	errs = append(errs, r.sealChunks(ctx, partitionIDs, policy.SealGrace))
 
+	// the expired idempotency keys of the tenants on these partitions (v1 evicts them per tenant
+	// from the task controller); a claim reclaims an expired row itself, this bounds the table
+	if err := r.queries.EvictExpiredIdempotencyKeys(ctx, r.pool, partitionIDs); err != nil {
+		errs = append(errs, fmt.Errorf("could not evict expired idempotency keys: %w", err))
+	}
+
 	return closed, errors.Join(errs...)
 }
 

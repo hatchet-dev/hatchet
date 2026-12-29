@@ -71,7 +71,7 @@ func runOptInV2(cf *loader.ConfigLoader, tenantIdStr string) error {
 	defer dc.Disconnect() // nolint: errcheck
 
 	ctx := context.Background()
-	repo, cleanupV2, err := repov2.NewRepository(ctx, dc.Pool, dc.GetLogger())
+	repo, cleanupV2, err := repov2.NewRepository(ctx, dc.Pool, nil, dc.GetLogger())
 	if err != nil {
 		return fmt.Errorf("could not initialize v2 repository: %w", err)
 	}
