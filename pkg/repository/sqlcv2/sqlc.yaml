@@ -4,6 +4,7 @@ sql:
     queries:
       - accounts.sql
       - config.sql
+      - partitions.sql
     schema:
       - ../../../sql/schema/v2.sql
     strict_order_by: false

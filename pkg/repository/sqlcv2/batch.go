@@ -18,6 +18,60 @@ var (
 	ErrBatchAlreadyClosed = errors.New("batch already closed")
 )
 
+const assertPartitionOwner = `-- name: AssertPartitionOwner :batchexec
+SELECT
+    v2_assert_partition_owner($1::smallint, $2::uuid, $3::bigint)
+`
+
+type AssertPartitionOwnerBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type AssertPartitionOwnerParams struct {
+	PartitionID int16     `json:"partition_id"`
+	ProcessID   uuid.UUID `json:"process_id"`
+	Generation  int64     `json:"generation"`
+}
+
+// Fencing: aborts the batch it rides in when the process no longer holds the partition under the
+// generation its claim gave it.
+func (q *Queries) AssertPartitionOwner(ctx context.Context, db DBTX, arg []AssertPartitionOwnerParams) *AssertPartitionOwnerBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.PartitionID,
+			a.ProcessID,
+			a.Generation,
+		}
+		batch.Queue(assertPartitionOwner, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &AssertPartitionOwnerBatchResults{br, len(arg), false}
+}
+
+func (b *AssertPartitionOwnerBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *AssertPartitionOwnerBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const insertDAGStep = `-- name: InsertDAGStep :batchexec
 INSERT INTO v2_dag_step (
     dag_task_version_id,
