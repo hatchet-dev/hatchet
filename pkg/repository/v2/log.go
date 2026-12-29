@@ -22,12 +22,24 @@ type EventLog interface {
 type AppendedEvent struct {
 	EventRow
 	res *sqlcv2.InsertEventBatchResults
+	// guarded reads back an event its statement appends only while its guard holds, and reports
+	// whether it was appended
+	guarded func(e *AppendedEvent) (bool, error)
+	// missing: the guarded statement appended nothing
+	missing bool
 }
 
 // Read reads back id and inserted_at. It must be called after the pipeline is sent, in queue
 // order with the pipeline's other reads.
 func (e *AppendedEvent) Read() error {
 	var err error
+
+	if e.guarded != nil {
+		found, err := e.guarded(e)
+		e.missing = !found
+
+		return err
+	}
 
 	e.res.QueryRow(func(_ int, row *sqlcv2.InsertEventRow, rowErr error) {
 		if rowErr != nil {

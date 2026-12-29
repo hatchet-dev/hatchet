@@ -4,3 +4,364 @@
 // source: durable.sql
 
 package sqlcv2
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+const countWaitConditionsForTask = `-- name: CountWaitConditionsForTask :one
+SELECT
+    COUNT(*)::bigint
+FROM
+    v2_wait_condition
+WHERE
+    task_id = $1::uuid
+`
+
+// The conditions a durable task still waits on, children included: none, and nothing will move its
+// log on.
+func (q *Queries) CountWaitConditionsForTask(ctx context.Context, db DBTX, taskID uuid.UUID) (int64, error) {
+	row := db.QueryRow(ctx, countWaitConditionsForTask, taskID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const listEventKeysWithExpressionWaits = `-- name: ListEventKeysWithExpressionWaits :many
+SELECT DISTINCT
+    event_key::text AS event_key
+FROM
+    v2_wait_condition
+WHERE
+    tenant_id = $1::uuid
+    AND tenant_namespace_id = $2::bigint
+    AND kind = 'USER_EVENT'
+    AND event_key = ANY($3::text[])
+    AND expression IS NOT NULL
+`
+
+type ListEventKeysWithExpressionWaitsParams struct {
+	TenantID          uuid.UUID `json:"tenant_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	EventKeys         []string  `json:"event_keys"`
+}
+
+// The keys among event_keys that a wait has a condition with an expression on: an event of one of
+// them carries its payload to the scheduler, which evaluates the expression over it.
+func (q *Queries) ListEventKeysWithExpressionWaits(ctx context.Context, db DBTX, arg ListEventKeysWithExpressionWaitsParams) ([]string, error) {
+	rows, err := db.Query(ctx, listEventKeysWithExpressionWaits, arg.TenantID, arg.TenantNamespaceID, arg.EventKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var event_key string
+		if err := rows.Scan(&event_key); err != nil {
+			return nil, err
+		}
+		items = append(items, event_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLookbackEvents = `-- name: ListLookbackEvents :many
+SELECT
+    id,
+    chunk_id,
+    last_event_id,
+    scope
+FROM
+    v2_olap_event
+WHERE
+    tenant_namespace_id = $1::bigint
+    AND key = $2::text
+    AND id >= $3::uuid
+    AND ($4::text IS NULL OR scope = $4::text)
+ORDER BY
+    id DESC
+LIMIT $5::int
+`
+
+type ListLookbackEventsParams struct {
+	TenantNamespaceID int64       `json:"tenant_namespace_id"`
+	Key               string      `json:"key"`
+	SinceID           uuid.UUID   `json:"since_id"`
+	Scope             pgtype.Text `json:"scope"`
+	Lim               int32       `json:"lim"`
+}
+
+type ListLookbackEventsRow struct {
+	ID          uuid.UUID   `json:"id"`
+	ChunkID     int64       `json:"chunk_id"`
+	LastEventID int64       `json:"last_event_id"`
+	Scope       pgtype.Text `json:"scope"`
+}
+
+// The events of a namespace on a key since an instant (as a UUIDv7 bound), newest first: what a
+// durable wait's lookback can be satisfied by.
+func (q *Queries) ListLookbackEvents(ctx context.Context, db DBTX, arg ListLookbackEventsParams) ([]*ListLookbackEventsRow, error) {
+	rows, err := db.Query(ctx, listLookbackEvents,
+		arg.TenantNamespaceID,
+		arg.Key,
+		arg.SinceID,
+		arg.Scope,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLookbackEventsRow
+	for rows.Next() {
+		var i ListLookbackEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChunkID,
+			&i.LastEventID,
+			&i.Scope,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWaitConditionsByNamespace = `-- name: ListWaitConditionsByNamespace :many
+WITH held AS (
+    SELECT DISTINCT
+        task_id,
+        durable_node_id
+    FROM
+        v2_wait_condition
+    WHERE
+        tenant_id = $1::uuid
+        AND tenant_namespace_id = $2::bigint
+        AND (kind = 'USER_EVENT' OR (kind = 'SLEEP' AND sleep_until < $3::timestamptz))
+)
+SELECT
+    w.task_id,
+    w.durable_node_id,
+    w.kind,
+    w.wait_for_task_id,
+    COALESCE(EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id), false)::boolean AS waiter_is_dag,
+    w.action,
+    w.or_group_id,
+    w.readable_data_key,
+    w.expression,
+    w.event_key,
+    w.event_scope,
+    w.matched_chunk_id,
+    w.matched_topic_id,
+    w.matched_event_id,
+    w.sleep_until,
+    w.registered_at,
+    w.last_event_id
+FROM
+    v2_wait_condition w
+LEFT JOIN
+    v2_active_runs t ON t.id = w.task_id
+LEFT JOIN
+    v2_task_version v ON v.id = t.task_version_id
+LEFT JOIN
+    held h ON h.task_id = w.task_id AND h.durable_node_id = w.durable_node_id
+WHERE
+    w.tenant_id = $1::uuid
+    AND w.tenant_namespace_id = $2::bigint
+    AND (w.kind = 'TASK_COMPLETION' OR h.task_id IS NOT NULL)
+ORDER BY
+    w.id
+`
+
+type ListWaitConditionsByNamespaceParams struct {
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	LoadUntil         pgtype.Timestamptz `json:"load_until"`
+}
+
+type ListWaitConditionsByNamespaceRow struct {
+	TaskID          uuid.UUID          `json:"task_id"`
+	DurableNodeID   pgtype.Int8        `json:"durable_node_id"`
+	Kind            V2WaitKind         `json:"kind"`
+	WaitForTaskID   *uuid.UUID         `json:"wait_for_task_id"`
+	WaiterIsDag     bool               `json:"waiter_is_dag"`
+	Action          V2WaitAction       `json:"action"`
+	OrGroupID       uuid.UUID          `json:"or_group_id"`
+	ReadableDataKey string             `json:"readable_data_key"`
+	Expression      pgtype.Text        `json:"expression"`
+	EventKey        pgtype.Text        `json:"event_key"`
+	EventScope      pgtype.Text        `json:"event_scope"`
+	MatchedChunkID  pgtype.Int8        `json:"matched_chunk_id"`
+	MatchedTopicID  *uuid.UUID         `json:"matched_topic_id"`
+	MatchedEventID  pgtype.Int8        `json:"matched_event_id"`
+	SleepUntil      pgtype.Timestamptz `json:"sleep_until"`
+	RegisteredAt    pgtype.Timestamptz `json:"registered_at"`
+	LastEventID     int64              `json:"last_event_id"`
+}
+
+// The scheduler's snapshot of a namespace: who waits on which task, and every condition of the waits
+// it holds in memory: those with an event condition, or a sleep due before load_until. A wait whose
+// sleeps are all later is loaded when the scheduler's horizon reaches it (ListWaitsDue).
+func (q *Queries) ListWaitConditionsByNamespace(ctx context.Context, db DBTX, arg ListWaitConditionsByNamespaceParams) ([]*ListWaitConditionsByNamespaceRow, error) {
+	rows, err := db.Query(ctx, listWaitConditionsByNamespace, arg.TenantID, arg.TenantNamespaceID, arg.LoadUntil)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWaitConditionsByNamespaceRow
+	for rows.Next() {
+		var i ListWaitConditionsByNamespaceRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.DurableNodeID,
+			&i.Kind,
+			&i.WaitForTaskID,
+			&i.WaiterIsDag,
+			&i.Action,
+			&i.OrGroupID,
+			&i.ReadableDataKey,
+			&i.Expression,
+			&i.EventKey,
+			&i.EventScope,
+			&i.MatchedChunkID,
+			&i.MatchedTopicID,
+			&i.MatchedEventID,
+			&i.SleepUntil,
+			&i.RegisteredAt,
+			&i.LastEventID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWaitsDue = `-- name: ListWaitsDue :many
+WITH due AS (
+    SELECT DISTINCT
+        task_id,
+        durable_node_id
+    FROM
+        v2_wait_condition
+    WHERE
+        tenant_id = $1::uuid
+        AND tenant_namespace_id = $2::bigint
+        AND kind = 'SLEEP'
+        AND sleep_until >= $3::timestamptz
+        AND sleep_until < $4::timestamptz
+)
+SELECT
+    w.task_id,
+    w.durable_node_id,
+    w.kind,
+    w.wait_for_task_id,
+    COALESCE(EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id), false)::boolean AS waiter_is_dag,
+    w.action,
+    w.or_group_id,
+    w.readable_data_key,
+    w.expression,
+    w.event_key,
+    w.event_scope,
+    w.matched_chunk_id,
+    w.matched_topic_id,
+    w.matched_event_id,
+    w.sleep_until,
+    w.registered_at,
+    w.last_event_id
+FROM
+    v2_wait_condition w
+JOIN
+    due d ON d.task_id = w.task_id AND d.durable_node_id = w.durable_node_id
+LEFT JOIN
+    v2_active_runs t ON t.id = w.task_id
+LEFT JOIN
+    v2_task_version v ON v.id = t.task_version_id
+ORDER BY
+    w.id
+`
+
+type ListWaitsDueParams struct {
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	DueFrom           pgtype.Timestamptz `json:"due_from"`
+	DueUntil          pgtype.Timestamptz `json:"due_until"`
+}
+
+type ListWaitsDueRow struct {
+	TaskID          uuid.UUID          `json:"task_id"`
+	DurableNodeID   pgtype.Int8        `json:"durable_node_id"`
+	Kind            V2WaitKind         `json:"kind"`
+	WaitForTaskID   *uuid.UUID         `json:"wait_for_task_id"`
+	WaiterIsDag     bool               `json:"waiter_is_dag"`
+	Action          V2WaitAction       `json:"action"`
+	OrGroupID       uuid.UUID          `json:"or_group_id"`
+	ReadableDataKey string             `json:"readable_data_key"`
+	Expression      pgtype.Text        `json:"expression"`
+	EventKey        pgtype.Text        `json:"event_key"`
+	EventScope      pgtype.Text        `json:"event_scope"`
+	MatchedChunkID  pgtype.Int8        `json:"matched_chunk_id"`
+	MatchedTopicID  *uuid.UUID         `json:"matched_topic_id"`
+	MatchedEventID  pgtype.Int8        `json:"matched_event_id"`
+	SleepUntil      pgtype.Timestamptz `json:"sleep_until"`
+	RegisteredAt    pgtype.Timestamptz `json:"registered_at"`
+	LastEventID     int64              `json:"last_event_id"`
+}
+
+// Every condition of the waits with a sleep due in [due_from, due_until): what a scheduler's horizon moving
+// on brings into memory. Waits with an event condition are in memory already.
+func (q *Queries) ListWaitsDue(ctx context.Context, db DBTX, arg ListWaitsDueParams) ([]*ListWaitsDueRow, error) {
+	rows, err := db.Query(ctx, listWaitsDue,
+		arg.TenantID,
+		arg.TenantNamespaceID,
+		arg.DueFrom,
+		arg.DueUntil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWaitsDueRow
+	for rows.Next() {
+		var i ListWaitsDueRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.DurableNodeID,
+			&i.Kind,
+			&i.WaitForTaskID,
+			&i.WaiterIsDag,
+			&i.Action,
+			&i.OrGroupID,
+			&i.ReadableDataKey,
+			&i.Expression,
+			&i.EventKey,
+			&i.EventScope,
+			&i.MatchedChunkID,
+			&i.MatchedTopicID,
+			&i.MatchedEventID,
+			&i.SleepUntil,
+			&i.RegisteredAt,
+			&i.LastEventID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

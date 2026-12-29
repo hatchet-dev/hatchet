@@ -1115,7 +1115,9 @@ CREATE TYPE v2_run_active_status AS ENUM (
     'WAITING_FOR_CONDITIONS',  -- waiting on v2_wait_condition rows (user events, sleeps, parents)
     'PAUSED',                  -- the task version is paused (v2_task_version.paused_at)
     'ASSIGNED',                -- sent to a worker, not yet acked
-    'RUNNING'                  -- acked by the worker
+    'RUNNING',                 -- acked by the worker
+    -- a durable task its worker evicted while it waited: no slot, restored once its log moves on
+    'EVICTED'
 );
 
 CREATE TYPE v2_run_final_status AS ENUM (
@@ -1175,6 +1177,9 @@ CREATE TABLE v2_active_runs (
     assigned_at            timestamptz,
     started_at             timestamptz,
     timeout_at             timestamptz,
+    -- a DAG run's: when its first step started, or ended without starting. Until then the run reads
+    -- QUEUED, as in v1, though the DAG operator holds it from its assignment on
+    first_step_started_at  timestamptz,
 
     CONSTRAINT v2_active_runs_pkey PRIMARY KEY (id),
     CONSTRAINT v2_active_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
@@ -1257,7 +1262,9 @@ CREATE TYPE v2_wait_kind AS ENUM (
 
 -- v2_wait_condition tracks what currently running tasks are waiting for. a row represents an unresolved OR
 -- group: satisfied groups are an entry in the event log, and the scheduler aggregates satisfied entries
--- when all OR groups resolve.
+-- when all OR groups resolve. The one update is matched_*: a user event satisfying a condition of a wait
+-- whose other OR groups are still open is recorded there (WAIT_CONDITION_MATCHED), so a scheduler that
+-- takes over after the event, replaying only from its checkpoint, has the group satisfied.
 CREATE TABLE v2_wait_condition (
     tenant_id            uuid           NOT NULL,
     tenant_namespace_id  bigint         NOT NULL,
@@ -1271,9 +1278,16 @@ CREATE TABLE v2_wait_condition (
     action               v2_wait_action NOT NULL DEFAULT 'QUEUE',
     readable_data_key    hatchet_key    NOT NULL,
     expression           text,
-    event_key            hatchet_key,
-    wait_for_task_id     uuid,
-    sleep_until          timestamptz,
+    event_key            hatchet_key,  -- USER_EVENT
+    -- USER_EVENT: only events pushed with this scope match
+    event_scope          text,
+    -- USER_EVENT: the event that satisfied it while its wait stayed open, or a lookback's past event
+    -- at registration, as a log pointer
+    matched_chunk_id     bigint,
+    matched_topic_id     uuid,
+    matched_event_id     bigint,
+    wait_for_task_id     uuid,         -- TASK_COMPLETION
+    sleep_until          timestamptz,  -- SLEEP
     registered_at        timestamptz    NOT NULL DEFAULT now(),
     CONSTRAINT v2_wait_condition_pkey PRIMARY KEY (task_id, id),
     CONSTRAINT v2_wait_condition_kind_check CHECK (
@@ -1360,6 +1374,7 @@ CREATE TABLE v2_olap_event (
     chunk_id             bigint      NOT NULL,
     id                   uuid        NOT NULL,
     key                  hatchet_key NOT NULL,
+    scope                text,  -- the scope it was pushed with, which a wait's condition can require
     additional_metadata  jsonb,
     CONSTRAINT v2_olap_event_pkey PRIMARY KEY (id),
     CONSTRAINT v2_olap_event_id_uuid7_check CHECK (v2_is_uuid7(id))
@@ -1625,16 +1640,19 @@ CREATE TABLE v2_otel_trace_lookup (
 -- -----------------------------------------------------------------------------------------------------
 
 CREATE TABLE v2_durable_stream (
-    tenant_id          uuid                NOT NULL,
-    namespace          hatchet_resource_id NOT NULL,
-    last_event_id      bigint              NOT NULL DEFAULT 0,
-    chunk_ranges       int8multirange      NOT NULL DEFAULT '{}',
-    topic_id           uuid                NOT NULL,
-    name               hatchet_resource_id NOT NULL,
-    created_at         timestamptz         NOT NULL DEFAULT now(),
-    last_published_at  timestamptz         NOT NULL DEFAULT now(),
-    last_offset        bigint              NOT NULL DEFAULT 0,
-    starting_offset    bigint              NOT NULL DEFAULT 0,
+    tenant_id          uuid           NOT NULL,
+    namespace          hatchet_key    NOT NULL,  -- the stream's own namespace, as given ('' for none)
+    last_event_id      bigint         NOT NULL DEFAULT 0,
+    chunk_ranges       int8multirange NOT NULL DEFAULT '{}',
+    topic_id           uuid           NOT NULL,  -- UUIDv7; the topic in the log
+    name               hatchet_key    NOT NULL,  -- the user-facing stream name, as given
+    created_at         timestamptz    NOT NULL DEFAULT now(),
+    last_published_at  timestamptz    NOT NULL DEFAULT now(),
+    -- the last offset reserved; writers lock this row for the duration of the publish transaction
+    last_offset        bigint         NOT NULL DEFAULT 0,
+    -- subscribers without a cursor start after this offset, which is the message at starting_event_id
+    starting_offset    bigint         NOT NULL DEFAULT 0,
+    starting_event_id  bigint         NOT NULL DEFAULT 0,
     CONSTRAINT v2_stream_pkey PRIMARY KEY (topic_id),
     CONSTRAINT v2_stream_name_key UNIQUE (tenant_id, namespace, name),
     CONSTRAINT v2_stream_id_uuid7_check CHECK (v2_is_uuid7(topic_id))
@@ -2333,6 +2351,9 @@ CREATE TABLE v2_dag_version (
     namespace        hatchet_resource_id NOT NULL,
     created_at       timestamptz         NOT NULL DEFAULT now(),
     updated_at       timestamptz         NOT NULL DEFAULT now(),
+    -- a dynamic DAG's registration request as the API sent it, which GetDynamicDag returns; NULL
+    -- for a DAG a worker registered
+    dynamic_request  bytea,
     CONSTRAINT v2_dag_version_pkey PRIMARY KEY (task_version_id)
 );
 

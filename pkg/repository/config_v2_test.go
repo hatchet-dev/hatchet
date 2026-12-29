@@ -166,11 +166,12 @@ func TestPutTaskConfig(t *testing.T) {
 		queries := sqlcv2.New()
 		register(t, define("paused", "v1", "service:a"))
 
-		require.NoError(t, queries.PauseTaskVersion(ctx, pool, sqlcv2.PauseTaskVersionParams{
+		_, err := queries.PauseTaskVersion(ctx, pool, sqlcv2.PauseTaskVersionParams{
 			TenantID: tenantID, Namespace: namespace, Name: "paused",
 			PausedCronBehavior: sqlcv2.V2PausedQueueBehaviorSKIP, PausedScheduledBehavior: sqlcv2.V2PausedQueueBehaviorQUEUE,
 			PausedQueueTtl: pgtype.Interval{Days: 1, Valid: true},
-		}))
+		})
+		require.NoError(t, err)
 
 		register(t, define("paused", "v2", "service:a"))
 

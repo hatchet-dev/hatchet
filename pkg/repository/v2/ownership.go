@@ -10,11 +10,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
 // Namespace is one (tenant, namespace) and the partition it is placed on.
 type Namespace struct {
+	// ID is the namespace's surrogate (v2_tenant_namespace.id), which its events carry
+	ID          int64
 	TenantID    uuid.UUID
 	Namespace   string
 	PartitionID int16
@@ -42,8 +45,10 @@ type Grant struct {
 	Generation  int64
 }
 
-// SchedulerRepository is the scheduling layer's database access to everything about partitions:
-// partition claims, the namespaces placed on a partition, and closing and sealing chunks.
+// SchedulerRepository is the scheduling layer's database access to everything about partitions
+// (partition claims, the namespaces placed on a partition, and closing and sealing chunks), to the
+// cursor reads of its namespaces' logs and to the events of the scheduler's own decisions
+// (scheduler.go). Events that a user or a worker causes are written by the ViewController.
 type SchedulerRepository interface {
 	// ClaimPartitions renews this scheduler's lease for ttl, takes its fair share of unowned
 	// partitions and returns everything it owns afterwards, ordered by partition, in one
@@ -61,6 +66,33 @@ type SchedulerRepository interface {
 	// ListNamespaces returns the namespaces placed on the given partitions.
 	ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error)
 
+	// LoadSnapshot is the owner's start: the horizon, each namespace's predecessor checkpoint and
+	// the views of the namespaces, in one repeatable-read transaction. Of the waits on sleeps alone
+	// it reads those with a sleep due before waitsUntil.
+	LoadSnapshot(ctx context.Context, partitionID int16, namespaces []Namespace, waitsUntil time.Time) (*PartitionSnapshot, error)
+	// ListWaitsDue reads every condition of the namespace's waits with a sleep due in [from, until).
+	ListWaitsDue(ctx context.Context, ns Namespace, from, until time.Time) ([]*sqlcv2.ListWaitsDueRow, error)
+	// PollNamespaces is one poll of the owner's reader on a partition: the cursor reads of every
+	// namespace it serves there, in one batch, in the order the safe rule needs.
+	PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error)
+
+	// Checkpoint moves each namespace's PRIMARY row of the process to its own applied position,
+	// inserting the rows of the new ones first, in one batch fenced on the grant (ErrNotOwner when
+	// the fence or the function refuses);
+	// DeleteDeadConsumers removes the rows of expired processes on the partitions, and
+	// DeleteConsumers the process's own rows on the partitions it releases.
+	Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error
+	DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error
+	DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error
+
+	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
+	// it wrote to the dispatchers; Push sends dispatch messages whose events are already committed.
+	WriteDecisions(ctx context.Context, pass PassContext, d Decisions) (Written, error)
+	// WriteDecisionsMany writes the passes of several namespaces of one partition as one fenced
+	// write and returns what each wrote, in order; an error means none of them wrote anything.
+	WriteDecisionsMany(ctx context.Context, writes []PassWrite) ([]Written, error)
+	Push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage)
+
 	// Fence runs the ownership assertion on db, which fails with ErrNotOwner when the process no
 	// longer holds the grant; a batch that acts for a partition runs it first.
 	Fence(ctx context.Context, db sqlcv2.DBTX, grant Grant, processID uuid.UUID) error
@@ -72,17 +104,22 @@ type SchedulerRepository interface {
 	// OldestClosingChunkAge is how long the oldest CLOSING chunk of any partition has waited for its
 	// seal; zero when there is none.
 	OldestClosingChunkAge(ctx context.Context) (time.Duration, error)
-	// EnsureFinalizedRunPartitions creates the day partitions of the v2_finalized_runs table, from
-	// yesterday to the day after tomorrow.
+	// EnsureFinalizedRunPartitions creates the day partitions of the v2_finalized_runs and
+	// v2_olap_event tables, from yesterday to the day after tomorrow.
 	EnsureFinalizedRunPartitions(ctx context.Context) error
 }
 
 type schedulerRepository struct {
 	*sharedRepository
+	log EventLog
+	// views writes what the pass writes as a worker's report would: cancels, and DAG runs' steps
+	views    *viewController
+	pubsub   msgqueue.PubSub
+	dispatch dispatchQueue
 }
 
-func newSchedulerRepository(shared *sharedRepository) SchedulerRepository {
-	return &schedulerRepository{sharedRepository: shared}
+func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub) SchedulerRepository {
+	return &schedulerRepository{sharedRepository: shared, log: log, views: views, pubsub: pubsub}
 }
 
 func (r *schedulerRepository) ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error) {
@@ -136,7 +173,7 @@ func (r *schedulerRepository) ListNamespaces(ctx context.Context, partitionIDs [
 	res := make([]Namespace, len(rows))
 
 	for i, row := range rows {
-		res[i] = Namespace{TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID}
+		res[i] = Namespace{ID: row.ID, TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID}
 	}
 
 	return res, nil
@@ -158,6 +195,24 @@ func (r *schedulerRepository) Fence(ctx context.Context, db sqlcv2.DBTX, grant G
 		err = closeErr
 	}
 
+	return fenceErr(err, grant)
+}
+
+// queueFence queues the ownership assertion as the first statement of a pipeline. The assertion
+// locks the partition row FOR SHARE, which also assigns the batch its xid ahead of its first
+// nextval (tail POC A.5). The returned read reports ErrNotOwner when it refused.
+func (r *schedulerRepository) queueFence(ctx context.Context, p *Pipeline, grant Grant, processID uuid.UUID) func() error {
+	res := r.queries.AssertPartitionOwner(ctx, p.DB(), []sqlcv2.AssertPartitionOwnerParams{{PartitionID: grant.PartitionID, ProcessID: processID, Generation: grant.Generation}})
+
+	return func() error {
+		var err error
+		res.Exec(func(_ int, e error) { err = e })
+
+		return fenceErr(err, grant)
+	}
+}
+
+func fenceErr(err error, grant Grant) error {
 	var pgErr *pgconn.PgError
 
 	if errors.As(err, &pgErr) && pgErr.Code == notOwnerErrCode {
@@ -293,6 +348,10 @@ func (r *schedulerRepository) EnsureFinalizedRunPartitions(ctx context.Context) 
 
 		if _, err := r.queries.CreateFinalizedRunPartition(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
 			return fmt.Errorf("could not create v2_finalized_runs partition for %s: %w", day.Format(time.DateOnly), err)
+		}
+
+		if _, err := r.queries.CreateOlapEventPartition(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
+			return fmt.Errorf("could not create v2_olap_event partition for %s: %w", day.Format(time.DateOnly), err)
 		}
 	}
 
