@@ -113,9 +113,11 @@ func (tc *TasksControllerImpl) processTaskReassignments(ctx context.Context, ten
 		return false, fmt.Errorf("could not process fail tasks response: %w", err)
 	}
 
-	tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	if err := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
 		return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonMaxReassignments)
-	})
+	}); err != nil {
+		tc.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantIdUUID.String()).Msg("could not trigger outbound webhook deliveries")
+	}
 
 	return shouldContinue, nil
 }

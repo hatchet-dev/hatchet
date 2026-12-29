@@ -98,9 +98,11 @@ func (tc *TasksControllerImpl) processTaskTimeouts(ctx context.Context, tenantId
 		}
 	}
 
-	tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	if err := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
 		return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonExecutionTimeout)
-	})
+	}); err != nil {
+		tc.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantIdUUID.String()).Msg("could not trigger outbound webhook deliveries")
+	}
 
 	return shouldContinue, nil
 }

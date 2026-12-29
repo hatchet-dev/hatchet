@@ -686,9 +686,14 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 		return err
 	}
 
-	tc.signaler.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
+	if err := tc.signaler.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
 		return signal.BuildTaskStartedWebhookPayloads(acks, msgs)
-	})
+	}); err != nil {
+		err = fmt.Errorf("could not trigger outbound webhook deliveries: %w", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "could not trigger outbound webhook deliveries")
+		return err
+	}
 
 	return nil
 }
@@ -748,11 +753,16 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 		return err
 	}
 
-	tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-		return signal.BuildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
-	})
-
 	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
+
+	if err := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return signal.BuildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
+	}); err != nil {
+		err = fmt.Errorf("could not trigger outbound webhook deliveries: %w", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "could not trigger outbound webhook deliveries")
+		return err
+	}
 
 	return nil
 }
@@ -870,10 +880,6 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 		return err
 	}
 
-	tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
-		return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
-	})
-
 	// a retried task is still running, so only orchestrators that reached terminal FAILED get the
 	// reliable OLAP publish
 	if err := tc.emitOrchestratorTerminalEvents(
@@ -881,6 +887,15 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 	); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "could not publish orchestrator terminal event")
+		return err
+	}
+
+	if err := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
+	}); err != nil {
+		err = fmt.Errorf("could not trigger outbound webhook deliveries: %w", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "could not trigger outbound webhook deliveries")
 		return err
 	}
 
@@ -1109,13 +1124,17 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 	}
 
 	// scheduling timeouts are published as cancellations, but the task's status is FAILED
-	tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+	if webhookErr := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
 		if schedulingTimedOut[t.ID] {
 			return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonSchedulingTimeout)
 		}
 
 		return signal.BuildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
-	})
+	}); webhookErr != nil {
+		span.RecordError(webhookErr)
+		span.SetStatus(codes.Error, "could not trigger outbound webhook deliveries")
+		outerErr = multierror.Append(outerErr, webhookErr)
+	}
 
 	// outerErr accumulates every per-task publish failure above (including the orchestrator
 	// terminal events and the child cancellations); returning it lets the source message

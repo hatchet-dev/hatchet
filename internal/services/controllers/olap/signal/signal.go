@@ -420,9 +420,11 @@ func (s *OLAPSignaler) signalTasksCreatedAndCancelled(ctx context.Context, tenan
 		}
 	}
 
-	s.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
+	if err := s.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
 		return buildCreatedAndCancelledWebhookPayloads(tasks)
-	})
+	}); err != nil {
+		s.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId.String()).Msg("could not trigger outbound webhook deliveries")
+	}
 
 	// instrumentation
 	go func() { // #nosec G118 -- fire-and-forget metric recording, intentionally decoupled from request context
@@ -495,9 +497,11 @@ func (s *OLAPSignaler) signalTasksCreatedAndFailed(ctx context.Context, tenantId
 		}
 	}
 
-	s.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
+	if err := s.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
 		return buildCreatedAndFailedWebhookPayloads(tasks)
-	})
+	}); err != nil {
+		s.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId.String()).Msg("could not trigger outbound webhook deliveries")
+	}
 
 	// instrumentation
 	go func() { // #nosec G118 -- fire-and-forget metric recording, intentionally decoupled from request context

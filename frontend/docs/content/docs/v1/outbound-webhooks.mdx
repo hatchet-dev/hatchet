@@ -203,6 +203,7 @@ Hatchet considers a request delivered if your endpoint responds with a `2xx` sta
 
 There are a few other things to keep in mind when you're writing the code that receives these requests:
 
-1. **You might receive the same event more than once.** Hatchet delivers each event at least once, so your endpoint should be able to handle duplicates. The combination of `event_type`, `task_external_id`, and `retry_count` identifies an event.
-2. **Events can arrive out of order.** For instance, you could receive `task-completed` for a very short task before you receive `task-started`.
-3. **Requests are sent a limited number at a time.** Hatchet sends at most ten requests at once to each outbound webhook, so if your endpoint is slow and your workflow runs a lot of tasks, requests will take longer to arrive. A request that can't be sent within five minutes is dropped.
+1. **You might receive the same event more than once.** Hatchet can send an event again if something goes wrong partway through, so your endpoint should be able to handle duplicates. The combination of `event_type`, `task_external_id`, and `retry_count` identifies an event.
+2. **In rare cases, you might not receive an event.** Hatchet tries to deliver every event, but one can be lost if, for instance, there's an outage at the moment a task times out. If you can't afford to miss one, check the status of the task too.
+3. **Events can arrive out of order.** For instance, you could receive `task-completed` for a very short task before you receive `task-started`.
+4. **Requests are sent a limited number at a time.** Hatchet sends at most ten requests at once to each outbound webhook, so if your endpoint is slow and your workflow runs a lot of tasks, requests will take longer to arrive. A request that can't be sent within five minutes is dropped.

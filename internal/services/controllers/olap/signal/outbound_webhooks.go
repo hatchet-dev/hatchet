@@ -15,21 +15,18 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
-func (s *OLAPSignaler) TriggerOutboundWebhookDeliveries(ctx context.Context, tenantId uuid.UUID, buildEvents func() []v1.OutboundWebhookPayload) {
+func (s *OLAPSignaler) TriggerOutboundWebhookDeliveries(ctx context.Context, tenantId uuid.UUID, buildEvents func() []v1.OutboundWebhookPayload) error {
 	hasWebhooks, err := s.repo.OutboundWebhooks().TenantHasOutboundWebhooks(ctx, tenantId)
 
 	if err != nil {
-		s.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId.String()).Msg("could not look up outbound webhooks")
-		return
+		return fmt.Errorf("could not look up outbound webhooks: %w", err)
 	}
 
 	if !hasWebhooks {
-		return
+		return nil
 	}
 
-	if err := s.publishOutboundWebhookDeliveryTriggers(ctx, tenantId, buildEvents()); err != nil {
-		s.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantId.String()).Msg("could not trigger outbound webhook deliveries")
-	}
+	return s.publishOutboundWebhookDeliveryTriggers(ctx, tenantId, buildEvents())
 }
 
 func (s *OLAPSignaler) publishOutboundWebhookDeliveryTriggers(ctx context.Context, tenantId uuid.UUID, events []v1.OutboundWebhookPayload) error {
@@ -121,8 +118,8 @@ func (s *OLAPSignaler) TriggerOutboundWebhookDeliveriesForReleasedTasks(
 	tenantId uuid.UUID,
 	releasedTasks []*sqlcv1.ReleaseTasksRow,
 	toPayload func(*sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload,
-) {
-	s.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
+) error {
+	return s.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
 		events := make([]v1.OutboundWebhookPayload, 0, len(releasedTasks))
 
 		for _, t := range releasedTasks {
