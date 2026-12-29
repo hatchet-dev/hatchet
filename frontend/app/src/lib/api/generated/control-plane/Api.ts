@@ -52,6 +52,7 @@ import {
   RejectOrganizationInviteRequest,
   RejectTenantInviteRequest,
   RemoveOrganizationMembersRequest,
+  ReservationPreview,
   SetTagsRequest,
   SsoConfig,
   SsoDomainArray,
@@ -67,6 +68,7 @@ import {
   TransferTenantRequest,
   UpdateOrganizationMemberRequest,
   UpdateOrganizationRequest,
+  UpdateOrganizationReservationRequest,
   UpdateOrganizationSubscriptionRequest,
   UpdateOrganizationSubscriptionResponse,
   UpdateTenantInviteRequest,
@@ -1746,6 +1748,52 @@ export class Api<
     this.request<UpdateOrganizationSubscriptionResponse, APIErrors>({
       path: `/api/v1/control-plane/billing/organizations/${organization}/subscription`,
       method: "PATCH",
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Reserve monthly runs on pay-as-you-go, change the reservation, or remove it
+   *
+   * @tags Billing
+   * @name OrganizationReservationUpdate
+   * @summary Update organization reservation
+   * @request PUT:/api/v1/control-plane/billing/organizations/{organization}/reservation
+   * @secure
+   */
+  organizationReservationUpdate = (
+    organization: string,
+    data: UpdateOrganizationReservationRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<UpdateOrganizationSubscriptionResponse, APIErrors>({
+      path: `/api/v1/control-plane/billing/organizations/${organization}/reservation`,
+      method: "PUT",
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Preview the charges and commitment of a reservation change without applying it
+   *
+   * @tags Billing
+   * @name OrganizationReservationPreview
+   * @summary Preview organization reservation change
+   * @request POST:/api/v1/control-plane/billing/organizations/{organization}/reservation/preview
+   * @secure
+   */
+  organizationReservationPreview = (
+    organization: string,
+    data: UpdateOrganizationReservationRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<ReservationPreview, APIErrors>({
+      path: `/api/v1/control-plane/billing/organizations/${organization}/reservation/preview`,
+      method: "POST",
       body: data,
       secure: true,
       type: ContentType.Json,

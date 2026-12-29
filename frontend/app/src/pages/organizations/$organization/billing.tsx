@@ -308,6 +308,7 @@ function OrganizationBillingContent() {
       )}
 
       <Subscription
+        organizationId={organization}
         active={billingState.data?.currentSubscription}
         upcoming={billingState.data?.upcomingSubscription}
         plans={billingState.data?.plans}

@@ -1,4 +1,6 @@
 import { formatInvoiceAmount, formatInvoiceDate } from './invoice-formatters';
+import { formatRuns, formatTerm } from './reserved-runs/format';
+import { ReservedRunsPlan } from './reserved-runs/reserved-runs-plan';
 import {
   canSelfServePayAsYouGoUpgrade,
   isPayAsYouGoPlanCode,
@@ -43,6 +45,7 @@ import { isAxiosError } from 'axios';
 import React, { useMemo, useState } from 'react';
 
 interface SubscriptionProps {
+  organizationId: string;
   active?: OrganizationBillingStateSubscription;
   upcoming?: OrganizationBillingStateSubscription;
   plans?: SubscriptionPlan[];
@@ -91,6 +94,7 @@ function isLegacySubscriptionPlan(plan?: SubscriptionPlanCode) {
 }
 
 export const Subscription: React.FC<SubscriptionProps> = ({
+  organizationId,
   active,
   upcoming,
   plans,
@@ -100,14 +104,14 @@ export const Subscription: React.FC<SubscriptionProps> = ({
   const [invoicePreviewOpen, setInvoicePreviewOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
 
-  const { tenantId, tenant, organizationId } = useTenantDetails();
+  const { tenantId, tenant } = useTenantDetails();
   const { canBill, isControlPlaneEnabled } = useControlPlane();
   const { handleApiError } = useApiError({});
   const pylon = usePylon();
   const [portalLoading, setPortalLoading] = useState(false);
   const creditBalanceQuery = useQuery({
-    ...queries.controlPlane.creditBalance(organizationId || ''),
-    enabled: isControlPlaneEnabled && canBill && !!organizationId,
+    ...queries.controlPlane.creditBalance(organizationId),
+    enabled: isControlPlaneEnabled && canBill,
   });
 
   const creditBalance = useMemo(() => {
@@ -151,9 +155,6 @@ export const Subscription: React.FC<SubscriptionProps> = ({
         return;
       }
       setPortalLoading(true);
-      if (!organizationId) {
-        return;
-      }
       const link = await controlPlaneApi.billingPortalLinkGet(organizationId);
       window.open(link.data.url, '_blank');
     } catch (error) {
@@ -307,7 +308,21 @@ export const Subscription: React.FC<SubscriptionProps> = ({
               </Card>
             )}
 
-            {currentPlanSummary && (
+            {currentPlanSummary && isUsageBasedCurrentPlan ? (
+              <div className="mb-6">
+                <ReservedRunsPlan
+                  organizationId={organizationId}
+                  reservation={active?.reservation}
+                  periodToDateCents={nextInvoice?.totalCents}
+                  currency={nextInvoice?.currency}
+                  nextChargeAt={nextInvoice?.invoiceAt}
+                  endsAt={active?.endsAt}
+                  contactSalesUrl={enterpriseContactUrl}
+                  onManageBilling={manageClicked}
+                  onViewBreakdown={() => setInvoicePreviewOpen(true)}
+                />
+              </div>
+            ) : currentPlanSummary ? (
               <Card
                 variant="light"
                 className="mb-6 bg-transparent ring-1 ring-border/50 border-none"
@@ -408,7 +423,7 @@ export const Subscription: React.FC<SubscriptionProps> = ({
                   ) : null}
                 </CardContent>
               </Card>
-            )}
+            ) : null}
 
             {upcoming && upcoming.plan && (
               <Card
@@ -424,13 +439,15 @@ export const Subscription: React.FC<SubscriptionProps> = ({
                       <p className="text-sm text-foreground">
                         Switching to{' '}
                         <span className="font-semibold">
-                          {plans?.find(
-                            (p) =>
-                              p.planCode ===
-                              [upcoming.plan, upcoming.period]
-                                .filter((x) => !!x)
-                                .join('_'),
-                          )?.name || upcoming.plan}
+                          {upcoming.reservation
+                            ? `${formatRuns(upcoming.reservation.reservedRuns)} runs a month, ${formatTerm(upcoming.reservation.term)}`
+                            : plans?.find(
+                                (p) =>
+                                  p.planCode ===
+                                  [upcoming.plan, upcoming.period]
+                                    .filter((x) => !!x)
+                                    .join('_'),
+                              )?.name || upcoming.plan}
                         </span>
                       </p>
                       <p className="text-xs text-muted-foreground mt-0.5">
@@ -542,14 +559,12 @@ export const Subscription: React.FC<SubscriptionProps> = ({
         onOpenChange={setInvoicePreviewOpen}
       />
 
-      {organizationId ? (
-        <UpgradeGateDialog
-          open={upgradeOpen}
-          gate="usage"
-          organizationId={organizationId}
-          onDismiss={() => setUpgradeOpen(false)}
-        />
-      ) : null}
+      <UpgradeGateDialog
+        open={upgradeOpen}
+        gate="usage"
+        organizationId={organizationId}
+        onDismiss={() => setUpgradeOpen(false)}
+      />
     </>
   );
 };
