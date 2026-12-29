@@ -214,6 +214,10 @@ export class DurableListenerClient {
   private _requestNotify: (() => void) | undefined;
 
   private _pendingEventAcks = new Map<PendingEventAckKey, Deferred<DurableTaskEventAck>>();
+  // The engine may have recorded an event whose ack never arrived, so its event log can be
+  // ahead of what the task knows about. Recording anything else in that invocation could
+  // leave a history that no replay can follow.
+  private _invocationsWithUnacknowledgedEvent = new Set<PendingEventAckKey>();
   private _pendingCallbacks = new Map<
     PendingCallbackKey,
     Deferred<DurableTaskEventLogEntryResult>
@@ -476,7 +480,8 @@ export class DurableListenerClient {
   }
 
   private _failPendingAcks(exc: Error): void {
-    for (const d of this._pendingEventAcks.values()) {
+    for (const [key, d] of this._pendingEventAcks) {
+      this._invocationsWithUnacknowledgedEvent.add(key);
       d.reject(exc);
     }
     this._pendingEventAcks.clear();
@@ -715,13 +720,22 @@ export class DurableListenerClient {
     return this._sendRequestAndAwaitAck(durableTaskExternalId, invocationCount, request);
   }
 
-  private _sendRequestAndAwaitAck(
+  private async _sendRequestAndAwaitAck(
     durableTaskExternalId: string,
     invocationCount: number,
     request: DurableTaskRequest
   ): Promise<DurableTaskEventAck> {
+    const key = ackKey(durableTaskExternalId, invocationCount);
+    if (this._invocationsWithUnacknowledgedEvent.has(key)) {
+      throw new Error(
+        `Cannot record another durable event for task ${durableTaskExternalId} ` +
+          `invocation ${invocationCount}, because an earlier one was never acknowledged ` +
+          'by the engine. Let the task fail so it can be retried.'
+      );
+    }
+
     const d = deferred<DurableTaskEventAck>();
-    this._pendingEventAcks.set(ackKey(durableTaskExternalId, invocationCount), d);
+    this._pendingEventAcks.set(key, d);
     this._enqueueRequest(request);
     return d.promise;
   }
@@ -905,6 +919,13 @@ export class DurableListenerClient {
       if (parts[0] === durableTaskExternalId && parseInt(parts[1], 10) <= invocationCount) {
         d.reject(evicted());
         this._pendingEventAcks.delete(k);
+      }
+    }
+
+    for (const k of this._invocationsWithUnacknowledgedEvent) {
+      const parts = k.split(':');
+      if (parts[0] === durableTaskExternalId && parseInt(parts[1], 10) <= invocationCount) {
+        this._invocationsWithUnacknowledgedEvent.delete(k);
       }
     }
 

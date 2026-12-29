@@ -5,6 +5,12 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.2] - 2026-12-29
+
+### Fixed
+
+- Durable tasks no longer get stuck on replay after the engine's acknowledgement of a durable operation, such as spawning a child, never reaches the worker and the task catches the resulting error. Starting another durable operation in the same invocation now raises a `RuntimeError`, so the task fails and can be retried.
+
 ## [2.3.1] - 2026-12-28
 
 ### Fixed

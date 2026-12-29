@@ -911,3 +911,49 @@ func TestSendTriggerRunsRequestAppliesDefaultAckCeiling(t *testing.T) {
 		assert.Equal(t, "child-run-1", entries[0].WorkflowRunID)
 	})
 }
+
+func TestNoEventIsSentAfterAnUnacknowledgedOne(t *testing.T) {
+	children := []*v1.TriggerWorkflowRequest{{Name: "child"}}
+
+	for name, loseAck := range map[string]func(stream *mockDurableTaskStream){
+		"timeout": func(*mockDurableTaskStream) {},
+		"disconnect": func(stream *mockDurableTaskStream) {
+			close(stream.recvCh)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			h := newTestHarness()
+			h.listener.triggerAckTTL = 50 * time.Millisecond
+			firstStream := h.addHangingStream(ctx)
+			h.addHangingStream(ctx)
+			h.listener.Start(ctx)
+			defer h.listener.Stop()
+			require.NotNil(t, awaitRequest(t, firstStream).GetRegisterWorker())
+
+			spawnErr := make(chan error, 1)
+			go func() {
+				_, err := h.listener.SendTriggerRunsRequest(ctx, "task1", 1, children)
+				spawnErr <- err
+			}()
+			require.NotNil(t, awaitRequest(t, firstStream).GetTriggerRuns())
+			loseAck(firstStream)
+			require.Error(t, <-spawnErr)
+
+			sendCtx, cancelSend := context.WithTimeout(ctx, 200*time.Millisecond)
+			defer cancelSend()
+
+			_, err := h.listener.SendWaitForRequest(sendCtx, "task1", 1, nil, "")
+			require.ErrorContains(t, err, "never acknowledged")
+			_, err = h.listener.SendMemoRequest(sendCtx, "task1", 1, []byte("key"))
+			require.ErrorContains(t, err, "never acknowledged")
+			_, err = h.listener.SendTriggerRunsRequest(sendCtx, "task1", 1, children)
+			require.ErrorContains(t, err, "never acknowledged")
+
+			_, err = h.listener.SendMemoRequest(sendCtx, "task1", 2, []byte("key"))
+			require.ErrorIs(t, err, context.DeadlineExceeded, "the next invocation can still send events")
+		})
+	}
+}

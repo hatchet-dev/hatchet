@@ -499,6 +499,37 @@ describe('DurableListenerClient reconnection', () => {
       await assertion;
     });
 
+    it('sends no further event for an invocation whose event was never acknowledged', async () => {
+      const ctrl = controllableStream();
+      const h = tracked(hangingStream());
+      let call = 0;
+      grpcClient.durableTask.mockImplementation(() => (++call === 1 ? ctrl.stream : h.stream));
+      await listener.start('w1');
+      await settle();
+
+      const spawn = listener.sendEvent('task', 1, {
+        kind: 'runChildren',
+        triggerOpts: [{ name: 'child' }] as any,
+      });
+      const spawnAssertion = expect(spawn).rejects.toThrow('durable stream disconnected');
+      ctrl.end();
+      await settle();
+      await spawnAssertion;
+
+      const memo = { kind: 'memo' as const, memoKey: new Uint8Array() };
+      const outcome = await Promise.race([
+        listener.sendEvent('task', 1, memo).catch((e: Error) => e.message),
+        settle().then(() => 'sent'),
+      ]);
+      expect(outcome).toContain('never acknowledged');
+
+      const nextInvocationOutcome = await Promise.race([
+        listener.sendEvent('task', 2, memo).catch((e: Error) => e.message),
+        settle().then(() => 'sent'),
+      ]);
+      expect(nextInvocationOutcome).toBe('sent');
+    });
+
     it('preserves pending callbacks when stream ends (EOF)', async () => {
       const ctrl = controllableStream();
       const h = tracked(hangingStream());

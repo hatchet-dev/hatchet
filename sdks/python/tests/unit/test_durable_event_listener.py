@@ -555,3 +555,74 @@ async def test_full_status_is_chunked(harness: _Harness) -> None:
 
     for w in waiters:
         w.cancel()
+
+
+def _wait_for_ack(node_id: int) -> DurableTaskResponse:
+    return DurableTaskResponse(
+        wait_for_ack=DurableTaskEventWaitForAckResponse(
+            ref=DurableEventLogEntryRef(
+                durable_task_external_id="task1",
+                invocation_count=1,
+                branch_id=1,
+                node_id=node_id,
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize("lost_to", ["timeout", "disconnect", "cancellation"])
+async def test_no_event_is_sent_after_an_unacknowledged_one(
+    harness: _Harness, lost_to: str
+) -> None:
+    listener = harness.listener
+    stream = harness.add_hanging_stream()
+    harness.add_hanging_stream()
+    await harness.start()
+
+    sent: list[DurableTaskRequest] = []
+
+    def send_wait(invocation_count: int) -> asyncio.Task[Any]:
+        return asyncio.create_task(
+            listener.send_event(
+                "task1",
+                invocation_count,
+                WaitForEvent(
+                    wait_for_conditions=DurableEventListenerConditions(), label=None
+                ),
+            )
+        )
+
+    def collect_sent_waits() -> int:
+        assert listener._request_queue is not None
+        while not listener._request_queue.empty():
+            request = listener._request_queue.get_nowait()
+            if request.HasField("wait_for"):
+                sent.append(request)
+        return len(sent)
+
+    listener._EVENT_ACK_TIMEOUT_S = 0.05 if lost_to == "timeout" else 5
+
+    unacknowledged = send_wait(1)
+    await asyncio.sleep(0.01)
+    if lost_to == "disconnect":
+        stream.end()
+    elif lost_to == "cancellation":
+        unacknowledged.cancel()
+
+    with pytest.raises((TimeoutError, ConnectionResetError, asyncio.CancelledError)):
+        await unacknowledged
+
+    await asyncio.sleep(0.05)
+    assert collect_sent_waits() == 1
+
+    # an ack that arrives late doesn't undo what the task did after the error
+    await listener._handle_response(_wait_for_ack(node_id=1))
+
+    with pytest.raises(RuntimeError, match="never acknowledged"):
+        await asyncio.wait_for(send_wait(1), timeout=1)
+    assert collect_sent_waits() == 1
+
+    retried = send_wait(2)
+    await asyncio.sleep(0.01)
+    assert collect_sent_waits() == 2
+    retried.cancel()
