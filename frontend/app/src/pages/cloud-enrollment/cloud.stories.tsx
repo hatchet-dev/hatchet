@@ -31,7 +31,7 @@ import { atom, createStore, useAtomValue } from 'jotai';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { expect, spyOn, userEvent, within } from 'storybook/test';
+import { expect, spyOn, userEvent, waitFor, within } from 'storybook/test';
 
 const organization = '11111111-1111-4111-8111-111111111111';
 const shard = '22222222-2222-4222-8222-222222222222';
@@ -314,6 +314,12 @@ async function submitApproval(canvasElement: HTMLElement, name: string) {
   await canvas.findByText('1865c00831e73f7e');
   await userEvent.click(canvas.getByLabelText('Destination organization'));
   await userEvent.click(await body.findByRole('option', { name: 'Acme' }));
+  // The open select blocks pointer events on the page until it unmounts.
+  await waitFor(() =>
+    expect(canvasElement.ownerDocument.body).not.toHaveStyle({
+      pointerEvents: 'none',
+    }),
+  );
   const input = canvas.getByLabelText('Shard name');
   await userEvent.type(input, '  ');
   await expect(canvas.getByRole('checkbox')).toBeDisabled();
