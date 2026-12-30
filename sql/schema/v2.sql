@@ -1924,6 +1924,27 @@ CREATE UNIQUE INDEX v2_tenant_member_tenant_id_user_id_key ON v2_tenant_member (
 
 CREATE INDEX v2_api_token_tenant_id_idx ON v2_api_token (tenant_id);
 
+-- Rejects direct writes to the copies. The v1 sync triggers write at a trigger depth above 0.
+CREATE FUNCTION v2_refuse_direct_account_write() RETURNS trigger
+    LANGUAGE plpgsql AS
+$$
+BEGIN
+    RAISE EXCEPTION '% is a copy of the v1 table; write to that one instead', TG_TABLE_NAME;
+END;
+$$;
+
+CREATE TRIGGER v2_tenant_refuse_direct_write
+    BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON v2_tenant
+    FOR EACH STATEMENT WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION v2_refuse_direct_account_write();
+
+CREATE TRIGGER v2_user_refuse_direct_write
+    BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON v2_user
+    FOR EACH STATEMENT WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION v2_refuse_direct_account_write();
+
+CREATE TRIGGER v2_tenant_member_refuse_direct_write
+    BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON v2_tenant_member
+    FOR EACH STATEMENT WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION v2_refuse_direct_account_write();
+
 
 -- -----------------------------------------------------------------------------------------------------
 -- 13. Tenant settings, alerting and integrations
