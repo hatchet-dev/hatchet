@@ -576,25 +576,22 @@ func (q *Queries) EvictTask(ctx context.Context, db DBTX, arg EvictTaskParams) (
 const failTaskAppFailure = `-- name: FailTaskAppFailure :many
 WITH input AS (
     SELECT
-        task_id, task_inserted_at, task_retry_count, is_non_retryable
-    FROM
-        (
-            SELECT
-                unnest($3::bigint[]) AS task_id,
-                unnest($4::timestamptz[]) AS task_inserted_at,
-                unnest($5::integer[]) AS task_retry_count,
-                unnest($6::boolean[]) AS is_non_retryable
-        ) AS subquery
+        unnest($3::bigint[]) AS task_id,
+        unnest($4::timestamptz[]) AS task_inserted_at,
+        unnest($5::integer[]) AS task_retry_count,
+        unnest($6::boolean[]) AS is_non_retryable
 ), locked_tasks AS (
     SELECT
         t.id,
         t.inserted_at,
         t.step_id,
-        i.is_non_retryable
+        i.is_non_retryable,
+        s."retries"
     FROM
         v1_task t
     JOIN
         input i ON i.task_id = t.id AND i.task_inserted_at = t.inserted_at AND i.task_retry_count = t.retry_count
+    JOIN "Step" s ON s."id" = t.step_id
     WHERE
         t.tenant_id = $7::uuid
         AND t.inserted_at >= $1::TIMESTAMPTZ
@@ -608,33 +605,23 @@ WITH input AS (
     -- order by the task id to get a stable lock order
     ORDER BY
         id
-    FOR UPDATE
-), tasks_to_steps AS (
-    SELECT
-        t.id,
-        t.inserted_at,
-        t.step_id,
-        t.is_non_retryable,
-        s."retries"
-    FROM
-        locked_tasks t
-    JOIN
-        "Step" s ON s."id" = t.step_id
+    FOR UPDATE OF t
 )
+
 UPDATE
     v1_task
 SET
     retry_count = retry_count + 1,
     app_retry_count = app_retry_count + 1
 FROM
-    tasks_to_steps
+    locked_tasks
 WHERE
-    v1_task.id = tasks_to_steps.id
-    AND v1_task.inserted_at = tasks_to_steps.inserted_at
+    v1_task.id = locked_tasks.id
+    AND v1_task.inserted_at = locked_tasks.inserted_at
     AND v1_task.inserted_at >= $1::TIMESTAMPTZ
     AND v1_task.inserted_at <= $2::TIMESTAMPTZ
-    AND NOT tasks_to_steps.is_non_retryable
-    AND tasks_to_steps."retries" > v1_task.app_retry_count
+    AND NOT locked_tasks.is_non_retryable
+    AND locked_tasks."retries" > v1_task.app_retry_count
 RETURNING
     v1_task.id,
     v1_task.inserted_at,
@@ -3141,6 +3128,34 @@ func (q *Queries) LockSignalCreatedEvents(ctx context.Context, db DBTX, arg Lock
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockTaskRuntimes = `-- name: LockTaskRuntimes :exec
+WITH input AS (
+    SELECT
+        UNNEST($1::BIGINT[]) AS task_id,
+        UNNEST($2::TIMESTAMPTZ[]) AS task_inserted_at,
+        UNNEST($3::INTEGER[]) AS retry_count
+)
+SELECT task_id
+FROM v1_task_runtime
+WHERE (task_id, task_inserted_at, retry_count) IN (
+        SELECT task_id, task_inserted_at, retry_count
+        FROM input
+    )
+ORDER BY task_id, task_inserted_at, retry_count
+FOR UPDATE
+`
+
+type LockTaskRuntimesParams struct {
+	Taskids         []int64              `json:"taskids"`
+	Taskinsertedats []pgtype.Timestamptz `json:"taskinsertedats"`
+	Retrycounts     []int32              `json:"retrycounts"`
+}
+
+func (q *Queries) LockTaskRuntimes(ctx context.Context, db DBTX, arg LockTaskRuntimesParams) error {
+	_, err := db.Exec(ctx, lockTaskRuntimes, arg.Taskids, arg.Taskinsertedats, arg.Retrycounts)
+	return err
 }
 
 const lookupExternalIds = `-- name: LookupExternalIds :many

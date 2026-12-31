@@ -270,29 +270,43 @@ WHERE (task_id, task_inserted_at, retry_count) IN (
     FROM locked_runtimes
 );
 
+-- name: LockTaskRuntimes :exec
+WITH input AS (
+    SELECT
+        UNNEST(@taskIds::BIGINT[]) AS task_id,
+        UNNEST(@taskInsertedAts::TIMESTAMPTZ[]) AS task_inserted_at,
+        UNNEST(@retryCounts::INTEGER[]) AS retry_count
+)
+SELECT task_id
+FROM v1_task_runtime
+WHERE (task_id, task_inserted_at, retry_count) IN (
+        SELECT task_id, task_inserted_at, retry_count
+        FROM input
+    )
+ORDER BY task_id, task_inserted_at, retry_count
+FOR UPDATE
+;
+
 -- name: FailTaskAppFailure :many
 -- Fails a task due to an application-level error
 WITH input AS (
     SELECT
-        *
-    FROM
-        (
-            SELECT
-                unnest(@taskIds::bigint[]) AS task_id,
-                unnest(@taskInsertedAts::timestamptz[]) AS task_inserted_at,
-                unnest(@taskRetryCounts::integer[]) AS task_retry_count,
-                unnest(@isNonRetryables::boolean[]) AS is_non_retryable
-        ) AS subquery
+        unnest(@taskIds::bigint[]) AS task_id,
+        unnest(@taskInsertedAts::timestamptz[]) AS task_inserted_at,
+        unnest(@taskRetryCounts::integer[]) AS task_retry_count,
+        unnest(@isNonRetryables::boolean[]) AS is_non_retryable
 ), locked_tasks AS (
     SELECT
         t.id,
         t.inserted_at,
         t.step_id,
-        i.is_non_retryable
+        i.is_non_retryable,
+        s."retries"
     FROM
         v1_task t
     JOIN
         input i ON i.task_id = t.id AND i.task_inserted_at = t.inserted_at AND i.task_retry_count = t.retry_count
+    JOIN "Step" s ON s."id" = t.step_id
     WHERE
         t.tenant_id = @tenantId::uuid
         AND t.inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
@@ -306,33 +320,23 @@ WITH input AS (
     -- order by the task id to get a stable lock order
     ORDER BY
         id
-    FOR UPDATE
-), tasks_to_steps AS (
-    SELECT
-        t.id,
-        t.inserted_at,
-        t.step_id,
-        t.is_non_retryable,
-        s."retries"
-    FROM
-        locked_tasks t
-    JOIN
-        "Step" s ON s."id" = t.step_id
+    FOR UPDATE OF t
 )
+
 UPDATE
     v1_task
 SET
     retry_count = retry_count + 1,
     app_retry_count = app_retry_count + 1
 FROM
-    tasks_to_steps
+    locked_tasks
 WHERE
-    v1_task.id = tasks_to_steps.id
-    AND v1_task.inserted_at = tasks_to_steps.inserted_at
+    v1_task.id = locked_tasks.id
+    AND v1_task.inserted_at = locked_tasks.inserted_at
     AND v1_task.inserted_at >= @minTaskInsertedAt::TIMESTAMPTZ
     AND v1_task.inserted_at <= @maxTaskInsertedAt::TIMESTAMPTZ
-    AND NOT tasks_to_steps.is_non_retryable
-    AND tasks_to_steps."retries" > v1_task.app_retry_count
+    AND NOT locked_tasks.is_non_retryable
+    AND locked_tasks."retries" > v1_task.app_retry_count
 RETURNING
     v1_task.id,
     v1_task.inserted_at,
