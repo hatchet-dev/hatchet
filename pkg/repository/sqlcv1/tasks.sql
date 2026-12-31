@@ -548,10 +548,7 @@ JOIN
     v1_task_runtime runtime ON runtime.task_id = v1_task.id
 WHERE
     v1_task.tenant_id = @tenantId::uuid
-    AND runtime.batch_id = @batchId::uuid
--- The caller already holds runtime locks from ListTasksToTimeout. Waiting here for a batch member that a failure
--- report has locked would deadlock with that report once it waits for one of the caller's runtimes.
-FOR UPDATE OF runtime SKIP LOCKED;
+    AND runtime.batch_id = @batchId::uuid;
 
 -- name: ListTasksToReassign :many
 WITH tasks_on_inactive_workers AS (
