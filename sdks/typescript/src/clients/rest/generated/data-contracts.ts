@@ -2155,7 +2155,7 @@ export interface ListSlackWebhooks {
 export interface UserPreferences {
   /** The dashboard color theme. `system` follows the operating system setting. */
   theme: UserTheme;
-  /** An IANA time zone name, for example `Europe/Paris`. */
+  /** An IANA time zone name, for example `Europe/Paris`, or `system` to follow the browser time zone. */
   timezone: string;
 }
 
@@ -2163,7 +2163,7 @@ export interface UserPreferences {
 export interface UpdateUserPreferencesRequest {
   /** The dashboard color theme. `system` follows the operating system setting. */
   theme?: UserTheme;
-  /** An IANA time zone name, for example `Europe/Paris`. */
+  /** An IANA time zone name, for example `Europe/Paris`, or `system` to follow the browser time zone. */
   timezone?: string;
 }
 

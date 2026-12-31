@@ -18,7 +18,7 @@ module HatchetSdkRest
   class UpdateUserPreferencesRequest
     attr_accessor :theme
 
-    # An IANA time zone name, for example `Europe/Paris`.
+    # An IANA time zone name, for example `Europe/Paris`, or `system` to follow the browser time zone.
     attr_accessor :timezone
 
     class EnumAttributeValidator

@@ -30,7 +30,7 @@ class UserPreferences(BaseModel):
 
     theme: UserTheme
     timezone: StrictStr = Field(
-        description="An IANA time zone name, for example `Europe/Paris`."
+        description="An IANA time zone name, for example `Europe/Paris`, or `system` to follow the browser time zone."
     )
     __properties: ClassVar[List[str]] = ["theme", "timezone"]
 
