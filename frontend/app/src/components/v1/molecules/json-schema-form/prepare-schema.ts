@@ -200,7 +200,9 @@ function buildUiSchema(
 
   if (isNode(resolved.properties)) {
     for (const [key, child] of Object.entries(resolved.properties)) {
-      if (!isNode(child)) {
+      // rjsf reads every `ui:` key as an option of the enclosing field, so a
+      // property with such a name gets no entry
+      if (!isNode(child) || key.startsWith('ui:')) {
         continue;
       }
       const childUi = buildUiSchema(child, root, depth + 1);

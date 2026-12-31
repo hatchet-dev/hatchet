@@ -1,5 +1,6 @@
 import { prepareSchema } from './prepare-schema';
 import { templates, widgets } from './templates';
+import { translateString } from './translate-string';
 import Form from '@rjsf/core';
 import type { ErrorTransformer, RJSFSchema } from '@rjsf/utils';
 import { getDefaultFormState } from '@rjsf/utils';
@@ -66,6 +67,7 @@ export default function JsonSchemaForm({
       widgets={widgets}
       validator={validator}
       transformErrors={transformErrors}
+      translateString={translateString}
       formData={initialForm.formData}
       onChange={(e) =>
         onChangeRef.current(

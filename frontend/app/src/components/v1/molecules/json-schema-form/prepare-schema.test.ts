@@ -126,6 +126,21 @@ test('map values hide their label, including nested array item labels', () => {
   });
 });
 
+test('property names do not become ui options', () => {
+  const tags = { type: 'array', items: { type: 'string' } };
+  const properties = { tags, 'ui:title': tags };
+  const { schema, uiSchema } = prepareSchema({
+    type: 'object',
+    properties: { ...properties, nested: { type: 'object', properties } },
+  });
+
+  const tagsUi = {
+    items: { 'ui:options': { label: false }, 'ui:emptyValue': '' },
+  };
+  assert.deepEqual(uiSchema, { tags: tagsUi, nested: { tags: tagsUi } });
+  assert.ok('ui:title' in (schema.properties ?? {}));
+});
+
 test('string array items and map values default to an empty string', () => {
   const { schema } = prepareSchema({
     type: 'object',
