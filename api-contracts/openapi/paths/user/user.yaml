@@ -130,6 +130,85 @@ current:
     summary: Get current user
     tags:
       - User
+preferences:
+  get:
+    description: Gets the preferences of the current user.
+    operationId: user:get:preferences
+    x-payloads: false
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../components/schemas/_index.yaml#/UserPreferences"
+        description: Successfully retrieved the preferences
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "401":
+        content:
+          application/json:
+            schema:
+              $ref: "../../components/schemas/_index.yaml#/APIErrors"
+        description: Unauthorized
+      "405":
+        content:
+          application/json:
+            schema:
+              $ref: "../../components/schemas/_index.yaml#/APIErrors"
+        description: Method not allowed
+      "429":
+        $ref: "../../components/responses/_index.yaml#/TooManyRequests"
+    security:
+      - cookieAuth: []
+    summary: Get current user preferences
+    tags:
+      - User
+  patch:
+    description: Updates the preferences of the current user. Omitted preferences are left unchanged.
+    operationId: user:update:preferences
+    x-payloads: false
+    requestBody:
+      content:
+        application/json:
+          schema:
+            $ref: "../../components/schemas/_index.yaml#/UpdateUserPreferencesRequest"
+      required: true
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../components/schemas/_index.yaml#/UserPreferences"
+        description: Successfully updated the preferences
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "401":
+        content:
+          application/json:
+            schema:
+              $ref: "../../components/schemas/_index.yaml#/APIErrors"
+        description: Unauthorized
+      "405":
+        content:
+          application/json:
+            schema:
+              $ref: "../../components/schemas/_index.yaml#/APIErrors"
+        description: Method not allowed
+      "429":
+        $ref: "../../components/responses/_index.yaml#/TooManyRequests"
+    security:
+      - cookieAuth: []
+    summary: Update current user preferences
+    tags:
+      - User
 register:
   post:
     description: Registers a user.
