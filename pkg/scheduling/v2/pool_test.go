@@ -38,7 +38,7 @@ func newTestPool(t testing.TB, db *pgxpool.Pool, interval time.Duration) *Schedu
 	opts.OwnershipInterval = interval
 	opts.ChunkCheckInterval = time.Hour
 
-	return NewSchedulingPool(repov2.NewRepository(db, &l), &memoryPubSub{}, &l, opts)
+	return NewSchedulingPool(repov2.NewRepository(db, db, 30*24*time.Hour, &l), &memoryPubSub{}, &l, opts)
 }
 
 // memoryPubSub delivers each message to every subscriber of its topic.
@@ -323,7 +323,7 @@ func TestPool_OwnsNoPartition_FinalizedRunPartitionsAreStillCreated(t *testing.T
 	table := fmt.Sprintf("v2_finalized_runs_%s", time.Now().UTC().AddDate(0, 0, 2).Format("20060102"))
 	mustExec(t, db, fmt.Sprintf(`DROP TABLE %s`, table))
 
-	a.ensureFinalizedRunPartitions(ctx)
+	a.maintainFinalizedRunPartitions(ctx)
 
 	var exists bool
 	require.NoError(t, db.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists))

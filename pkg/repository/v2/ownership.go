@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
@@ -59,9 +58,8 @@ type SchedulerRepository interface {
 	CloseAndSealChunks(ctx context.Context, processID uuid.UUID, grants []Grant, policy ChunkPolicy) (closed int, err error)
 	// OldestClosingChunkAge returns the age of the oldest CLOSING chunk across all partitions, or zero if none.
 	OldestClosingChunkAge(ctx context.Context) (time.Duration, error)
-	// EnsureFinalizedRunPartitions creates the day partitions of the v2_finalized_runs table, from
-	// yesterday to the day after tomorrow.
-	EnsureFinalizedRunPartitions(ctx context.Context) error
+	// MaintainFinalizedRunPartitions ensures day partitions for yesterday through today+2 exist and drops expired ones.
+	MaintainFinalizedRunPartitions(ctx context.Context) error
 }
 
 type schedulerRepository struct {
@@ -262,18 +260,4 @@ func (r *schedulerRepository) OldestClosingChunkAge(ctx context.Context) (time.D
 	}
 
 	return time.Duration(seconds * float64(time.Second)), nil
-}
-
-func (r *schedulerRepository) EnsureFinalizedRunPartitions(ctx context.Context) error {
-	today := time.Now().UTC().Truncate(24 * time.Hour)
-
-	for d := -1; d <= 2; d++ {
-		day := today.AddDate(0, 0, d)
-
-		if _, err := r.queries.CreateFinalizedRunPartition(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
-			return fmt.Errorf("could not create v2_finalized_runs partition for %s: %w", day.Format(time.DateOnly), err)
-		}
-	}
-
-	return nil
 }

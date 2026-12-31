@@ -122,7 +122,7 @@ func loadSchema(ctx context.Context, url string, requireTransactionIDs bool) err
 	for d := -1; d <= 2; d++ {
 		day := time.Now().UTC().AddDate(0, 0, d).Format("2006-01-02")
 
-		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_finalized_runs', $1::date)`, day); err != nil {
+		if _, err := conn.Exec(ctx, `SELECT create_v2_range_partition('v2_finalized_runs', $1::date)`, day); err != nil {
 			return err
 		}
 	}

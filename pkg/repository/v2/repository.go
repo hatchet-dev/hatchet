@@ -2,6 +2,8 @@
 package v2
 
 import (
+	"time"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 
@@ -19,9 +21,12 @@ type Repository interface {
 }
 
 type sharedRepository struct {
-	pool    *pgxpool.Pool
-	queries *sqlcv2.Queries
-	l       *zerolog.Logger
+	pool *pgxpool.Pool
+	// ddlPool connects directly to Postgres, bypassing pgbouncer.
+	ddlPool               *pgxpool.Pool
+	finalizedRunRetention time.Duration
+	queries               *sqlcv2.Queries
+	l                     *zerolog.Logger
 }
 
 type repositoryImpl struct {
@@ -31,8 +36,16 @@ type repositoryImpl struct {
 	partitions *PartitionCache
 }
 
-func NewRepository(pool *pgxpool.Pool, l *zerolog.Logger) Repository {
-	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l}
+// NewRepository returns the v2 repository. Finished runs are kept for finalizedRunRetention, at least
+// 24h, after they finish.
+func NewRepository(pool, ddlPool *pgxpool.Pool, finalizedRunRetention time.Duration, l *zerolog.Logger) Repository {
+	shared := &sharedRepository{
+		pool:                  pool,
+		ddlPool:               ddlPool,
+		finalizedRunRetention: finalizedRunRetention,
+		queries:               sqlcv2.New(),
+		l:                     l,
+	}
 
 	return &repositoryImpl{
 		configs:    newConfigRepository(shared),

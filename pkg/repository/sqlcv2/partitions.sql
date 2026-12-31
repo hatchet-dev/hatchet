@@ -103,7 +103,30 @@ WHERE
 
 -- name: CreateFinalizedRunPartition :one
 SELECT
-    create_v2_uuid7_range_partition('v2_finalized_runs', @target_date::date);
+    create_v2_range_partition('v2_finalized_runs', @target_date::date);
+
+-- name: TryFinalizedRunPartitionLock :one
+SELECT pg_try_advisory_lock(@key::bigint);
+
+-- name: ListFinalizedRunPartitionsBefore :many
+-- Lists v2_finalized_runs day tables strictly before the given date, including already-detached ones.
+-- Orders pending-detach partitions first because Postgres allows only one pending detach per parent table.
+SELECT
+    c.relname::text AS name,
+    (i.inhrelid IS NOT NULL)::boolean AS attached,
+    COALESCE(i.inhdetachpending, FALSE)::boolean AS detach_pending
+FROM
+    pg_catalog.pg_class c
+LEFT JOIN
+    pg_catalog.pg_inherits i ON i.inhrelid = c.oid
+WHERE
+    c.relkind = 'r'
+    AND pg_catalog.pg_table_is_visible(c.oid)
+    AND c.relname ~ '^v2_finalized_runs_[0-9]{8}$'
+    AND c.relname < 'v2_finalized_runs_' || to_char(@before::date, 'YYYYMMDD')
+ORDER BY
+    detach_pending DESC,
+    c.relname;
 
 -- name: AssertPartitionOwner :batchexec
 -- Raises V2P01 if the process no longer owns the partition at the given generation,

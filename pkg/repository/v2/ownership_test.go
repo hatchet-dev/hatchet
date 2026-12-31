@@ -36,7 +36,7 @@ func newTestRepository(t testing.TB, pool *pgxpool.Pool) Repository {
 
 	l := zerolog.Nop()
 
-	return NewRepository(pool, &l)
+	return NewRepository(pool, pool, 30*24*time.Hour, &l)
 }
 
 func mustExec(t testing.TB, db sqlcv2.DBTX, sql string, args ...any) {
@@ -173,7 +173,7 @@ func TestCreateFinalizedRunPartition_Concurrent_BothSucceed(t *testing.T) {
 	ctx := context.Background()
 	pool := startPostgres(t)
 
-	const create = `SELECT create_v2_uuid7_range_partition('v2_finalized_runs', '2031-01-01'::date)`
+	const create = `SELECT create_v2_range_partition('v2_finalized_runs', '2031-01-01'::date)`
 
 	first, err := pool.Begin(ctx)
 	require.NoError(t, err)
@@ -189,7 +189,7 @@ func TestCreateFinalizedRunPartition_Concurrent_BothSucceed(t *testing.T) {
 		second <- err
 	}()
 
-	require.True(t, waitForLockWait(t, pool, "create_v2_uuid7_range_partition", second),
+	require.True(t, waitForLockWait(t, pool, "create_v2_range_partition", second),
 		"precondition: the second creation waits for the first")
 
 	require.NoError(t, first.Commit(ctx))

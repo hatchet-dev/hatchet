@@ -99,14 +99,14 @@ func (q *Queries) CountLiveSchedulers(ctx context.Context, db DBTX) (int64, erro
 
 const createFinalizedRunPartition = `-- name: CreateFinalizedRunPartition :one
 SELECT
-    create_v2_uuid7_range_partition('v2_finalized_runs', $1::date)
+    create_v2_range_partition('v2_finalized_runs', $1::date)
 `
 
 func (q *Queries) CreateFinalizedRunPartition(ctx context.Context, db DBTX, targetDate pgtype.Date) (int32, error) {
 	row := db.QueryRow(ctx, createFinalizedRunPartition, targetDate)
-	var create_v2_uuid7_range_partition int32
-	err := row.Scan(&create_v2_uuid7_range_partition)
-	return create_v2_uuid7_range_partition, err
+	var create_v2_range_partition int32
+	err := row.Scan(&create_v2_range_partition)
+	return create_v2_range_partition, err
 }
 
 const deleteExpiredProcesses = `-- name: DeleteExpiredProcesses :one
@@ -175,6 +175,53 @@ type HeartbeatProcessParams struct {
 func (q *Queries) HeartbeatProcess(ctx context.Context, db DBTX, arg HeartbeatProcessParams) error {
 	_, err := db.Exec(ctx, heartbeatProcess, arg.ProcessID, arg.Kind, arg.Ttl)
 	return err
+}
+
+const listFinalizedRunPartitionsBefore = `-- name: ListFinalizedRunPartitionsBefore :many
+SELECT
+    c.relname::text AS name,
+    (i.inhrelid IS NOT NULL)::boolean AS attached,
+    COALESCE(i.inhdetachpending, FALSE)::boolean AS detach_pending
+FROM
+    pg_catalog.pg_class c
+LEFT JOIN
+    pg_catalog.pg_inherits i ON i.inhrelid = c.oid
+WHERE
+    c.relkind = 'r'
+    AND pg_catalog.pg_table_is_visible(c.oid)
+    AND c.relname ~ '^v2_finalized_runs_[0-9]{8}$'
+    AND c.relname < 'v2_finalized_runs_' || to_char($1::date, 'YYYYMMDD')
+ORDER BY
+    detach_pending DESC,
+    c.relname
+`
+
+type ListFinalizedRunPartitionsBeforeRow struct {
+	Name          string `json:"name"`
+	Attached      bool   `json:"attached"`
+	DetachPending bool   `json:"detach_pending"`
+}
+
+// Lists v2_finalized_runs day tables strictly before the given date, including already-detached ones.
+// Orders pending-detach partitions first because Postgres allows only one pending detach per parent table.
+func (q *Queries) ListFinalizedRunPartitionsBefore(ctx context.Context, db DBTX, before pgtype.Date) ([]*ListFinalizedRunPartitionsBeforeRow, error) {
+	rows, err := db.Query(ctx, listFinalizedRunPartitionsBefore, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListFinalizedRunPartitionsBeforeRow
+	for rows.Next() {
+		var i ListFinalizedRunPartitionsBeforeRow
+		if err := rows.Scan(&i.Name, &i.Attached, &i.DetachPending); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listNamespacesOnPartitions = `-- name: ListNamespacesOnPartitions :many
@@ -367,4 +414,15 @@ func (q *Queries) SealChunks(ctx context.Context, db DBTX, arg SealChunksParams)
 		return nil, err
 	}
 	return items, nil
+}
+
+const tryFinalizedRunPartitionLock = `-- name: TryFinalizedRunPartitionLock :one
+SELECT pg_try_advisory_lock($1::bigint)
+`
+
+func (q *Queries) TryFinalizedRunPartitionLock(ctx context.Context, db DBTX, key int64) (bool, error) {
+	row := db.QueryRow(ctx, tryFinalizedRunPartitionLock, key)
+	var pg_try_advisory_lock bool
+	err := row.Scan(&pg_try_advisory_lock)
+	return pg_try_advisory_lock, err
 }

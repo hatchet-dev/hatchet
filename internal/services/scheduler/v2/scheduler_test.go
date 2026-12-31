@@ -3,6 +3,7 @@ package v2
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
@@ -29,7 +30,7 @@ func TestShutdown_DatabaseUnreachable_ReturnsNoError(t *testing.T) {
 
 	l := zerolog.Nop()
 
-	s, err := New(WithRepository(repov2.NewRepository(db, &l)), WithPubSub(noopPubSub{}), WithLogger(&l))
+	s, err := New(WithRepository(repov2.NewRepository(db, db, 24*time.Hour, &l)), WithPubSub(noopPubSub{}), WithLogger(&l))
 	require.NoError(t, err)
 
 	stop, err := s.Start()

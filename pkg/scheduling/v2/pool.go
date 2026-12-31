@@ -41,17 +41,11 @@ func DefaultPoolOpts() PoolOpts {
 	}
 }
 
-// finalizedRunPartitionsInterval is how often a scheduler makes sure the day partitions of
-// v2_finalized_runs exist, the same interval v1 creates its day partitions on. They are created two
-// days ahead, and a deployment whose partitions have gone stale gets today's when the loop starts.
 const finalizedRunPartitionsInterval = 15 * time.Minute
 
-// SchedulingPool is one scheduler process's membership in the group of schedulers that share the
-// v2 partitions. It runs the process's loops: claim and renew a fair share of the partitions, close
-// and seal the event-log chunks of the partitions it owns, keep the day partitions of
-// v2_finalized_runs created, and refresh the partition cache. Owned reports the partitions it
-// holds, and OnOwnershipChange tells the caller when that set changes. It has the role and the name
-// of v1's SchedulingPool.
+// SchedulingPool coordinates one scheduler process's share of v2 partitions and runs its
+// background maintenance loops (ownership, chunk rollover/sealing, finalized-run partitions, and
+// partition cache refresh).
 type SchedulingPool struct {
 	repo    repov2.Repository
 	pubsub  msgqueue.PubSub
@@ -123,7 +117,7 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 
 	// Separate loop so slow chunk seals do not delay day-partition maintenance.
 	wg.Go(func() {
-		repov2.Tick(ctx, finalizedRunPartitionsInterval, p.ensureFinalizedRunPartitions)
+		repov2.Tick(ctx, finalizedRunPartitionsInterval, p.maintainFinalizedRunPartitions)
 	})
 
 	return func() error {
@@ -298,13 +292,11 @@ func (p *SchedulingPool) reportOldestClosingChunk(ctx context.Context) {
 	prometheus.V2OldestClosingChunkAge.Set(age.Seconds())
 }
 
-// ensureFinalizedRunPartitions makes sure the day partitions of the v2_finalized_runs table exist,
-// from yesterday to the day after tomorrow. The table is shared by the whole database, so every
-// scheduler does this, whichever scheduler partitions it owns. Creating a partition that exists
-// does nothing.
-func (p *SchedulingPool) ensureFinalizedRunPartitions(ctx context.Context) {
-	if err := p.repo.Scheduler().EnsureFinalizedRunPartitions(ctx); err != nil {
-		p.l.Error().Err(err).Msg("v2 scheduler: could not create v2_finalized_runs partitions")
+// maintainFinalizedRunPartitions runs on every scheduler regardless of owned partitions because
+// v2_finalized_runs is database-wide; an advisory lock serializes drops.
+func (p *SchedulingPool) maintainFinalizedRunPartitions(ctx context.Context) {
+	if err := p.repo.Scheduler().MaintainFinalizedRunPartitions(ctx); err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not maintain v2_finalized_runs partitions")
 	}
 }
 
