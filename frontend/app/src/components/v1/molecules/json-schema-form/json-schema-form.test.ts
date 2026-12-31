@@ -1,5 +1,4 @@
-// Renders the real form under jsdom with React's own act. The globals must
-// exist before react-dom loads, so the imports that need them are dynamic.
+// The jsdom globals must exist before react-dom loads, hence the dynamic imports.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ReactElement } from 'react';
@@ -41,7 +40,6 @@ const renderForm = (properties: object, initialValue: object = {}) =>
     }),
   );
 
-// `text` is the whole message; the only markup is the message's own emphasis
 function assertMessage(
   message: Element | null,
   text: string,
@@ -82,7 +80,6 @@ for (const [kind, text] of Object.entries({ inline: INLINE, fence: FENCE })) {
 }
 
 test('a file name and type with markdown are shown as plain text', () => {
-  // `;` and `=` delimit the parameters of a data URL, so the name has neither
   const name = '*a* [b](https://example.com)\n\n~~~js\nc\n~~~\n';
   const type = '_d_ <b>e</b>';
   const form = renderForm(
