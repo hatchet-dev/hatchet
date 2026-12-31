@@ -34,7 +34,7 @@ export default function YCOnboarding() {
   const navigate = useNavigate();
   const { organizations: userOrganizations, invalidate: invalidateUniverse } =
     useUserUniverse();
-  const { ycApplyMutation } = useYCDealApi();
+  const { ycApplyMutation, ycDismissMutation } = useYCDealApi();
 
   const onboarding = useQuery({ ...ycRedemptionQuery, retry: false });
 
@@ -48,6 +48,11 @@ export default function YCOnboarding() {
   // the flow detours through workspace creation and comes back.
   const [needsTenantFor, setNeedsTenantFor] = useState<string>();
   const [errors, setErrors] = useState<string[]>([]);
+
+  // Finishing the flow is what drops the deal cookie. It deliberately outlives
+  // the grant so the invite step keeps resolving the redemption across a
+  // refocus or a reload.
+  const dismiss = useMutation({ ...ycDismissMutation() });
 
   const apply = useMutation({
     ...ycApplyMutation(),
@@ -98,6 +103,8 @@ export default function YCOnboarding() {
   // Lands in the workspace the deal was applied to, rather than wherever the
   // app root would otherwise send them.
   const finish = (organizationId?: string) => {
+    dismiss.mutate();
+
     const organization = userOrganizations?.find(
       (candidate) => candidate.metadata.id === organizationId,
     );
