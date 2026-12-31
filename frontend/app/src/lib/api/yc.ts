@@ -28,6 +28,8 @@ export type YCRedemption = {
   expiresAt: string;
   organizationId?: string;
   appliedAt?: string;
+  // What the deal granted, once applied, in cents.
+  creditCents?: number;
 };
 
 export type YCOrganizationOption = {
@@ -62,6 +64,8 @@ export type YCErrorCode =
   | 'organization_has_deal'
   | 'already_applied'
   | 'tenant_required'
+  | 'card_required'
+  | 'credits_exist'
   | 'grant_failed';
 
 const YC_ERROR_CODES = [
@@ -77,6 +81,8 @@ const YC_ERROR_CODES = [
   'organization_has_deal',
   'already_applied',
   'tenant_required',
+  'card_required',
+  'credits_exist',
   'grant_failed',
 ] as const satisfies readonly YCErrorCode[];
 
@@ -86,6 +92,8 @@ const YC_ERROR_CODES = [
 const ycErrorBodySchema = z.object({
   code: z.string().optional(),
   message: z.string().optional(),
+  // Present on card_required: where to add a card and switch plans.
+  checkoutUrl: z.string().optional(),
 });
 
 function ycErrorBody(error: unknown) {
@@ -106,6 +114,19 @@ export function ycErrorCode(error: unknown): YCErrorCode | undefined {
 
 export function ycErrorMessage(error: unknown): string | undefined {
   return ycErrorBody(error)?.message;
+}
+
+export function ycCheckoutURL(error: unknown): string | undefined {
+  return ycErrorBody(error)?.checkoutUrl;
+}
+
+// Credits are granted in cents and shown whole: the amounts are round.
+export function formatCredits(cents: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: 0,
+  }).format(cents / 100);
 }
 
 // A 404 means no deal is pending for this browser, which is an ordinary answer

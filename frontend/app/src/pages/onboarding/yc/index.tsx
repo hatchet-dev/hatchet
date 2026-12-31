@@ -9,7 +9,9 @@ import { Spinner } from '@/components/v1/ui/loading';
 import { RadioGroup, RadioGroupItem } from '@/components/v1/ui/radio-group';
 import { TenantStatusType } from '@/lib/api/generated/control-plane/data-contracts';
 import {
+  formatCredits,
   useYCDealApi,
+  ycCheckoutURL,
   ycDealTitle,
   ycErrorCode,
   ycErrorMessage,
@@ -23,7 +25,7 @@ import queryClient from '@/query-client';
 import { appRoutes } from '@/router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const CREATE_ORGANIZATION = 'create';
 
@@ -48,6 +50,17 @@ export default function YCOnboarding() {
   // the flow detours through workspace creation and comes back.
   const [needsTenantFor, setNeedsTenantFor] = useState<string>();
   const [errors, setErrors] = useState<string[]>([]);
+  // Credits are billing credit, so they only come off invoices: an
+  // organization that is not billed has to add a card first. The control plane
+  // hands back the checkout that gets it there.
+  const [cardRequired, setCardRequired] = useState<{
+    organizationId: string;
+    message: string;
+    checkoutUrl?: string;
+  }>();
+  // An organization that already holds credits is a decision for a person, the
+  // same cross-program block the startup program applies.
+  const [blocked, setBlocked] = useState<string>();
 
   // Finishing the flow is what drops the deal cookie. It deliberately outlives
   // the grant so the invite step keeps resolving the redemption across a
@@ -58,6 +71,8 @@ export default function YCOnboarding() {
     ...ycApplyMutation(),
     onMutate: async () => {
       setErrors([]);
+      setCardRequired(undefined);
+      setBlocked(undefined);
       // An in-flight read would otherwise land after the apply and overwrite
       // the applied redemption with its older view of it.
       await queryClient.cancelQueries({ queryKey: ycRedemptionQueryKey });
@@ -77,6 +92,24 @@ export default function YCOnboarding() {
         return;
       }
 
+      if (code === 'card_required') {
+        setCardRequired({
+          organizationId,
+          message:
+            ycErrorMessage(error) ?? 'Add a card to activate your credits.',
+          checkoutUrl: ycCheckoutURL(error),
+        });
+        return;
+      }
+
+      if (code === 'credits_exist') {
+        setBlocked(
+          ycErrorMessage(error) ??
+            'This organization already has Hatchet credits.',
+        );
+        return;
+      }
+
       // These mean the page is looking at stale state; re-read it rather than
       // leaving a button that cannot work.
       if (code === 'already_applied' || code === 'signed_out') {
@@ -91,6 +124,33 @@ export default function YCOnboarding() {
       ]);
     },
   });
+
+  // Returning from the card checkout carries the organization it was for, so
+  // the deal is applied without making the redeemer pick it again.
+  const resumed = useRef(false);
+  const applyMutate = apply.mutate;
+
+  useEffect(() => {
+    if (resumed.current) {
+      return;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const organizationId = params.get('apply');
+
+    if (!organizationId) {
+      return;
+    }
+
+    resumed.current = true;
+    // Drop the parameter so a reload does not apply again.
+    window.history.replaceState(
+      window.history.state,
+      '',
+      window.location.pathname,
+    );
+    applyMutate(organizationId);
+  }, [applyMutate]);
 
   const data = onboarding.data;
   const organizations = data?.organizations ?? [];
@@ -228,8 +288,90 @@ export default function YCOnboarding() {
       <InviteTeamStep
         organizationId={organizationId}
         dealTitle={ycDealTitle(redemption)}
+        creditsApplied={
+          redemption.creditCents
+            ? formatCredits(redemption.creditCents)
+            : undefined
+        }
         onFinish={() => finish(organizationId)}
       />
+    );
+  }
+
+  if (blocked) {
+    return (
+      <SetupScreen>
+        <SetupCard
+          title="We'll finish this one by hand"
+          description={blocked}
+          footer={
+            <Button
+              onClick={() =>
+                void navigate({ to: appRoutes.authenticatedRoute.to })
+              }
+            >
+              Go to Hatchet
+            </Button>
+          }
+        >
+          <Alert>
+            <AlertDescription>
+              Your deal is not lost: it stays on this browser, and support can
+              apply it once they have checked the existing credits.
+            </AlertDescription>
+          </Alert>
+        </SetupCard>
+      </SetupScreen>
+    );
+  }
+
+  // Credits are billing credit. An organization that is not billed would never
+  // see them, so the flow pauses here until a card is on file and comes back
+  // from checkout to this same page.
+  if (cardRequired) {
+    const checkoutUrl = cardRequired.checkoutUrl;
+
+    return (
+      <SetupScreen>
+        <SetupCard
+          title="Add a card to activate your credits"
+          description={cardRequired.message}
+          footer={
+            <>
+              <Button
+                variant="ghost"
+                onClick={() => setCardRequired(undefined)}
+                disabled={apply.isPending}
+              >
+                Back
+              </Button>
+              {checkoutUrl ? (
+                <Button
+                  onClick={() => {
+                    window.location.assign(checkoutUrl);
+                  }}
+                >
+                  Link card
+                </Button>
+              ) : (
+                <Button
+                  onClick={() => apply.mutate(cardRequired.organizationId)}
+                  disabled={apply.isPending}
+                >
+                  {apply.isPending ? 'Applying…' : 'Try again'}
+                </Button>
+              )}
+            </>
+          }
+        >
+          <Alert>
+            <AlertDescription>
+              Pay as you go bills only what you run, and your credits are drawn
+              down first. You come straight back here once the card is added.
+            </AlertDescription>
+          </Alert>
+        </SetupCard>
+      </SetupScreen>
     );
   }
 

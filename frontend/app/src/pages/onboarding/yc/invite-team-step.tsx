@@ -32,10 +32,13 @@ type InviteResult = {
 export function InviteTeamStep({
   organizationId,
   dealTitle,
+  creditsApplied,
   onFinish,
 }: {
   organizationId: string;
   dealTitle: string;
+  // The credit the deal granted, already formatted, when there is one.
+  creditsApplied?: string;
   onFinish: () => void;
 }) {
   const orgApi = useOrganizationApi();
@@ -158,13 +161,15 @@ export function InviteTeamStep({
       <SetupScreen>
         <SetupCard
           title="You're all set"
-          description={`${dealTitle} is active on ${organization?.name ?? 'your organization'}, and ${succeeded.length === 1 ? 'one invite is' : `${succeeded.length} invites are`} on the way.`}
+          description={`${creditsApplied ? `${creditsApplied} in credits is` : `${dealTitle} is`} active on ${organization?.name ?? 'your organization'}, and ${succeeded.length === 1 ? 'one invite is' : `${succeeded.length} invites are`} on the way.`}
           footer={<Button onClick={onFinish}>Go to Hatchet</Button>}
         >
           <Alert>
             <AlertDescription>
-              Your YC credits apply to this organization's billing. You can
-              invite more teammates any time from organization settings.
+              {creditsApplied
+                ? `${creditsApplied} sits on this organization's billing and is drawn down before you are charged. `
+                : 'Your YC credits sit on this organization’s billing. '}
+              You can invite more teammates any time from organization settings.
             </AlertDescription>
           </Alert>
         </SetupCard>
@@ -176,7 +181,7 @@ export function InviteTeamStep({
     <SetupScreen>
       <SetupCard
         title="Invite your team"
-        description={`${dealTitle} is active on ${organization?.name ?? 'your organization'}. Invite the teammates who will build on Hatchet with you.`}
+        description={`${creditsApplied ? `${creditsApplied} in credits is` : `${dealTitle} is`} active on ${organization?.name ?? 'your organization'}. Invite the teammates who will build on Hatchet with you.`}
         footer={
           <>
             <Button variant="ghost" onClick={onFinish}>
