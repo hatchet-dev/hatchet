@@ -13,6 +13,10 @@ const (
 	ResourceLimitAlertTemplate = "resource-limit-alert"
 	OrganizationInviteTemplate = "organization-invite"
 	MagicLinkTemplate          = "magic-link"
+	// YCDealVerificationTemplate is sent by the control plane when a YC deal is
+	// redeemed. The control plane passes the alias as a literal, so this only
+	// has to exist for the SMTP provider's template registry.
+	YCDealVerificationTemplate = "yc-deal-verification"
 )
 
 type TenantInviteEmailData struct {

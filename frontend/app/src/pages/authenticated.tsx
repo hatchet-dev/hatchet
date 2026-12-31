@@ -28,6 +28,7 @@ import {
 import { SubscriptionPlanCode } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useUserApi } from '@/lib/api/user-wrapper';
+import { ycRedemptionQuery } from '@/lib/api/yc';
 import { lastTenantAtom } from '@/lib/atoms';
 import { globalEmitter } from '@/lib/global-emitter';
 import { useContextFromParent } from '@/lib/outlet';
@@ -35,6 +36,7 @@ import { REDIRECT_TARGET_KEY, reloadToLogin } from '@/lib/redirect';
 import { getResourceLimitStatus } from '@/lib/resource-limit-status';
 import { OutletWithContext } from '@/lib/router-helpers';
 import { cn } from '@/lib/utils';
+import { clearYCDealPending, shouldResumeYCDeal } from '@/lib/yc-pending';
 import useApiMeta from '@/pages/auth/hooks/use-api-meta';
 import { useInactivityDetection } from '@/pages/auth/hooks/use-inactivity-detection';
 import { OnboardingModal } from '@/pages/main/v1/overview/components/onboarding-modal';
@@ -47,6 +49,7 @@ import queryClient from '@/query-client';
 import { appRoutes, tenantOnboardingRoute } from '@/router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+  redirect,
   useLoaderData,
   useLocation,
   useMatch,
@@ -65,6 +68,33 @@ export async function loader(_args: { request: Request }) {
   const { isControlPlaneEnabled } = await fetchControlPlaneStatus();
 
   await queryClient.fetchQuery(pendingInvitesQuery(isControlPlaneEnabled));
+
+  // A YC deal survives signing out and back in through its own cookie. Entering
+  // the app at the root with one still unapplied resumes that onboarding, which
+  // is what makes "sign in with another account and apply it there" work.
+  if (
+    isControlPlaneEnabled &&
+    shouldResumeYCDeal(new URL(window.location.href).pathname)
+  ) {
+    // A failed lookup is not proof that the deal is gone, so the marker stays
+    // and the next entry tries again; only a successful answer clears it.
+    const onboarding = await queryClient
+      .fetchQuery(ycRedemptionQuery)
+      .then((result) => ({ ok: true as const, result }))
+      .catch(() => ({ ok: false as const, result: null }));
+
+    if (onboarding.ok) {
+      if (
+        onboarding.result &&
+        onboarding.result.redemption.status !== 'APPLIED'
+      ) {
+        throw redirect({ to: appRoutes.ycOnboardingRoute.to });
+      }
+
+      clearYCDealPending();
+    }
+  }
+
   return {
     isControlPlaneEnabled,
   };

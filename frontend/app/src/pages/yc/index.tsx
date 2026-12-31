@@ -1,0 +1,275 @@
+import { SetupCard, SetupScreen } from '@/components/layout/setup-card';
+import { Alert, AlertDescription } from '@/components/v1/ui/alert';
+import { Button } from '@/components/v1/ui/button';
+import { Spinner } from '@/components/v1/ui/loading';
+import { getApiErrorStatus } from '@/lib/api/api';
+import { useUserApi } from '@/lib/api/user-wrapper';
+import {
+  useYCDealApi,
+  ycDealTitle,
+  ycErrorCode,
+  ycErrorMessage,
+  ycRedemptionQueryKey,
+} from '@/lib/api/yc';
+import type { YCOnboarding } from '@/lib/api/yc';
+import { reloadToLogin } from '@/lib/redirect';
+import { initialYCDealToken } from '@/lib/yc-link-bootstrap';
+import { clearYCDealPending, markYCDealPending } from '@/lib/yc-pending';
+import { useUserUniverse } from '@/providers/user-universe';
+import queryClient from '@/query-client';
+import { appRoutes } from '@/router';
+import { useMutation } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
+import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+
+// Codes the control plane uses for a link that will never work again. Anything
+// else (a network failure, a 5xx, a rate limit) is worth another attempt with
+// the token still in memory.
+const TERMINAL_CODES = new Set(['invalid_link', 'expired_link', 'disabled']);
+
+function isTerminalClaimError(error: unknown): boolean {
+  const code = ycErrorCode(error);
+  if (code) {
+    return TERMINAL_CODES.has(code);
+  }
+
+  const status = getApiErrorStatus(error);
+
+  return status === 400 || status === 403 || status === 503;
+}
+
+// The landing page for the link YC redeemers get by email. The token arrives in
+// the fragment and is captured at startup, so by the time this renders it is
+// only in memory and the address bar is clean.
+export default function YCDealLink() {
+  const token = initialYCDealToken;
+  const navigate = useNavigate();
+  const { ycClaimMutation } = useYCDealApi();
+  const { invalidate: invalidateUserUniverse, logoutMutation } =
+    useUserUniverse();
+  const { userUpdateLogoutMutation, userGetCurrentQuery } = useUserApi();
+  const [claimed, setClaimed] = useState<YCOnboarding>();
+  const [error, setError] = useState<{ message: string; terminal: boolean }>();
+  const hasClaimed = useRef(false);
+
+  const signOut = useMutation({
+    ...userUpdateLogoutMutation(),
+    onSettled: () => {
+      // The deal cookie outlives the session, so signing in again lands back
+      // in the same flow.
+      reloadToLogin();
+    },
+  });
+
+  const claim = useMutation({
+    ...ycClaimMutation(),
+    onMutate: () => {
+      setError(undefined);
+      // Marked before the request: a claim that establishes the deal cookie
+      // and then hands off to an MFA challenge never reaches onSuccess, and
+      // this marker is what brings the redeemer back to the flow afterwards.
+      markYCDealPending();
+    },
+    onSuccess: async (onboarding: YCOnboarding) => {
+      setClaimed(onboarding);
+      queryClient.setQueryData(ycRedemptionQueryKey, onboarding);
+
+      if (onboarding.requiresSso) {
+        return;
+      }
+
+      // The page may have been opened signed out, leaving a failed
+      // current-user lookup in the cache. Refresh it before the app shell
+      // reads it, as the magic-link page does.
+      if (onboarding.signedInEmail) {
+        await queryClient.refetchQueries({
+          queryKey: userGetCurrentQuery().queryKey,
+        });
+      }
+
+      await invalidateUserUniverse();
+
+      // Signed in as someone else: the redeemer decides whether to continue
+      // with this account or switch, so stay here and ask.
+      if (
+        onboarding.signedInEmail &&
+        onboarding.signedInEmail !== onboarding.redemption.email
+      ) {
+        return;
+      }
+
+      await navigate({ to: appRoutes.ycOnboardingRoute.to, replace: true });
+    },
+    onError: (claimError) => {
+      const terminal = isTerminalClaimError(claimError);
+
+      if (terminal) {
+        clearYCDealPending();
+      }
+
+      setError({
+        message:
+          ycErrorMessage(claimError) ??
+          (terminal
+            ? 'This deal link is invalid.'
+            : "We couldn't open your YC deal."),
+        terminal,
+      });
+    },
+  });
+
+  const claimMutate = claim.mutate;
+
+  useEffect(() => {
+    if (!token || hasClaimed.current) {
+      return;
+    }
+
+    hasClaimed.current = true;
+    claimMutate(token);
+  }, [token, claimMutate]);
+
+  if (!token) {
+    return (
+      <Shell>
+        <SetupCard
+          title="This deal link is incomplete"
+          description="Open the link from your email again, or forward the email to support@hatchet.run and we'll help."
+          footer={<GoToSignIn />}
+        >
+          <Alert>
+            <AlertDescription>
+              A deal link carries its credential after the # in the address, so
+              a copied link has to be copied whole.
+            </AlertDescription>
+          </Alert>
+        </SetupCard>
+      </Shell>
+    );
+  }
+
+  if (error) {
+    return (
+      <Shell>
+        <SetupCard
+          title={
+            ycErrorCode(claim.error) === 'expired_link'
+              ? 'This deal link has expired'
+              : error.terminal
+                ? "This deal link can't be used"
+                : "We couldn't open your YC deal"
+          }
+          description={error.message}
+          footer={
+            error.terminal ? (
+              <GoToSignIn />
+            ) : (
+              <>
+                <GoToSignIn />
+                <Button
+                  onClick={() => claimMutate(token)}
+                  disabled={claim.isPending}
+                >
+                  {claim.isPending ? 'Trying again…' : 'Try again'}
+                </Button>
+              </>
+            )
+          }
+        >
+          <Alert variant={error.terminal ? 'destructive' : undefined}>
+            <AlertDescription>
+              {error.terminal
+                ? 'Email support@hatchet.run and we will send you a new link.'
+                : 'Your link is still valid, and nothing has been used up.'}
+            </AlertDescription>
+          </Alert>
+        </SetupCard>
+      </Shell>
+    );
+  }
+
+  if (claimed?.requiresSso) {
+    return (
+      <Shell>
+        <SetupCard
+          title="Sign in with SSO to continue"
+          description={`${claimed.redemption.email} belongs to an organization that requires single sign-on. Sign in, and your YC deal will be waiting.`}
+          footer={
+            <Button onClick={() => reloadToLogin()}>Go to sign in</Button>
+          }
+        >
+          <Alert>
+            <AlertDescription>
+              Your deal stays attached to this browser while you sign in.
+            </AlertDescription>
+          </Alert>
+        </SetupCard>
+      </Shell>
+    );
+  }
+
+  if (
+    claimed?.signedInEmail &&
+    claimed.signedInEmail !== claimed.redemption.email
+  ) {
+    return (
+      <Shell>
+        <SetupCard
+          title={`Continue setting up ${ycDealTitle(claimed.redemption)}`}
+          description={`You're signed in as ${claimed.signedInEmail}. You can apply the deal to an organization you own with this account, or sign in as ${claimed.redemption.email} instead.`}
+          footer={
+            <>
+              <Button
+                variant="ghost"
+                onClick={() => signOut.mutate()}
+                disabled={signOut.isPending || logoutMutation.isPending}
+              >
+                Use a different account
+              </Button>
+              <Button
+                onClick={() =>
+                  void navigate({
+                    to: appRoutes.ycOnboardingRoute.to,
+                    replace: true,
+                  })
+                }
+              >
+                Continue
+              </Button>
+            </>
+          }
+        >
+          <Alert>
+            <AlertDescription>
+              Your deal stays available for two weeks, whichever account you
+              sign in with.
+            </AlertDescription>
+          </Alert>
+        </SetupCard>
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell>
+      <SetupCard title="Opening your YC deal" description="One moment.">
+        <div className="flex justify-center py-4">
+          <Spinner />
+        </div>
+      </SetupCard>
+    </Shell>
+  );
+}
+
+function Shell({ children }: { children: ReactNode }) {
+  return <SetupScreen>{children}</SetupScreen>;
+}
+
+function GoToSignIn() {
+  return (
+    <Button variant="outline" onClick={() => reloadToLogin()}>
+      Go to sign in
+    </Button>
+  );
+}

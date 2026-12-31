@@ -22,6 +22,7 @@ const (
 	inviteSubjectTemplate  = `{{.InviteSenderName}} invited you to join {{.TenantName}} on Hatchet`
 	defaultSubjectTemplate = `[{{.TenantName}}] {{.Subject}}`
 	magicLinkSubject       = `Sign in to Hatchet`
+	ycDealSubject          = `Set up your YC deal on Hatchet`
 )
 
 func init() {
@@ -35,6 +36,7 @@ func init() {
 		email.ResourceLimitAlertTemplate: {"templates/resource_limit_alert.html", defaultSubjectTemplate},
 		email.WorkflowRunsFailedTemplate: {"templates/workflow_runs_failed.html", defaultSubjectTemplate},
 		email.MagicLinkTemplate:          {"templates/magic_link.html", magicLinkSubject},
+		email.YCDealVerificationTemplate: {"templates/yc_deal_verification.html", ycDealSubject},
 	}
 
 	for alias, tmpl := range templates {
