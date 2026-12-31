@@ -194,12 +194,12 @@ export function NotificationsMenu({
         onOpenChange={(open) => !open && setOpenIncident(null)}
       >
         {openIncident && (
-          <DialogContent>
+          <DialogContent className="max-h-[90vh] grid-rows-[minmax(0,1fr)_auto]">
             <DialogHeader>
               <DialogTitle className="leading-snug">
                 {openIncident.title}
               </DialogTitle>
-              <DialogDescription className="max-h-[60vh] overflow-y-auto whitespace-pre-wrap break-words">
+              <DialogDescription className="overflow-y-auto whitespace-pre-wrap break-words">
                 {openIncident.message}
               </DialogDescription>
             </DialogHeader>
