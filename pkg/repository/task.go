@@ -1162,6 +1162,16 @@ func (r *TaskRepositoryImpl) failTasksTx(ctx context.Context, tx sqlcv1.DBTX, te
 
 	tasks = enumerables.UniqBy(tasks, createTaskUniqueKey)
 
+	releaseParams := releaseTasksParams(tasks)
+
+	if err := r.queries.LockTaskRuntimes(ctx, tx, sqlcv1.LockTaskRuntimesParams{
+		Taskids:         releaseParams.Taskids,
+		Taskinsertedats: releaseParams.Taskinsertedats,
+		Retrycounts:     releaseParams.Retrycounts,
+	}); err != nil {
+		return nil, err
+	}
+
 	retriedTasks := make([]RetriedTask, 0)
 
 	// write app failures
