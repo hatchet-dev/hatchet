@@ -42,26 +42,34 @@ func TestUserPreference(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, user.ID, pref.UserID)
 			assert.Equal(t, sqlcv1.V1UserThemeSystem, pref.Theme)
-			assert.Equal(t, timezone.System, pref.Timezone)
+			assert.False(t, pref.Timezone.Valid)
 		})
 
 		t.Run("the first saved preference stores the default for the other", func(t *testing.T) {
 			pref, err := users.UpdateUserPreference(ctx, user.ID, &v1.UpdateUserPreferenceOpts{Theme: &dark})
 			require.NoError(t, err)
 			assert.Equal(t, dark, pref.Theme)
-			assert.Equal(t, timezone.System, pref.Timezone)
+			assert.False(t, pref.Timezone.Valid)
 		})
 
 		t.Run("setting one preference leaves the other unchanged", func(t *testing.T) {
 			pref, err := users.UpdateUserPreference(ctx, user.ID, &v1.UpdateUserPreferenceOpts{Timezone: &paris})
 			require.NoError(t, err)
 			assert.Equal(t, dark, pref.Theme)
-			assert.Equal(t, paris, pref.Timezone)
+			assert.Equal(t, paris, pref.Timezone.String)
 
 			stored, err := users.GetUserPreference(ctx, user.ID)
 			require.NoError(t, err)
 			assert.Equal(t, dark, stored.Theme)
-			assert.Equal(t, paris, stored.Timezone)
+			assert.Equal(t, paris, stored.Timezone.String)
+		})
+
+		t.Run("system clears the stored time zone", func(t *testing.T) {
+			system := timezone.System
+			pref, err := users.UpdateUserPreference(ctx, user.ID, &v1.UpdateUserPreferenceOpts{Timezone: &system})
+			require.NoError(t, err)
+			assert.Equal(t, dark, pref.Theme)
+			assert.False(t, pref.Timezone.Valid)
 		})
 
 		return nil

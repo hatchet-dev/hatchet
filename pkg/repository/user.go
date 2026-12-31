@@ -42,16 +42,14 @@ type OAuthOpts struct {
 	ExpiresAt      *time.Time // optional
 }
 
-// DefaultUserTheme and DefaultUserTimezone match the column defaults of v1_user_preference
-// and the UpsertUserPreference query.
-const (
-	DefaultUserTheme    = sqlcv1.V1UserThemeSystem
-	DefaultUserTimezone = timezone.System
-)
+// DefaultUserTheme matches the theme column default of v1_user_preference and the UpsertUserPreference query.
+const DefaultUserTheme = sqlcv1.V1UserThemeSystem
 
 // UpdateUserPreferenceOpts holds the preferences to save. A nil preference is left unchanged.
 type UpdateUserPreferenceOpts struct {
-	Theme    *sqlcv1.V1UserTheme
+	Theme *sqlcv1.V1UserTheme
+
+	// Timezone is an IANA name, or timezone.System to clear the stored zone so the dashboard follows the browser.
 	Timezone *string
 }
 
@@ -244,7 +242,7 @@ func (r *userRepository) GetUserPreference(ctx context.Context, userId uuid.UUID
 	pref, err := r.queries.GetUserPreference(ctx, r.pool.ForShared(), userId)
 
 	if errors.Is(err, pgx.ErrNoRows) {
-		return &sqlcv1.V1UserPreference{UserID: userId, Theme: DefaultUserTheme, Timezone: DefaultUserTimezone}, nil
+		return &sqlcv1.V1UserPreference{UserID: userId, Theme: DefaultUserTheme}, nil
 	}
 
 	return pref, err
@@ -258,7 +256,8 @@ func (r *userRepository) UpdateUserPreference(ctx context.Context, userId uuid.U
 	}
 
 	if opts.Timezone != nil {
-		params.Timezone = pgtype.Text{String: *opts.Timezone, Valid: true}
+		params.Settimezone = true
+		params.Timezone = pgtype.Text{String: *opts.Timezone, Valid: *opts.Timezone != timezone.System}
 	}
 
 	return r.queries.UpsertUserPreference(ctx, r.pool.ForShared(), params)

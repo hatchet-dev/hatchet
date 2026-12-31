@@ -4257,7 +4257,7 @@ type V1UserPreference struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 	Theme     V1UserTheme        `json:"theme"`
-	Timezone  string             `json:"timezone"`
+	Timezone  pgtype.Text        `json:"timezone"`
 }
 
 type V1WorkerSlotConfig struct {

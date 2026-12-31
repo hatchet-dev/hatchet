@@ -216,11 +216,11 @@ INSERT INTO v1_user_preference (
 ) VALUES (
     @userId::uuid,
     COALESCE(sqlc.narg('theme')::v1_user_theme, 'system'),
-    COALESCE(sqlc.narg('timezone')::text, 'system')
+    sqlc.narg('timezone')::text
 )
 ON CONFLICT (user_id) DO UPDATE SET
     theme = COALESCE(sqlc.narg('theme')::v1_user_theme, v1_user_preference.theme),
-    timezone = COALESCE(sqlc.narg('timezone')::text, v1_user_preference.timezone),
+    timezone = CASE WHEN @setTimezone::boolean THEN sqlc.narg('timezone')::text ELSE v1_user_preference.timezone END,
     updated_at = CURRENT_TIMESTAMP
 RETURNING
     *;

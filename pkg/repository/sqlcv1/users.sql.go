@@ -588,24 +588,30 @@ INSERT INTO v1_user_preference (
 ) VALUES (
     $1::uuid,
     COALESCE($2::v1_user_theme, 'system'),
-    COALESCE($3::text, 'system')
+    $3::text
 )
 ON CONFLICT (user_id) DO UPDATE SET
     theme = COALESCE($2::v1_user_theme, v1_user_preference.theme),
-    timezone = COALESCE($3::text, v1_user_preference.timezone),
+    timezone = CASE WHEN $4::boolean THEN $3::text ELSE v1_user_preference.timezone END,
     updated_at = CURRENT_TIMESTAMP
 RETURNING
     user_id, created_at, updated_at, theme, timezone
 `
 
 type UpsertUserPreferenceParams struct {
-	Userid   uuid.UUID       `json:"userid"`
-	Theme    NullV1UserTheme `json:"theme"`
-	Timezone pgtype.Text     `json:"timezone"`
+	Userid      uuid.UUID       `json:"userid"`
+	Theme       NullV1UserTheme `json:"theme"`
+	Timezone    pgtype.Text     `json:"timezone"`
+	Settimezone bool            `json:"settimezone"`
 }
 
 func (q *Queries) UpsertUserPreference(ctx context.Context, db DBTX, arg UpsertUserPreferenceParams) (*V1UserPreference, error) {
-	row := db.QueryRow(ctx, upsertUserPreference, arg.Userid, arg.Theme, arg.Timezone)
+	row := db.QueryRow(ctx, upsertUserPreference,
+		arg.Userid,
+		arg.Theme,
+		arg.Timezone,
+		arg.Settimezone,
+	)
 	var i V1UserPreference
 	err := row.Scan(
 		&i.UserID,
