@@ -50,7 +50,7 @@ func (c *cachingVerifier) VerifyAndDecode(token string, validator *jwt.Validator
 		return nil, err
 	}
 
-	claims, err := rawFromVerified(verifiedJwt)
+	claims, err := convertVerifiedToRaw(verifiedJwt)
 
 	if err != nil {
 		return nil, err
@@ -61,8 +61,8 @@ func (c *cachingVerifier) VerifyAndDecode(token string, validator *jwt.Validator
 	return claims, nil
 }
 
-// rawFromVerified converts to the type that jwt.Validator accepts.
-func rawFromVerified(verifiedJwt *jwt.VerifiedJWT) (*jwt.RawJWT, error) {
+// convertVerifiedToRaw converts to the type that jwt.Validator accepts.
+func convertVerifiedToRaw(verifiedJwt *jwt.VerifiedJWT) (*jwt.RawJWT, error) {
 	var typeHeader *string
 
 	if verifiedJwt.HasTypeHeader() {
