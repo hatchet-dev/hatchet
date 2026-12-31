@@ -3,6 +3,7 @@ title: "Outbound Webhooks"
 ---
 
 import { Callout, Card, Cards, Steps, Tabs } from "@/components/nextra-compat";
+import UniversalTabs from "@/components/UniversalTabs";
 import { Snippet } from "@/components/code";
 import { snippets } from "@/lib/generated/snippets";
 
@@ -18,7 +19,7 @@ Outbound webhooks let Hatchet send an HTTP request to a URL you choose when some
 
 ## Creating an outbound webhook
 
-You can create an outbound webhook from the **Webhooks** page in the dashboard, or with the Python SDK. Either way, you'll need to provide the following fields:
+You can create an outbound webhook from the **Webhooks** page in the dashboard, or with one of the SDKs. Either way, you'll need to provide the following fields:
 
 #### Name
 
@@ -47,11 +48,32 @@ The **Destination URL** is where Hatchet will send requests. It must be a public
 
 The **Signing Secret** is a secret you choose, at least 32 characters long, that Hatchet uses to sign each request so you can check that it really came from Hatchet. Hatchet encrypts the secret and never returns it from the API, so make sure you store it somewhere on your end as well.
 
-Here's what creating one looks like with the Python SDK:
+Here's what creating one looks like with the SDKs:
 
-<Snippet
-  src={snippets.python.outbound_webhooks.create.create_an_outbound_webhook}
-/>
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.python.outbound_webhooks.create.create_an_outbound_webhook}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={
+        snippets.typescript.outbound_webhooks.create.create_an_outbound_webhook
+      }
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.go.outbound_webhooks.create.main.create_an_outbound_webhook}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.ruby.outbound_webhooks.create.create_an_outbound_webhook}
+    />
+  </Tabs.Tab>
+</UniversalTabs>
 
 <Callout type="info">
   It can take a few seconds after you create, overwrite, or delete an outbound
@@ -174,17 +196,61 @@ In addition to the common fields, `data` has a `reason`, which is one of:
 }
 ```
 
-If you're using the Python SDK, there are Pydantic models for each of these payloads, as well as an `outbound_webhook_payload_adapter` that validates a request body into the right one based on its `event_type`:
+The Python, TypeScript, and Go SDKs have types for each of these payloads:
 
-<Snippet src={snippets.python.outbound_webhooks.receiver.parse_the_payload} />
+- In Python, `outbound_webhook_payload_adapter` validates a request body into the Pydantic model that matches its `event_type`.
+- In TypeScript, `OutboundWebhookPayload` is a union, so checking the `event_type` narrows the type of `data`. It's only a type, so it doesn't validate the request body.
+- In Go, unmarshalling a request body into `features.OutboundWebhookPayload` sets `Data` to the struct that matches the event type. Every one of those structs has a `Task()` method, which returns the common fields.
+
+In Ruby, you can parse the request body into a hash.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.python.outbound_webhooks.receiver.parse_the_payload}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.typescript.outbound_webhooks.receiver.parse_the_payload}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.go.outbound_webhooks.receiver.main.parse_the_payload}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet src={snippets.ruby.outbound_webhooks.receiver.parse_the_payload} />
+  </Tabs.Tab>
+</UniversalTabs>
 
 ## Verifying the signature
 
 To check that a request came from Hatchet, compute the HMAC-SHA256 of the raw request body using your signing secret, hex-encode it, and compare it to the `X-Hatchet-Signature` header.
 
-<Snippet
-  src={snippets.python.outbound_webhooks.receiver.verify_the_signature}
-/>
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.python.outbound_webhooks.receiver.verify_the_signature}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.typescript.outbound_webhooks.receiver.verify_the_signature}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.go.outbound_webhooks.receiver.main.verify_the_signature}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.ruby.outbound_webhooks.receiver.verify_the_signature}
+    />
+  </Tabs.Tab>
+</UniversalTabs>
 
 <Callout type="warning">
   Make sure you compute the signature over the raw bytes of the request body,

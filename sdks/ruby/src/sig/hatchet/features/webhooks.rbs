@@ -1,0 +1,10 @@
+module Hatchet
+  module Features
+    class Webhooks
+      def initialize: (untyped rest_client, Hatchet::Config config) -> void
+      def list_outbound: () -> untyped
+      def create_outbound: (name: String, workflow_id: String, destination_url: String, subscriptions: Array[String], signing_secret: String) -> untyped
+      def delete_outbound: (String webhook_name) -> untyped
+    end
+  end
+end

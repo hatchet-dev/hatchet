@@ -8,17 +8,22 @@ Accessed via `client.Webhooks()` on the [Hatchet client](/reference/go/client).
 
 ## WebhooksClient
 
-WebhooksClient provides methods for managing webhook configurations
+WebhooksClient provides methods for managing incoming and outbound webhooks.
+
+Incoming webhooks trigger workflows when an external system sends a request to Hatchet. Outbound webhooks send requests from Hatchet to a URL you choose when tasks change state, and are managed with the methods ending in Outbound.
 
 Methods:
 
-| Name     | Description                                                               |
-| -------- | ------------------------------------------------------------------------- |
-| `Create` | Create creates a new webhook configuration.                               |
-| `Delete` | Delete removes a webhook configuration.                                   |
-| `Get`    | Get retrieves a specific webhook by its name.                             |
-| `List`   | List retrieves a collection of webhooks based on the provided parameters. |
-| `Update` | Update updates an existing webhook configuration.                         |
+| Name             | Description                                                                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Create`         | Create creates a new webhook configuration.                                                                                                     |
+| `CreateOutbound` | CreateOutbound creates an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. |
+| `Delete`         | Delete removes a webhook configuration.                                                                                                         |
+| `DeleteOutbound` | DeleteOutbound removes an outbound webhook by its name.                                                                                         |
+| `Get`            | Get retrieves a specific webhook by its name.                                                                                                   |
+| `List`           | List retrieves a collection of webhooks based on the provided parameters.                                                                       |
+| `ListOutbound`   | ListOutbound retrieves all outbound webhooks for the tenant.                                                                                    |
+| `Update`         | Update updates an existing webhook configuration.                                                                                               |
 
 ### Functions
 
@@ -44,12 +49,55 @@ Returns:
 | `*rest.V1Webhook` |
 | `error`           |
 
+#### `CreateOutbound`
+
+CreateOutbound creates an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. If an outbound webhook with this name already exists, it is overwritten.
+
+```go
+func (c *WebhooksClient) CreateOutbound(ctx context.Context, opts rest.V1CreateOutboundWebhookRequest) (*rest.V1OutboundWebhook, error)
+```
+
+Parameters:
+
+| Name   | Type                                  |
+| ------ | ------------------------------------- |
+| `ctx`  | `context.Context`                     |
+| `opts` | `rest.V1CreateOutboundWebhookRequest` |
+
+Returns:
+
+| Type                      |
+| ------------------------- |
+| `*rest.V1OutboundWebhook` |
+| `error`                   |
+
 #### `Delete`
 
 Delete removes a webhook configuration.
 
 ```go
 func (c *WebhooksClient) Delete(ctx context.Context, webhookName string) error
+```
+
+Parameters:
+
+| Name          | Type              |
+| ------------- | ----------------- |
+| `ctx`         | `context.Context` |
+| `webhookName` | `string`          |
+
+Returns:
+
+| Type    |
+| ------- |
+| `error` |
+
+#### `DeleteOutbound`
+
+DeleteOutbound removes an outbound webhook by its name.
+
+```go
+func (c *WebhooksClient) DeleteOutbound(ctx context.Context, webhookName string) error
 ```
 
 Parameters:
@@ -108,6 +156,27 @@ Returns:
 | --------------------- |
 | `*rest.V1WebhookList` |
 | `error`               |
+
+#### `ListOutbound`
+
+ListOutbound retrieves all outbound webhooks for the tenant.
+
+```go
+func (c *WebhooksClient) ListOutbound(ctx context.Context) (*rest.V1OutboundWebhookList, error)
+```
+
+Parameters:
+
+| Name  | Type              |
+| ----- | ----------------- |
+| `ctx` | `context.Context` |
+
+Returns:
+
+| Type                          |
+| ----------------------------- |
+| `*rest.V1OutboundWebhookList` |
+| `error`                       |
 
 #### `Update`
 

@@ -130,7 +130,11 @@ type UpdateWebhookOpts struct {
 	ReturnEventAsResponsePayload *bool
 }
 
-// WebhooksClient provides methods for managing webhook configurations
+// WebhooksClient provides methods for managing incoming and outbound webhooks.
+//
+// Incoming webhooks trigger workflows when an external system sends a request to Hatchet.
+// Outbound webhooks send requests from Hatchet to a URL you choose when tasks change state,
+// and are managed with the methods ending in Outbound.
 type WebhooksClient struct {
 	api      *rest.ClientWithResponses
 	tenantId uuid.UUID
@@ -252,4 +256,44 @@ func (c *WebhooksClient) Delete(ctx context.Context, webhookName string) error {
 	}
 
 	return nil
+}
+
+// ListOutbound retrieves all outbound webhooks for the tenant.
+func (c *WebhooksClient) ListOutbound(ctx context.Context) (*rest.V1OutboundWebhookList, error) {
+	resp, err := c.api.V1OutboundWebhookListWithResponse(ctx, c.tenantId)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to list outbound webhooks")
+	}
+
+	if err := validateJSON200Response(resp.StatusCode(), resp.Body, resp.JSON200); err != nil {
+		return nil, err
+	}
+
+	return resp.JSON200, nil
+}
+
+// CreateOutbound creates an outbound webhook, which sends a request to a URL when one of the
+// subscribed events happens to a task in the workflow. If an outbound webhook with this name
+// already exists, it is overwritten.
+func (c *WebhooksClient) CreateOutbound(ctx context.Context, opts rest.V1CreateOutboundWebhookRequest) (*rest.V1OutboundWebhook, error) {
+	resp, err := c.api.V1OutboundWebhookCreateWithResponse(ctx, c.tenantId, opts)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to create outbound webhook")
+	}
+
+	if err := validateJSON200Response(resp.StatusCode(), resp.Body, resp.JSON200); err != nil {
+		return nil, err
+	}
+
+	return resp.JSON200, nil
+}
+
+// DeleteOutbound removes an outbound webhook by its name.
+func (c *WebhooksClient) DeleteOutbound(ctx context.Context, webhookName string) error {
+	resp, err := c.api.V1OutboundWebhookDeleteWithResponse(ctx, c.tenantId, webhookName)
+	if err != nil {
+		return errors.Wrap(err, "failed to delete outbound webhook")
+	}
+
+	return validateStatusCodeResponse(resp.StatusCode(), resp.Body)
 }

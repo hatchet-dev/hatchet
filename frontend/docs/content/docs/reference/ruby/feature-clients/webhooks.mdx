@@ -1,0 +1,104 @@
+---
+title: "Webhooks"
+---
+
+# Webhooks Client
+
+Webhooks client for managing outbound webhooks.
+
+Outbound webhooks send HTTP requests from Hatchet to a URL you choose when tasks change state.
+
+```ruby
+hatchet.webhooks.create_outbound(
+  name: "notify-on-finish",
+  workflow_id: my_task.id,
+  destination_url: "https://example.com/hatchet-webhooks",
+  subscriptions: ["task-completed", "task-failed"],
+  signing_secret: ENV.fetch("HATCHET_OUTBOUND_WEBHOOK_SECRET")
+)
+```
+
+It is available on the main client as `hatchet.webhooks`.
+
+Methods:
+
+| Name              | Description                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `list_outbound`   | List all outbound webhooks for the current tenant.                                                                              |
+| `create_outbound` | Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. |
+| `delete_outbound` | Delete an outbound webhook by its name.                                                                                         |
+
+### Functions
+
+#### `list_outbound`
+
+List all outbound webhooks for the current tenant.
+
+```ruby
+hatchet.webhooks.list_outbound.rows.each { |webhook| puts webhook.name }
+```
+
+Returns:
+
+| Type     | Description                                   |
+| -------- | --------------------------------------------- |
+| `Object` | The list of outbound webhooks, in its `rows`. |
+
+Raises:
+
+| Type                       | Description               |
+| -------------------------- | ------------------------- |
+| `HatchetSdkRest::ApiError` | If the API request fails. |
+
+#### `create_outbound`
+
+Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. If an outbound webhook with this name already exists, it is overwritten.
+
+Parameters:
+
+| Name              | Type            | Description                                                                                       | Default    |
+| ----------------- | --------------- | ------------------------------------------------------------------------------------------------- | ---------- |
+| `name`            | `String`        | The name of the outbound webhook.                                                                 | _required_ |
+| `workflow_id`     | `String`        | The ID of the workflow whose task events are sent.                                                | _required_ |
+| `destination_url` | `String`        | The https URL to send requests to.                                                                | _required_ |
+| `subscriptions`   | `Array<String>` | The events to send, any of "task-started", "task-completed", "task-failed", and "task-cancelled". | _required_ |
+| `signing_secret`  | `String`        | The secret used to sign requests, at least 32 characters long.                                    | _required_ |
+
+Returns:
+
+| Type     | Description                   |
+| -------- | ----------------------------- |
+| `Object` | The created outbound webhook. |
+
+Raises:
+
+| Type                       | Description                                                            |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `ArgumentError`            | If an argument is invalid, such as a signing secret that is too short. |
+| `HatchetSdkRest::ApiError` | If the API request fails.                                              |
+
+#### `delete_outbound`
+
+Delete an outbound webhook by its name.
+
+```ruby
+hatchet.webhooks.delete_outbound("notify-on-finish")
+```
+
+Parameters:
+
+| Name           | Type     | Description                                 | Default    |
+| -------------- | -------- | ------------------------------------------- | ---------- |
+| `webhook_name` | `String` | The name of the outbound webhook to delete. | _required_ |
+
+Returns:
+
+| Type     | Description                   |
+| -------- | ----------------------------- |
+| `Object` | The deleted outbound webhook. |
+
+Raises:
+
+| Type                       | Description               |
+| -------------------------- | ------------------------- |
+| `HatchetSdkRest::ApiError` | If the API request fails. |

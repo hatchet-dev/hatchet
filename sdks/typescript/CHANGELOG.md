@@ -5,6 +5,13 @@ All notable changes to Hatchet's TypeScript SDK will be documented in this chang
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.54.0] - 2026-12-29
+
+### Added
+
+- `listOutbound`, `createOutbound`, and `deleteOutbound` on `hatchet.webhooks`, for managing outbound webhooks, which send a signed request to a URL when a task in a workflow starts, completes, fails, or is cancelled.
+- `OutboundWebhookPayload`, the type of the body of an outbound webhook request. Checking its `event_type` narrows the type of `data`.
+
 ## [1.53.2] - 2026-12-29
 
 ### Fixed
