@@ -20,7 +20,6 @@ import (
 
 const toolboxHost = "toolbox.invalid"
 
-// toolboxDialer is the only route to toolboxHost, whose name does not resolve.
 type toolboxDialer struct {
 	target string
 }

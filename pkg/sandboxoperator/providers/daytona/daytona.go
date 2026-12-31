@@ -104,8 +104,7 @@ func (d *Provider) handle(ctx context.Context, id string) (*daytona.Sandbox, err
 	return sb, nil
 }
 
-// remember must see every new handle before its first toolbox call and before it is shared. The
-// SDK has no option for the toolbox HTTP client, so the one using the configured dialer is set here.
+// The SDK has no option for the toolbox HTTP client, so remember must run before a handle's first toolbox call.
 func (d *Provider) remember(sb *daytona.Sandbox) {
 	sb.ToolboxClient.GetConfig().HTTPClient = d.http
 	d.mu.Lock()
