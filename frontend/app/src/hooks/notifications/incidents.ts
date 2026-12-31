@@ -37,8 +37,7 @@ export const useIncidentNotifications = () => {
         message: incident.message,
         timestamp: incident.updatedAt,
         dismissKey: `incident:${incident.id}:${incident.latestUpdateId}`,
-        onClick: () =>
-          window.open(incident.statusPageUrl, '_blank', 'noopener'),
+        statusPageUrl: incident.statusPageUrl,
       })),
     [incidentsQuery.data],
   );

@@ -9,6 +9,21 @@ type NotificationBase = {
   dismissKey?: string;
 };
 
+export type IncidentNotification = NotificationBase & {
+  statusPageUrl: string;
+  url?: never;
+  onClick?: never;
+};
+
 export type Notification =
-  | (NotificationBase & { url: string; onClick?: never })
-  | (NotificationBase & { onClick: () => void; url?: never });
+  | (NotificationBase & {
+      url: string;
+      onClick?: never;
+      statusPageUrl?: never;
+    })
+  | (NotificationBase & {
+      onClick: () => void;
+      url?: never;
+      statusPageUrl?: never;
+    })
+  | IncidentNotification;

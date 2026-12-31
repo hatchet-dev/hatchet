@@ -10,7 +10,11 @@ import { useResourceLimitNotifications } from './resource-limits';
 import type { Notification } from './types';
 import { useMemo } from 'react';
 
-export type { Notification, NotificationColor } from './types';
+export type {
+  IncidentNotification,
+  Notification,
+  NotificationColor,
+} from './types';
 
 const sortNewestFirst = (notifications: Notification[]) =>
   [...notifications].sort((a, b) => (b.timestamp > a.timestamp ? 1 : -1));
