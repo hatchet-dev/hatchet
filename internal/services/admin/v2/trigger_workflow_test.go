@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/internal/services/admin/contracts"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
@@ -414,5 +416,63 @@ func TestBulkTriggerRefusedByItsParentCreatesNothing(t *testing.T) {
 
 	if runs != 0 {
 		t.Errorf("the refused request created %d runs, want none", runs)
+	}
+}
+
+func TestSandboxTriggersOnlyWorkflowsWithRequiresAuth(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	l := zerolog.Nop()
+	repo := repov2.NewRepository(pool, pool, 30*24*time.Hour, nil, &l)
+	tenantID := uuid.Must(uuid.NewV7())
+
+	for name, requiresAuth := range map[string]bool{"guarded": true, "open": false} {
+		_, err := repo.Configs().PutTaskConfig(ctx, tenantID, repov2.DefaultNamespace, repov2.PutTaskConfigOpts{
+			Name:            name,
+			Checksum:        uuid.NewString(),
+			DefaultPriority: 1,
+			RequiresAuth:    requiresAuth,
+			Sticky:          sqlcv2.V2StickyStrategyNONE,
+			TaskConfigOpts:  repov2.TaskConfigOpts{ActionID: "action:" + name, ScheduleTimeout: 5 * time.Minute, ExecutionTimeout: time.Minute},
+		})
+		noErr(t, err)
+	}
+
+	sandbox := authz.WithPrincipal(ctx, authz.TokenPrincipal{
+		Kind:     authz.RunToken,
+		TenantID: &tenantID,
+		Run:      &authz.RunContext{Workflows: []string{"*"}},
+	})
+
+	workflows := NewWorkflowService(nil, repo)
+	admin := NewAdminService(nil, repo)
+
+	for rpc, trigger := range map[string]func(ctx context.Context, name string) error{
+		"TriggerWorkflow": func(ctx context.Context, name string) error {
+			_, err := workflows.TriggerWorkflow(ctx, tenantID, &v1contracts.TriggerWorkflowRequest{Name: name, Input: `{}`})
+			return err
+		},
+		"BulkTriggerWorkflow": func(ctx context.Context, name string) error {
+			_, err := workflows.BulkTriggerWorkflow(ctx, tenantID, &contracts.BulkTriggerWorkflowRequest{Workflows: []*v1contracts.TriggerWorkflowRequest{{Name: name, Input: `{}`}}})
+			return err
+		},
+		"TriggerWorkflowRun": func(ctx context.Context, name string) error {
+			_, err := admin.TriggerWorkflowRun(ctx, tenantID, &v1contracts.TriggerWorkflowRunRequest{WorkflowName: name, Input: []byte(`{}`)})
+			return err
+		},
+	} {
+		t.Run(rpc, func(t *testing.T) {
+			noErr(t, trigger(sandbox, "guarded"))
+			noErr(t, trigger(ctx, "open"))
+
+			if err := trigger(sandbox, "open"); connect.CodeOf(err) != connect.CodePermissionDenied {
+				t.Errorf("a sandbox triggering a workflow without requires_auth returned %v, want permission denied", err)
+			}
+
+			if err := trigger(sandbox, "missing"); connect.CodeOf(err) != connect.CodeNotFound {
+				t.Errorf("a sandbox triggering an unregistered workflow returned %v, want not found", err)
+			}
+		})
 	}
 }

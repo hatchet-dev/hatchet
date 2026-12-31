@@ -61,7 +61,7 @@ func (s *WorkflowService) TriggerWorkflow(ctx context.Context, tenantID uuid.UUI
 	ctx, span := telemetry.NewSpan(ctx, "v2-trigger-workflow")
 	defer span.End()
 
-	if _, err := runtoken.Authorize(ctx, s.repov1, tenantID, req.Name, req.ParentId != nil || req.ParentTaskRunExternalId != nil); err != nil {
+	if err := runtoken.AuthorizeV2(ctx, s.repov1, s.repo.Configs(), tenantID, req.Name, req.ParentId != nil || req.ParentTaskRunExternalId != nil); err != nil {
 		return nil, err
 	}
 
@@ -117,7 +117,7 @@ func (s *WorkflowService) BulkTriggerWorkflow(ctx context.Context, tenantID uuid
 	spawns := make(map[string]*workflowTrigger)
 
 	for _, workflow := range req.Workflows {
-		if _, err := runtoken.Authorize(ctx, s.repov1, tenantID, workflow.Name, workflow.ParentId != nil || workflow.ParentTaskRunExternalId != nil); err != nil {
+		if err := runtoken.AuthorizeV2(ctx, s.repov1, s.repo.Configs(), tenantID, workflow.Name, workflow.ParentId != nil || workflow.ParentTaskRunExternalId != nil); err != nil {
 			return nil, err
 		}
 

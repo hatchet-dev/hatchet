@@ -37,7 +37,7 @@ func (s *AdminService) TriggerWorkflowRun(ctx context.Context, tenantID uuid.UUI
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("priority must be between 1 and 3, got %d", *req.Priority))
 	}
 
-	if _, err := runtoken.Authorize(ctx, s.repov1, tenantID, req.WorkflowName, false); err != nil {
+	if err := runtoken.AuthorizeV2(ctx, s.repov1, s.repo.Configs(), tenantID, req.WorkflowName, false); err != nil {
 		return nil, err
 	}
 
