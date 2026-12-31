@@ -30,7 +30,8 @@ class UpdateUserPreferencesRequest(BaseModel):
 
     theme: Optional[UserTheme] = None
     timezone: Optional[StrictStr] = Field(
-        default=None, description="An IANA time zone name, for example `Europe/Paris`, or `system` to follow the browser time zone."
+        default=None,
+        description="An IANA time zone name, for example `Europe/Paris`, or `system` to follow the browser time zone.",
     )
     __properties: ClassVar[List[str]] = ["theme", "timezone"]
 
