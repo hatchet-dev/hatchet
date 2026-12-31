@@ -15,6 +15,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/config/database"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/timezone"
 )
 
 func TestUserPreference(t *testing.T) {
@@ -41,14 +42,14 @@ func TestUserPreference(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, user.ID, pref.UserID)
 			assert.Equal(t, sqlcv1.V1UserThemeSystem, pref.Theme)
-			assert.Equal(t, "UTC", pref.Timezone)
+			assert.Equal(t, timezone.System, pref.Timezone)
 		})
 
 		t.Run("the first saved preference stores the default for the other", func(t *testing.T) {
 			pref, err := users.UpdateUserPreference(ctx, user.ID, &v1.UpdateUserPreferenceOpts{Theme: &dark})
 			require.NoError(t, err)
 			assert.Equal(t, dark, pref.Theme)
-			assert.Equal(t, "UTC", pref.Timezone)
+			assert.Equal(t, timezone.System, pref.Timezone)
 		})
 
 		t.Run("setting one preference leaves the other unchanged", func(t *testing.T) {

@@ -145,7 +145,7 @@ UserPreferences:
       $ref: "#/UserTheme"
     timezone:
       type: string
-      description: An IANA time zone name, for example `Europe/Paris`.
+      description: An IANA time zone name, for example `Europe/Paris`, or `system` to follow the browser time zone.
   required:
     - theme
     - timezone
@@ -158,4 +158,4 @@ UpdateUserPreferencesRequest:
       $ref: "#/UserTheme"
     timezone:
       type: string
-      description: An IANA time zone name, for example `Europe/Paris`.
+      description: An IANA time zone name, for example `Europe/Paris`, or `system` to follow the browser time zone.

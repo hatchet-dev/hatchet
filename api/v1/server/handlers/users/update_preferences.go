@@ -29,12 +29,11 @@ func (u *UserService) UserUpdatePreferences(ctx echo.Context, request gen.UserUp
 	}
 
 	if tz := request.Body.Timezone; tz != nil {
-		if !timezone.Valid(*tz) {
+		if *tz != timezone.System && !timezone.Valid(*tz) {
 			return gen.UserUpdatePreferences400JSONResponse(
-				apierrors.NewAPIErrors("timezone must be an IANA time zone name, for example Europe/Paris"),
+				apierrors.NewAPIErrors("timezone must be system or an IANA time zone name, for example Europe/Paris"),
 			), nil
 		}
-
 	}
 
 	pref, err := u.config.V1.User().UpdateUserPreference(ctx.Request().Context(), user.ID, opts)

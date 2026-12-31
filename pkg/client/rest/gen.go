@@ -1418,7 +1418,7 @@ type UpdateUserPreferencesRequest struct {
 	// Theme The dashboard color theme. `system` follows the operating system setting.
 	Theme *UserTheme `json:"theme,omitempty"`
 
-	// Timezone An IANA time zone name, for example `Europe/Paris`.
+	// Timezone An IANA time zone name, for example `Europe/Paris`, or `system` to follow the browser time zone.
 	Timezone *string `json:"timezone,omitempty"`
 }
 
@@ -1470,7 +1470,7 @@ type UserPreferences struct {
 	// Theme The dashboard color theme. `system` follows the operating system setting.
 	Theme UserTheme `json:"theme"`
 
-	// Timezone An IANA time zone name, for example `Europe/Paris`.
+	// Timezone An IANA time zone name, for example `Europe/Paris`, or `system` to follow the browser time zone.
 	Timezone string `json:"timezone"`
 }
 

@@ -21,6 +21,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/timezone"
 )
 
 type CreateUserOpts struct {
@@ -45,7 +46,7 @@ type OAuthOpts struct {
 // and the UpsertUserPreference query.
 const (
 	DefaultUserTheme    = sqlcv1.V1UserThemeSystem
-	DefaultUserTimezone = "UTC"
+	DefaultUserTimezone = timezone.System
 )
 
 // UpdateUserPreferenceOpts holds the preferences to save. A nil preference is left unchanged.

@@ -3,6 +3,9 @@ package timezone
 
 //go:generate go run ./gen
 
+// System is the time zone preference that follows the browser instead of a fixed IANA name.
+const System = "system"
+
 var valid = func() map[string]struct{} {
 	m := make(map[string]struct{}, len(names))
 

@@ -216,7 +216,7 @@ INSERT INTO v1_user_preference (
 ) VALUES (
     @userId::uuid,
     COALESCE(sqlc.narg('theme')::v1_user_theme, 'system'),
-    COALESCE(sqlc.narg('timezone')::text, 'UTC')
+    COALESCE(sqlc.narg('timezone')::text, 'system')
 )
 ON CONFLICT (user_id) DO UPDATE SET
     theme = COALESCE(sqlc.narg('theme')::v1_user_theme, v1_user_preference.theme),

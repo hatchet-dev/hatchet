@@ -588,7 +588,7 @@ INSERT INTO v1_user_preference (
 ) VALUES (
     $1::uuid,
     COALESCE($2::v1_user_theme, 'system'),
-    COALESCE($3::text, 'UTC')
+    COALESCE($3::text, 'system')
 )
 ON CONFLICT (user_id) DO UPDATE SET
     theme = COALESCE($2::v1_user_theme, v1_user_preference.theme),
