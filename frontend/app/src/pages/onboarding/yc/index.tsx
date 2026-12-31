@@ -1,6 +1,5 @@
 import { InviteTeamStep } from './invite-team-step';
 import { NewOrganizationSaverForm } from '@/components/forms/new-organization-saver-form';
-import { NewTenantSaverForm } from '@/components/forms/new-tenant-saver-form';
 import { SetupCard, SetupScreen } from '@/components/layout/setup-card';
 import { Alert, AlertDescription } from '@/components/v1/ui/alert';
 import { Button } from '@/components/v1/ui/button';
@@ -25,9 +24,15 @@ import queryClient from '@/query-client';
 import { appRoutes } from '@/router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 const CREATE_ORGANIZATION = 'create';
+
+// Organizations whose post-checkout apply has already been fired. This lives
+// outside the component on purpose: a remount (StrictMode does one in
+// development) resets component state, and a second apply racing the first
+// ends with whichever response lands last deciding what the redeemer sees.
+const resumedApplies = new Set<string>();
 
 // The YC deal onboarding: pick or create the organization the deal applies to,
 // apply it, and invite the team, in one pass. Creating an organization also
@@ -46,9 +51,6 @@ export default function YCOnboarding() {
   // applied to it, and only to it: offering the picker again would let the
   // redeemer create a second organization after the first one succeeded.
   const [createdOrganizationId, setCreatedOrganizationId] = useState<string>();
-  // Set when the chosen organization has no tenant: the deal needs one, so
-  // the flow detours through tenant creation and comes back.
-  const [needsTenantFor, setNeedsTenantFor] = useState<string>();
   const [errors, setErrors] = useState<string[]>([]);
   // Credits are billing credit, so they only come off invoices: an
   // organization that is not billed has to add a card first. The control plane
@@ -100,13 +102,6 @@ export default function YCOnboarding() {
         }
       }
 
-      if (code === 'tenant_required') {
-        // Recover against the organization this request was for, not whatever
-        // the picker shows now.
-        setNeedsTenantFor(organizationId);
-        return;
-      }
-
       if (code === 'card_required') {
         setCardRequired({
           organizationId,
@@ -128,9 +123,17 @@ export default function YCOnboarding() {
       // These mean the page is looking at stale state; re-read it rather than
       // leaving a button that cannot work.
       if (code === 'already_applied' || code === 'signed_out') {
-        await queryClient.invalidateQueries({
-          queryKey: ycRedemptionQueryKey,
-        });
+        const latest = await queryClient
+          .fetchQuery(ycRedemptionQuery)
+          .catch(() => null);
+
+        // Already applied is the state the redeemer was asking for, so it is
+        // not worth an error screen.
+        if (latest?.redemption.status === 'APPLIED') {
+          clearYCDealPending();
+          await invalidateUniverse();
+          return;
+        }
       }
 
       setErrors([
@@ -142,7 +145,6 @@ export default function YCOnboarding() {
 
   // Returning from the card checkout carries the organization it was for, so
   // the deal is applied without making the redeemer pick it again.
-  const resumed = useRef(false);
   // Read once, during render: the card checkout returns with the organization
   // it was for, and the flow holds its place until that apply lands.
   const resumeOrganizationId = useMemo(
@@ -152,11 +154,11 @@ export default function YCOnboarding() {
   const applyMutate = apply.mutate;
 
   useEffect(() => {
-    if (resumed.current || !resumeOrganizationId) {
+    if (!resumeOrganizationId || resumedApplies.has(resumeOrganizationId)) {
       return;
     }
 
-    resumed.current = true;
+    resumedApplies.add(resumeOrganizationId);
     applyMutate(resumeOrganizationId);
   }, [applyMutate, resumeOrganizationId]);
 
@@ -418,27 +420,6 @@ export default function YCOnboarding() {
     );
   }
 
-  // The chosen organization has no tenant. One is required before the deal
-  // can be applied, so create it here and then apply.
-  if (needsTenantFor) {
-    return (
-      <SetupScreen>
-        <NewTenantSaverForm
-          framed
-          defaultOrganizationId={needsTenantFor}
-          defaultTenantName="development"
-          afterSave={(result) => {
-            setNeedsTenantFor(undefined);
-
-            if (result.type === 'cloud') {
-              apply.mutate(result.organizationId);
-            }
-          }}
-        />
-      </SetupScreen>
-    );
-  }
-
   // The organization exists but the deal is not on it yet, which is where a
   // failed apply after creation lands. Retrying targets that organization.
   if (createdOrganizationId) {
@@ -606,12 +587,6 @@ function OrganizationChoice({
       />
       <Label htmlFor={`yc-org-${organization.id}`} className="font-normal">
         {organization.name}
-        {organization.activeTenants === 0 ? (
-          <span className="text-muted-foreground">
-            {' '}
-            — no tenant yet, you'll create one next
-          </span>
-        ) : null}
       </Label>
     </div>
   );

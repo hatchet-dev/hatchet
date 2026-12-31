@@ -63,7 +63,6 @@ export type YCErrorCode =
   | 'not_owner'
   | 'organization_has_deal'
   | 'already_applied'
-  | 'tenant_required'
   | 'card_required'
   | 'credits_exist'
   | 'grant_failed';
@@ -80,7 +79,6 @@ const YC_ERROR_CODES = [
   'not_owner',
   'organization_has_deal',
   'already_applied',
-  'tenant_required',
   'card_required',
   'credits_exist',
   'grant_failed',
