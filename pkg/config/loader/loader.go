@@ -1075,7 +1075,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		EnableDataRetention:    cf.EnableDataRetention,
 		EnableWorkerRetention:  cf.EnableWorkerRetention,
 		SchedulingPoolV1:       schedulingPoolV1,
-		V2:                     repov2.NewRepository(dc.Pool, &l, dc.V1.Tenant()),
+		V2:                     repov2.NewRepository(dc.Pool, &l),
 		AuditLogOutbox:         repov1.NewAuditLogOutbox(outbox, dc.Pool),
 		Version:                version,
 		Sampling:               cf.Sampling,

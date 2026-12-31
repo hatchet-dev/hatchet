@@ -12,7 +12,6 @@ import (
 const DefaultNamespace = "default"
 
 type Repository interface {
-	Tenants() TenantRepository
 	Configs() ConfigRepository
 	Processes() ProcessRepository
 	Scheduler() SchedulerRepository
@@ -26,28 +25,23 @@ type sharedRepository struct {
 }
 
 type repositoryImpl struct {
-	tenants    TenantRepository
 	configs    ConfigRepository
 	processes  ProcessRepository
 	scheduler  SchedulerRepository
 	partitions *PartitionCache
 }
 
-func NewRepository(pool *pgxpool.Pool, l *zerolog.Logger, optIns OptIns) Repository {
+func NewRepository(pool *pgxpool.Pool, l *zerolog.Logger) Repository {
 	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l}
 
-	tenants := &tenantRepository{optIns: optIns, l: l}
-
 	return &repositoryImpl{
-		tenants:    tenants,
 		configs:    newConfigRepository(shared),
 		processes:  newProcessRepository(shared),
 		scheduler:  newSchedulerRepository(shared),
-		partitions: newPartitionCache(shared, tenants),
+		partitions: newPartitionCache(shared),
 	}
 }
 
-func (r *repositoryImpl) Tenants() TenantRepository      { return r.tenants }
 func (r *repositoryImpl) Configs() ConfigRepository      { return r.configs }
 func (r *repositoryImpl) Processes() ProcessRepository   { return r.processes }
 func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }

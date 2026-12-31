@@ -5,6 +5,7 @@ package v2
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -58,4 +59,33 @@ func TestPartitionCache_FirstResolve_PlacesTheDefaultNamespace(t *testing.T) {
 	require.NoError(t, g.Wait())
 	assert.True(t, placed(t, pool, tenantID))
 	assert.Equal(t, places[0], places[1], "both processes write to the same partition and chunk")
+}
+
+func TestPartitionCache_RunningLoopStops_WaitingLoopTakesOver(t *testing.T) {
+	t.Parallel()
+
+	cache := newTestRepository(t, startPostgres(t)).Partitions()
+
+	first, stopFirst := context.WithCancel(context.Background())
+	second, stopSecond := context.WithCancel(context.Background())
+	defer stopSecond()
+
+	firstDone := make(chan struct{})
+
+	go func() {
+		defer close(firstDone)
+		cache.Run(first, 10*time.Millisecond)
+	}()
+
+	require.Eventually(t, func() bool { return len(cache.running) == 1 }, 5*time.Second, time.Millisecond)
+
+	go cache.Run(second, 10*time.Millisecond)
+
+	stopFirst()
+	<-firstDone
+
+	stopped := time.Now()
+
+	require.Eventually(t, func() bool { return time.Since(stopped) > cache.age() }, 5*time.Second, 10*time.Millisecond,
+		"invariant: the cache keeps refreshing while any process component runs it")
 }

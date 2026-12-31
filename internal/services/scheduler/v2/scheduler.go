@@ -89,6 +89,12 @@ func (s *Scheduler) Start() (func() error, error) {
 
 	return func() error {
 		defer cancel()
-		return cleanupPool()
+
+		// not returned, as an error stops the rest of the engine's shutdown; the lease expires on its own
+		if err := cleanupPool(); err != nil {
+			s.l.Warn().Err(err).Msg("v2 scheduler: could not release partitions on shutdown")
+		}
+
+		return nil
 	}, nil
 }

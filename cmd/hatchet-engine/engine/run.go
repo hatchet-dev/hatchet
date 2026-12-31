@@ -982,8 +982,6 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		localScheduler = sv1
 
-		// the v2 scheduler runs next to the v1 scheduler: it owns the v2 partitions and closes
-		// and seals their chunks; it does nothing until a tenant opts in to v2
 		sv2, err := schedulerv2.New(
 			schedulerv2.WithRepository(sc.V2),
 			schedulerv2.WithLogger(sc.Logger),

@@ -31,9 +31,8 @@ func New(repo repov2.Repository, l *zerolog.Logger) *Dispatcher {
 	}
 }
 
-// Start heartbeats the process row and follows partition placement until the returned function is
-// called, not until the engine is interrupted: the process still serves its workers while it shuts
-// down. While no tenant is on v2 the loops do nothing: a v1-only deployment writes no v2 row.
+// Start runs the process heartbeat and partition cache refresh until the returned cleanup function is
+// called. It uses its own context so callers can keep it running while workers drain on shutdown.
 func (d *Dispatcher) Start() (func() error, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -44,7 +43,7 @@ func (d *Dispatcher) Start() (func() error, error) {
 	})
 
 	wg.Go(func() {
-		repov2.TickIfAnyTenant(ctx, d.repo.Tenants(), processHeartbeatInterval, d.heartbeat)
+		repov2.Tick(ctx, processHeartbeatInterval, d.heartbeat)
 	})
 
 	return func() error {
@@ -54,7 +53,12 @@ func (d *Dispatcher) Start() (func() error, error) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 
-		return d.process.Delete(cleanupCtx)
+		// not returned, as an error stops the rest of the engine's shutdown; the lease expires on its own
+		if err := d.process.Delete(cleanupCtx); err != nil {
+			d.l.Warn().Err(err).Msg("v2 dispatcher: could not delete the process row on shutdown")
+		}
+
+		return nil
 	}, nil
 }
 

@@ -13,21 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const anyTenantOptedInToV2 = `-- name: AnyTenantOptedInToV2 :one
-SELECT EXISTS (
-    SELECT 1
-    FROM "Tenant"
-    WHERE "v2OptedInAt" IS NOT NULL
-)
-`
-
-func (q *Queries) AnyTenantOptedInToV2(ctx context.Context, db DBTX) (bool, error) {
-	row := db.QueryRow(ctx, anyTenantOptedInToV2)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const controllerPartitionHeartbeat = `-- name: ControllerPartitionHeartbeat :one
 UPDATE
     "ControllerPartition" p

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,9 +25,9 @@ type namespaceKey struct {
 
 // PartitionCache caches namespace-to-partition placements and each partition's active chunk ID.
 type PartitionCache struct {
-	shared  *sharedRepository
-	tenants TenantRepository
-	running atomic.Bool
+	shared *sharedRepository
+	// running holds a value while a Run loop is refreshing
+	running chan struct{}
 
 	mu         sync.RWMutex
 	namespaces map[namespaceKey]int16
@@ -38,26 +37,28 @@ type PartitionCache struct {
 	lastRefresh time.Time
 }
 
-func newPartitionCache(shared *sharedRepository, tenants TenantRepository) *PartitionCache {
+func newPartitionCache(shared *sharedRepository) *PartitionCache {
 	return &PartitionCache{
 		shared:     shared,
-		tenants:    tenants,
+		running:    make(chan struct{}, 1),
 		namespaces: make(map[namespaceKey]int16),
 		active:     make(map[int16]int64),
 	}
 }
 
-// Run refreshes the cache every interval until ctx ends. While no tenant is on v2 there is
-// nothing to read and the tick does nothing. One loop per process: the scheduler and the
-// dispatcher of one engine share the cache, and a second Run returns at once.
+// Run refreshes the cache every interval until ctx is canceled.
+// One loop runs at a time. A concurrent call waits and takes over when the running loop stops, because
+// the scheduler and the dispatcher share the cache and shut down at different times.
 func (c *PartitionCache) Run(ctx context.Context, interval time.Duration) {
-	if !c.running.CompareAndSwap(false, true) {
+	select {
+	case c.running <- struct{}{}:
+	case <-ctx.Done():
 		return
 	}
 
-	defer c.running.Store(false)
+	defer func() { <-c.running }()
 
-	TickIfAnyTenant(ctx, c.tenants, interval, func(ctx context.Context) {
+	Tick(ctx, interval, func(ctx context.Context) {
 		if err := c.Refresh(ctx); err != nil && ctx.Err() == nil {
 			c.shared.l.Error().Err(err).Msg("v2: could not refresh partition cache")
 		}

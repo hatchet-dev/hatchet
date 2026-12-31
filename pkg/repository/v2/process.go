@@ -23,17 +23,8 @@ type ProcessRepository interface {
 	DeleteExpired(ctx context.Context, expiredFor time.Duration) (int, error)
 }
 
-// TickIfAnyTenant waits for the first tenant on v2 (see TenantRepository.Any), then runs f at once
-// and every interval until ctx ends. It is the loop of every v2 process.
-func TickIfAnyTenant(ctx context.Context, tenants TenantRepository, interval time.Duration, f func(context.Context)) {
-	for !tenants.Any(ctx) {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(optInPollInterval):
-		}
-	}
-
+// Tick runs f immediately and then every interval until ctx is canceled.
+func Tick(ctx context.Context, interval time.Duration, f func(context.Context)) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 

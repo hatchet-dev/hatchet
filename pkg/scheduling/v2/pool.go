@@ -41,8 +41,7 @@ func DefaultPoolOpts() PoolOpts {
 
 // finalizedRunPartitionsInterval is how often a scheduler makes sure the day partitions of
 // v2_finalized_runs exist, the same interval v1 creates its day partitions on. They are created two
-// days ahead, and a deployment whose partitions have gone stale gets today's as soon as its first
-// tenant opts in to v2, when the loop starts.
+// days ahead, and a deployment whose partitions have gone stale gets today's when the loop starts.
 const finalizedRunPartitionsInterval = 15 * time.Minute
 
 // SchedulingPool is one scheduler process's membership in the group of schedulers that share the
@@ -95,16 +94,16 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 	})
 
 	wg.Go(func() {
-		repov2.TickIfAnyTenant(ctx, p.repo.Tenants(), p.opts.OwnershipInterval, p.reconcile)
+		repov2.Tick(ctx, p.opts.OwnershipInterval, p.reconcile)
 	})
 
 	wg.Go(func() {
-		repov2.TickIfAnyTenant(ctx, p.repo.Tenants(), p.opts.ChunkCheckInterval, p.maintainChunks)
+		repov2.Tick(ctx, p.opts.ChunkCheckInterval, p.maintainChunks)
 	})
 
 	// Separate loop so slow chunk seals do not delay day-partition maintenance.
 	wg.Go(func() {
-		repov2.TickIfAnyTenant(ctx, p.repo.Tenants(), finalizedRunPartitionsInterval, p.ensureFinalizedRunPartitions)
+		repov2.Tick(ctx, finalizedRunPartitionsInterval, p.ensureFinalizedRunPartitions)
 	})
 
 	return func() error {
