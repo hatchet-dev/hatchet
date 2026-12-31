@@ -594,7 +594,7 @@ FROM
     sizes s
 JOIN "Workflow" w ON w."id" = s.workflow_id
 WHERE
-    w."name" <> ALL(@bulkRunActionWorkflowNames::text[])
+    w."name" <> ALL(@internalWorkflowNames::text[])
 GROUP BY
     s.queue, w."name";
 

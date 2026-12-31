@@ -8,6 +8,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
 	"github.com/hatchet-dev/hatchet/internal/operator/claimer"
 	"github.com/hatchet-dev/hatchet/internal/operator/hostinproc"
+	"github.com/hatchet-dev/hatchet/internal/operator/outboundwebhooks"
 	adminv1 "github.com/hatchet-dev/hatchet/internal/services/admin/v1"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
@@ -76,6 +77,11 @@ func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 			bulkRunActionsOperator, err := bulkrunactions.New(op, &l, adminv1Svc)
 
 			return bulkRunActionsOperator, bulkrunactions.OpenOpts(), err
+		}),
+		claimer.WithFactory(sqlcv1.V1OperatorKindOUTBOUNDWEBHOOK, func(op *sqlcv1.V1Operator) (operator.Operator, operator.OpenOpts, error) {
+			outboundWebhooksOperator, err := outboundwebhooks.New(op, &l, sc.V1.OutboundWebhooks(), sc.Analytics)
+
+			return outboundWebhooksOperator, outboundwebhooks.OpenOpts(), err
 		}),
 		claimer.WithLogger(&l),
 	)

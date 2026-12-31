@@ -130,7 +130,7 @@ WHERE
                 FROM v1_operator op
                 WHERE
                     op.id = workers."operatorId"
-                    AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+                    AND op.kind::TEXT = ANY($3::TEXT[])
             )
             AND NOT EXISTS (
                 -- hide the serverless operator's workers, which carry its process label
@@ -144,21 +144,21 @@ WHERE
         )
     )
     AND (
-        $3::text IS NULL OR
+        $4::text IS NULL OR
         workers."id" IN (
             SELECT "_ActionToWorker"."B"
             FROM "_ActionToWorker"
             INNER JOIN "Action" ON "Action"."id" = "_ActionToWorker"."A"
-            WHERE "Action"."tenantId" = $1 AND "Action"."actionId" = $3::text
+            WHERE "Action"."tenantId" = $1 AND "Action"."actionId" = $4::text
         )
     )
     AND (
-        $4::timestamp IS NULL OR
-        workers."lastHeartbeatAt" > $4::timestamp
+        $5::timestamp IS NULL OR
+        workers."lastHeartbeatAt" > $5::timestamp
     )
     AND (
-        $5::boolean IS NULL OR
-        ($5::boolean AND (
+        $6::boolean IS NULL OR
+        ($6::boolean AND (
             SELECT COALESCE(SUM(cap.max_units), 0)
             FROM v1_worker_slot_config cap
             WHERE cap.tenant_id = workers."tenantId" AND cap.worker_id = workers."id"
@@ -169,16 +169,16 @@ WHERE
         ))
     )
     AND (
-        $6::text[] IS NULL OR
+        $7::text[] IS NULL OR
         CASE
             WHEN workers."lastHeartbeatAt" IS NULL OR workers."lastHeartbeatAt" <= NOW() - INTERVAL '5 seconds' THEN 'INACTIVE'
             WHEN workers."isPaused" = true THEN 'PAUSED'
             ELSE 'ACTIVE'
-        END = ANY($6::text[])
+        END = ANY($7::text[])
     )
     AND (
-        $7::text[] IS NULL
-        OR $8::text[] IS NULL
+        $8::text[] IS NULL
+        OR $9::text[] IS NULL
         OR (
             SELECT BOOL_AND(
                 EXISTS (
@@ -194,28 +194,30 @@ WHERE
             )
             FROM (
                 SELECT
-                    UNNEST($7::text[]) AS k,
-                    UNNEST($8::text[]) AS v
+                    UNNEST($8::text[]) AS k,
+                    UNNEST($9::text[]) AS v
             ) AS lf
         )
     )
 `
 
 type CountWorkersParams struct {
-	Tenantid           uuid.UUID        `json:"tenantid"`
-	IncludeOperators   *bool            `json:"includeOperators"`
-	ActionId           pgtype.Text      `json:"actionId"`
-	LastHeartbeatAfter pgtype.Timestamp `json:"lastHeartbeatAfter"`
-	Assignable         *bool            `json:"assignable"`
-	Statuses           []string         `json:"statuses"`
-	LabelKeys          []string         `json:"labelKeys"`
-	LabelValues        []string         `json:"labelValues"`
+	Tenantid              uuid.UUID        `json:"tenantid"`
+	IncludeOperators      *bool            `json:"includeOperators"`
+	Internaloperatorkinds []string         `json:"internaloperatorkinds"`
+	ActionId              pgtype.Text      `json:"actionId"`
+	LastHeartbeatAfter    pgtype.Timestamp `json:"lastHeartbeatAfter"`
+	Assignable            *bool            `json:"assignable"`
+	Statuses              []string         `json:"statuses"`
+	LabelKeys             []string         `json:"labelKeys"`
+	LabelValues           []string         `json:"labelValues"`
 }
 
 func (q *Queries) CountWorkers(ctx context.Context, db DBTX, arg CountWorkersParams) (int64, error) {
 	row := db.QueryRow(ctx, countWorkers,
 		arg.Tenantid,
 		arg.IncludeOperators,
+		arg.Internaloperatorkinds,
 		arg.ActionId,
 		arg.LastHeartbeatAfter,
 		arg.Assignable,
@@ -472,7 +474,7 @@ SELECT
     EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = w."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+        WHERE op.id = w."operatorId" AND op.kind::TEXT = ANY($1::TEXT[])
     ) AS "isHiddenOperatorWorker",
     w."maxRuns" - (
         SELECT COUNT(*)
@@ -486,8 +488,8 @@ FROM
 LEFT JOIN
     "WebhookWorker" ww ON w."webhookId" = ww."id"
 WHERE
-    w."id" = $1::uuid
-    AND w."tenantId" = $2::uuid
+    w."id" = $2::uuid
+    AND w."tenantId" = $3::uuid
     AND w."dispatcherId" IS NOT NULL
     AND w."lastHeartbeatAt" > NOW() - INTERVAL '5 seconds'
     AND w."isActive" = true
@@ -495,8 +497,9 @@ WHERE
 `
 
 type GetActiveWorkerByIdParams struct {
-	ID       uuid.UUID `json:"id"`
-	Tenantid uuid.UUID `json:"tenantid"`
+	Internaloperatorkinds []string  `json:"internaloperatorkinds"`
+	ID                    uuid.UUID `json:"id"`
+	Tenantid              uuid.UUID `json:"tenantid"`
 }
 
 type GetActiveWorkerByIdRow struct {
@@ -507,7 +510,7 @@ type GetActiveWorkerByIdRow struct {
 }
 
 func (q *Queries) GetActiveWorkerById(ctx context.Context, db DBTX, arg GetActiveWorkerByIdParams) (*GetActiveWorkerByIdRow, error) {
-	row := db.QueryRow(ctx, getActiveWorkerById, arg.ID, arg.Tenantid)
+	row := db.QueryRow(ctx, getActiveWorkerById, arg.Internaloperatorkinds, arg.ID, arg.Tenantid)
 	var i GetActiveWorkerByIdRow
 	err := row.Scan(
 		&i.Worker.ID,
@@ -1015,7 +1018,7 @@ WHERE
     AND NOT EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = "Worker"."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+        WHERE op.id = "Worker"."operatorId" AND op.kind::TEXT = ANY($1::TEXT[])
     )
 GROUP BY "tenantId", "language", "languageVersion", "sdkVersion", "os"
 `
@@ -1029,8 +1032,8 @@ type ListActiveSDKsPerTenantRow struct {
 	Count           int64     `json:"count"`
 }
 
-func (q *Queries) ListActiveSDKsPerTenant(ctx context.Context, db DBTX) ([]*ListActiveSDKsPerTenantRow, error) {
-	rows, err := db.Query(ctx, listActiveSDKsPerTenant)
+func (q *Queries) ListActiveSDKsPerTenant(ctx context.Context, db DBTX, internaloperatorkinds []string) ([]*ListActiveSDKsPerTenantRow, error) {
+	rows, err := db.Query(ctx, listActiveSDKsPerTenant, internaloperatorkinds)
 	if err != nil {
 		return nil, err
 	}
@@ -1112,7 +1115,7 @@ WHERE
     AND NOT EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = "Worker"."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+        WHERE op.id = "Worker"."operatorId" AND op.kind::TEXT = ANY($1::TEXT[])
     )
 GROUP BY "tenantId"
 `
@@ -1122,8 +1125,8 @@ type ListActiveWorkersPerTenantRow struct {
 	Count    int64     `json:"count"`
 }
 
-func (q *Queries) ListActiveWorkersPerTenant(ctx context.Context, db DBTX) ([]*ListActiveWorkersPerTenantRow, error) {
-	rows, err := db.Query(ctx, listActiveWorkersPerTenant)
+func (q *Queries) ListActiveWorkersPerTenant(ctx context.Context, db DBTX, internaloperatorkinds []string) ([]*ListActiveWorkersPerTenantRow, error) {
+	rows, err := db.Query(ctx, listActiveWorkersPerTenant, internaloperatorkinds)
 	if err != nil {
 		return nil, err
 	}
@@ -1783,7 +1786,7 @@ WHERE
                 FROM v1_operator op
                 WHERE
                     op.id = workers."operatorId"
-                    AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+                    AND op.kind::TEXT = ANY($3::TEXT[])
             )
             AND NOT EXISTS (
                 -- hide the serverless operator's workers, which carry its process label
@@ -1797,21 +1800,21 @@ WHERE
         )
     )
     AND (
-        $3::text IS NULL OR
+        $4::text IS NULL OR
         workers."id" IN (
             SELECT "_ActionToWorker"."B"
             FROM "_ActionToWorker"
             INNER JOIN "Action" ON "Action"."id" = "_ActionToWorker"."A"
-            WHERE "Action"."tenantId" = $1 AND "Action"."actionId" = $3::text
+            WHERE "Action"."tenantId" = $1 AND "Action"."actionId" = $4::text
         )
     )
     AND (
-        $4::timestamp IS NULL OR
-        workers."lastHeartbeatAt" > $4::timestamp
+        $5::timestamp IS NULL OR
+        workers."lastHeartbeatAt" > $5::timestamp
     )
     AND (
-        $5::boolean IS NULL OR
-        ($5::boolean AND (
+        $6::boolean IS NULL OR
+        ($6::boolean AND (
             SELECT COALESCE(SUM(cap.max_units), 0)
             FROM v1_worker_slot_config cap
             WHERE cap.tenant_id = workers."tenantId" AND cap.worker_id = workers."id"
@@ -1822,16 +1825,16 @@ WHERE
         ))
     )
     AND (
-        $6::text[] IS NULL OR
+        $7::text[] IS NULL OR
         CASE
             WHEN workers."lastHeartbeatAt" IS NULL OR workers."lastHeartbeatAt" <= NOW() - INTERVAL '5 seconds' THEN 'INACTIVE'
             WHEN workers."isPaused" = true THEN 'PAUSED'
             ELSE 'ACTIVE'
-        END = ANY($6::text[])
+        END = ANY($7::text[])
     )
     AND (
-        $7::text[] IS NULL
-        OR $8::text[] IS NULL
+        $8::text[] IS NULL
+        OR $9::text[] IS NULL
         OR (
             SELECT BOOL_AND(
                 EXISTS (
@@ -1847,30 +1850,31 @@ WHERE
             )
             FROM (
                 SELECT
-                    UNNEST($7::text[]) AS k,
-                    UNNEST($8::text[]) AS v
+                    UNNEST($8::text[]) AS k,
+                    UNNEST($9::text[]) AS v
             ) AS lf
         )
     )
 ORDER BY
     workers."createdAt" DESC
 OFFSET
-    COALESCE($9, 0)
+    COALESCE($10, 0)
 LIMIT
-    COALESCE($10, 10000)
+    COALESCE($11, 10000)
 `
 
 type ListWorkersParams struct {
-	Tenantid           uuid.UUID        `json:"tenantid"`
-	IncludeOperators   *bool            `json:"includeOperators"`
-	ActionId           pgtype.Text      `json:"actionId"`
-	LastHeartbeatAfter pgtype.Timestamp `json:"lastHeartbeatAfter"`
-	Assignable         *bool            `json:"assignable"`
-	Statuses           []string         `json:"statuses"`
-	LabelKeys          []string         `json:"labelKeys"`
-	LabelValues        []string         `json:"labelValues"`
-	Offset             interface{}      `json:"offset"`
-	Limit              interface{}      `json:"limit"`
+	Tenantid              uuid.UUID        `json:"tenantid"`
+	IncludeOperators      *bool            `json:"includeOperators"`
+	Internaloperatorkinds []string         `json:"internaloperatorkinds"`
+	ActionId              pgtype.Text      `json:"actionId"`
+	LastHeartbeatAfter    pgtype.Timestamp `json:"lastHeartbeatAfter"`
+	Assignable            *bool            `json:"assignable"`
+	Statuses              []string         `json:"statuses"`
+	LabelKeys             []string         `json:"labelKeys"`
+	LabelValues           []string         `json:"labelValues"`
+	Offset                interface{}      `json:"offset"`
+	Limit                 interface{}      `json:"limit"`
 }
 
 type ListWorkersRow struct {
@@ -1881,6 +1885,7 @@ func (q *Queries) ListWorkers(ctx context.Context, db DBTX, arg ListWorkersParam
 	rows, err := db.Query(ctx, listWorkers,
 		arg.Tenantid,
 		arg.IncludeOperators,
+		arg.Internaloperatorkinds,
 		arg.ActionId,
 		arg.LastHeartbeatAfter,
 		arg.Assignable,

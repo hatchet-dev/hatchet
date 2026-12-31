@@ -129,7 +129,10 @@ func (d *leaseRepository) ListActiveWorkers(ctx context.Context, tenantId uuid.U
 	defer span.End()
 
 	// the query returns one row per (worker, slot type)
-	activeWorkerRows, err := d.queries.ListActiveWorkers(ctx, db, tenantId)
+	activeWorkerRows, err := d.queries.ListActiveWorkers(ctx, db, sqlcv1.ListActiveWorkersParams{
+		Tenantid:              tenantId,
+		Internaloperatorkinds: InternalOperatorKinds,
+	})
 
 	if err != nil {
 		return nil, err
@@ -205,8 +208,9 @@ func (d *leaseRepository) GetActiveWorker(ctx context.Context, tenantId, workerI
 	defer span.End()
 
 	worker, err := d.queries.GetActiveWorkerById(ctx, db, sqlcv1.GetActiveWorkerByIdParams{
-		Tenantid: tenantId,
-		ID:       workerId,
+		Internaloperatorkinds: InternalOperatorKinds,
+		Tenantid:              tenantId,
+		ID:                    workerId,
 	})
 
 	if err != nil {

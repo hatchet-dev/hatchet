@@ -4,6 +4,15 @@ import { Webhook } from 'lucide-react';
 import { CgLinear } from 'react-icons/cg';
 import { FaSlack, FaStripeS } from 'react-icons/fa';
 
+export const webhookSourceLabels: Record<V1WebhookSourceName, string> = {
+  [V1WebhookSourceName.GENERIC]: 'Generic',
+  [V1WebhookSourceName.GITHUB]: 'GitHub',
+  [V1WebhookSourceName.STRIPE]: 'Stripe',
+  [V1WebhookSourceName.SLACK]: 'Slack',
+  [V1WebhookSourceName.LINEAR]: 'Linear',
+  [V1WebhookSourceName.SVIX]: 'Svix',
+};
+
 const SvixLogo = ({ className }: { className?: string }) => (
   <svg
     xmlns="http://www.w3.org/2000/svg"
@@ -41,42 +50,42 @@ export const SourceName = ({
       return (
         <span className="flex flex-row items-center gap-x-2">
           <Webhook className="size-4" />
-          Generic
+          {webhookSourceLabels[V1WebhookSourceName.GENERIC]}
         </span>
       );
     case V1WebhookSourceName.GITHUB:
       return (
         <span className="flex flex-row items-center gap-x-2">
           <GitHubLogoIcon className="size-4" />
-          GitHub
+          {webhookSourceLabels[V1WebhookSourceName.GITHUB]}
         </span>
       );
     case V1WebhookSourceName.STRIPE:
       return (
         <span className="flex flex-row items-center gap-x-2">
           <FaStripeS className="size-4" />
-          Stripe
+          {webhookSourceLabels[V1WebhookSourceName.STRIPE]}
         </span>
       );
     case V1WebhookSourceName.SLACK:
       return (
         <span className="flex flex-row items-center gap-x-2">
           <FaSlack className="size-4" />
-          Slack
+          {webhookSourceLabels[V1WebhookSourceName.SLACK]}
         </span>
       );
     case V1WebhookSourceName.LINEAR:
       return (
         <span className="flex flex-row items-center gap-x-2">
           <CgLinear className="size-4" />
-          Linear
+          {webhookSourceLabels[V1WebhookSourceName.LINEAR]}
         </span>
       );
     case V1WebhookSourceName.SVIX:
       return (
         <span className="flex flex-row items-center gap-x-2">
           <SvixLogo className="size-4" />
-          Svix
+          {webhookSourceLabels[V1WebhookSourceName.SVIX]}
         </span>
       );
     default: {

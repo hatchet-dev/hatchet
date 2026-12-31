@@ -9,10 +9,12 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/internal/services/controllers/olap/signal"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -109,6 +111,12 @@ func (tc *TasksControllerImpl) processTaskReassignments(ctx context.Context, ten
 
 	if err != nil {
 		return false, fmt.Errorf("could not process fail tasks response: %w", err)
+	}
+
+	if err := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonMaxReassignments)
+	}); err != nil {
+		tc.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantIdUUID.String()).Msg("could not trigger outbound webhook deliveries")
 	}
 
 	return shouldContinue, nil

@@ -59,6 +59,7 @@ import (
 	pgmq "github.com/hatchet-dev/hatchet/internal/msgqueue/postgres"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue/rabbitmq"
 	clientv1 "github.com/hatchet-dev/hatchet/pkg/client/v1"
+	"github.com/hatchet-dev/hatchet/pkg/operator/safeclient"
 	repov1 "github.com/hatchet-dev/hatchet/pkg/repository"
 )
 
@@ -1041,6 +1042,20 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	}
 
 	repov1.ConfigureSyncEncryption(dc.V1.Sync(), encryptionSvc)
+
+	outboundWebhookSender, err := safeclient.New(safeclient.Config{
+		InfraBlockedCIDRs: cf.Runtime.OperatorInfraBlockedCIDRs,
+		// outbound webhooks can't be turned off, so requiring the CIDRs would stop existing self-hosted engines from starting
+		AllowEmptyInfraCIDRs: true,
+		InsecureDestinations: cf.Runtime.OutboundWebhookInsecureDestinations,
+		MaxResponseBytes:     64 * 1024,
+	}, &l)
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not create outbound webhook sender: %w", err)
+	}
+
+	repov1.ConfigureOutboundWebhookSending(dc.V1.OutboundWebhooks(), encryptionSvc, outboundWebhookSender)
 
 	return cleanup, &server.ServerConfig{
 		Alerter:                alerter,

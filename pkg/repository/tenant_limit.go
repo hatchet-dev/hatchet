@@ -102,7 +102,7 @@ func (t *tenantLimitRepository) ResolveAllTenantResourceLimits(ctx context.Conte
 // FIXME(mnafees): WE NEED TO GET RID OF CUSTOM VALUE METERS
 func hasCustomValueMeter(resource enums.LimitResource) bool {
 	switch resource {
-	case enums.LimitResourceWORKER, enums.LimitResourceWORKERSLOT, enums.LimitResourceINCOMINGWEBHOOK, enums.LimitResourceSTREAMTOPIC, enums.LimitResourceSTREAMRETENTION:
+	case enums.LimitResourceWORKER, enums.LimitResourceWORKERSLOT, enums.LimitResourceINCOMINGWEBHOOK, enums.LimitResourceOUTBOUNDWEBHOOK, enums.LimitResourceSTREAMTOPIC, enums.LimitResourceSTREAMRETENTION:
 		return true
 	case enums.LimitResourceTASKRUN, enums.LimitResourceEVENT, enums.LimitResourceCRON, enums.LimitResourceSCHEDULE, enums.LimitResourceSTREAMMESSAGE:
 		return false
@@ -139,6 +139,11 @@ func (t *tenantLimitRepository) DefaultLimits() []Limit {
 			Resource: enums.LimitResourceINCOMINGWEBHOOK,
 			Limit:    t.config.DefaultIncomingWebhookLimit,                // nolint: gosec
 			Alarm:    Int32Ptr(t.config.DefaultIncomingWebhookAlarmLimit), // nolint: gosec
+		},
+		{
+			Resource: enums.LimitResourceOUTBOUNDWEBHOOK,
+			Limit:    t.config.DefaultOutboundWebhookLimit,                // nolint: gosec
+			Alarm:    Int32Ptr(t.config.DefaultOutboundWebhookAlarmLimit), // nolint: gosec
 		},
 		{
 			Resource: enums.LimitResourceSTREAMTOPIC,
@@ -189,6 +194,14 @@ func (t *tenantLimitRepository) GetLimits(ctx context.Context, tenantId uuid.UUI
 				return nil, err
 			}
 			limit.Value = int32(totalSlots) // nolint: gosec
+		}
+
+		if limit.Resource == enums.LimitResourceOUTBOUNDWEBHOOK {
+			webhooks, err := t.queries.ListOutboundWebhooksForTenant(ctx, db, tenantId)
+			if err != nil {
+				return nil, err
+			}
+			limit.Value = int32(len(webhooks)) // nolint: gosec
 		}
 
 	}
@@ -252,6 +265,15 @@ func (t *tenantLimitRepository) canCreate(ctx context.Context, dbtx sqlcv1.DBTX,
 	if resource == enums.LimitResourceSTREAMTOPIC {
 		count, err := t.queries.CountStreamTopics(ctx, dbtx, tenantId)
 		value = int32(count) // nolint: gosec
+
+		if err != nil {
+			return false, 0, err
+		}
+	}
+
+	if resource == enums.LimitResourceOUTBOUNDWEBHOOK {
+		webhooks, err := t.queries.ListOutboundWebhooksForTenant(ctx, dbtx, tenantId)
+		value = int32(len(webhooks)) // nolint: gosec
 
 		if err != nil {
 			return false, 0, err

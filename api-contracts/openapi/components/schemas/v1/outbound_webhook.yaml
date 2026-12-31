@@ -1,0 +1,87 @@
+V1OutboundWebhook:
+  type: object
+  properties:
+    tenantId:
+      type: string
+      description: The ID of the tenant associated with this webhook.
+    name:
+      type: string
+      description: The name of the webhook, unique within the tenant
+    workflowId:
+      type: string
+      format: uuid
+      minLength: 36
+      maxLength: 36
+      description: The ID of the workflow whose task events are sent to the destination URL
+    subscriptions:
+      type: array
+      items:
+        $ref: "#/V1OutboundWebhookEventType"
+      description: The events that cause a request to be sent to the destination URL
+    destinationUrl:
+      type: string
+      description: The URL that requests are sent to
+  required:
+    - tenantId
+    - name
+    - workflowId
+    - subscriptions
+    - destinationUrl
+
+V1OutboundWebhookList:
+  type: object
+  properties:
+    rows:
+      type: array
+      items:
+        $ref: "#/V1OutboundWebhook"
+  required:
+    - rows
+
+# IMPORTANT: Keep these in sync with the database enum v1_outbound_webhook_event_type
+V1OutboundWebhookEventType:
+  type: string
+  enum:
+    - task-started
+    - task-completed
+    - task-failed
+    - task-cancelled
+  x-go-type: enums.V1OutboundWebhookEventType
+  x-go-type-import:
+    path: github.com/hatchet-dev/hatchet/pkg/enums
+
+V1CreateOutboundWebhookRequest:
+  type: object
+  properties:
+    name:
+      type: string
+      description: The name of the webhook. If an outbound webhook with this name already exists, it is overwritten.
+      minLength: 1
+    workflowId:
+      type: string
+      format: uuid
+      minLength: 36
+      maxLength: 36
+      description: The ID of the workflow whose task events are sent to the destination URL
+    subscriptions:
+      type: array
+      minItems: 1
+      items:
+        $ref: "#/V1OutboundWebhookEventType"
+      description: The events that cause a request to be sent to the destination URL
+    destinationUrl:
+      type: string
+      description: The https URL to send requests to
+      minLength: 1
+    signingSecret:
+      type: string
+      minLength: 32
+      description: >-
+        The secret used to HMAC-sign requests sent to the destination URL. At least 32 characters.
+        Write-only: it is stored encrypted and never returned in responses.
+  required:
+    - name
+    - workflowId
+    - subscriptions
+    - destinationUrl
+    - signingSecret

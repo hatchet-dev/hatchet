@@ -137,7 +137,7 @@ WHERE
                 FROM v1_operator op
                 WHERE
                     op.id = workers."operatorId"
-                    AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+                    AND op.kind::TEXT = ANY(@internalOperatorKinds::TEXT[])
             )
             AND NOT EXISTS (
                 -- hide the serverless operator's workers, which carry its process label
@@ -227,7 +227,7 @@ WHERE
                 FROM v1_operator op
                 WHERE
                     op.id = workers."operatorId"
-                    AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+                    AND op.kind::TEXT = ANY(@internalOperatorKinds::TEXT[])
             )
             AND NOT EXISTS (
                 -- hide the serverless operator's workers, which carry its process label
@@ -321,7 +321,7 @@ SELECT
     EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = w."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+        WHERE op.id = w."operatorId" AND op.kind::TEXT = ANY(@internalOperatorKinds::TEXT[])
     ) AS "isHiddenOperatorWorker",
     w."maxRuns" - (
         SELECT COUNT(*)
@@ -423,7 +423,7 @@ WHERE
     AND NOT EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = "Worker"."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+        WHERE op.id = "Worker"."operatorId" AND op.kind::TEXT = ANY(@internalOperatorKinds::TEXT[])
     )
 GROUP BY "tenantId", "language", "languageVersion", "sdkVersion", "os"
 ;
@@ -439,7 +439,7 @@ WHERE
     AND NOT EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = "Worker"."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+        WHERE op.id = "Worker"."operatorId" AND op.kind::TEXT = ANY(@internalOperatorKinds::TEXT[])
     )
 GROUP BY "tenantId"
 ;

@@ -275,6 +275,7 @@ capabilities:
     rest:
       - V1WebhookGet
       - V1WebhookList
+      - V1OutboundWebhookList
       - WebhookList
       - WebhookRequestsList
 
@@ -285,6 +286,8 @@ capabilities:
       - V1WebhookCreate
       - V1WebhookUpdate
       - V1WebhookDelete
+      - V1OutboundWebhookCreate
+      - V1OutboundWebhookDelete
       - WebhookCreate
       - WebhookDelete
 

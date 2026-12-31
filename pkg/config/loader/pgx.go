@@ -145,6 +145,8 @@ func pgxAfterConnect(statementTimeout, connectTimeout time.Duration) func(ctx co
 			"_v1_readable_status_olap",
 			"v1_log_line_level",
 			"_v1_log_line_level",
+			"v1_outbound_webhook_event_type",
+			"_v1_outbound_webhook_event_type",
 		} {
 			t, err := conn.LoadType(ctx, typeName)
 

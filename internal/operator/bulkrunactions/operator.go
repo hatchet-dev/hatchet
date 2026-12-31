@@ -130,14 +130,14 @@ func (o *Operator) Start(ctx context.Context, s operator.Session) error {
 }
 
 func ValidateNoReservedNames(workflowName string, actionIds ...string) error {
-	for _, reservedName := range repository.BulkRunActionWorkflowNames {
+	for _, reservedName := range repository.InternalWorkflowNames {
 		if strings.EqualFold(workflowName, reservedName) {
 			return fmt.Errorf("workflow name %s is reserved", workflowName)
 		}
 	}
 
 	for _, actionId := range actionIds {
-		for _, reservedActionId := range repository.BulkRunActionIds {
+		for _, reservedActionId := range repository.InternalActionIds {
 			if strings.EqualFold(actionId, reservedActionId) {
 				return fmt.Errorf("action %s is reserved", actionId)
 			}
@@ -182,59 +182,17 @@ func (o *Operator) Drain(ctx context.Context) {
 }
 
 func (o *Operator) HandleAction(_ context.Context, action *contracts.AssignedAction) error {
-	switch action.ActionType {
-	case contracts.ActionType_START_STEP_RUN:
-		release := o.RecordTask()
-		ctx, unregister := o.RegisterCancellableContext(o.ctx, action.TaskRunExternalId)
+	return o.HandleTaskAction(o.ctx, action, func(ctx context.Context) ([]byte, error) {
+		l := o.Logger().With().Str("task_run_external_id", action.TaskRunExternalId).Str("action_id", action.ActionId).Logger()
 
-		go func() {
-			defer release()
-			defer unregister()
-
-			o.run(ctx, action)
-		}()
-	case contracts.ActionType_CANCEL_STEP_RUN:
-		o.CancelTask(action.TaskRunExternalId)
-	case contracts.ActionType_START_GET_GROUP_KEY, contracts.ActionType_START_BATCH:
-	}
-
-	return nil
-}
-
-func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
-	l := o.Logger().With().Str("task_run_external_id", action.TaskRunExternalId).Str("action_id", action.ActionId).Logger()
-
-	if err := o.SendStarted(action); err != nil {
-		l.Error().Err(err).Msg("could not report bulk run action started")
-	}
-
-	runCount, err := o.execute(ctx, action, &l)
-
-	switch {
-	case err == nil:
-		output, err := json.Marshal(Output{RunCount: runCount})
+		runCount, err := o.execute(ctx, action, &l)
 
 		if err != nil {
-			l.Error().Err(err).Msg("could not marshal bulk run action output")
+			return nil, fmt.Errorf("bulk run action stopped after %d runs: %w", runCount, err)
 		}
 
-		if err := o.SendCompleted(action, output); err != nil {
-			l.Error().Err(err).Msg("could not report bulk run action completed")
-		}
-	case o.ctx.Err() != nil || errors.Is(err, operator.ErrInvocationEvicted):
-		// Reporting a result here would end the task for the invocation that takes over from this one.
-		l.Warn().Err(err).Msg("bulk run action interrupted by operator shutdown or eviction")
-	case ctx.Err() != nil:
-		if err := o.SendCancelled(action); err != nil {
-			l.Error().Err(err).Msg("could not report bulk run action cancelled")
-		}
-	default:
-		l.Error().Err(err).Int("run_count", runCount).Msg("bulk run action failed")
-
-		if err := o.SendFailed(action, "internal error while running the bulk action", false); err != nil {
-			l.Error().Err(err).Msg("could not report bulk run action failed")
-		}
-	}
+		return json.Marshal(Output{RunCount: runCount})
+	})
 }
 
 func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction, l *zerolog.Logger) (int, error) {

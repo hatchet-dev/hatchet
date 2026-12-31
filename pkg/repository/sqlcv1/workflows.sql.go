@@ -155,16 +155,16 @@ WHERE
 `
 
 type CountWorkflowsParams struct {
-	TenantId                   uuid.UUID   `json:"tenantId"`
-	Bulkrunactionworkflownames []string    `json:"bulkrunactionworkflownames"`
-	EventKey                   pgtype.Text `json:"eventKey"`
-	Search                     pgtype.Text `json:"search"`
+	TenantId              uuid.UUID   `json:"tenantId"`
+	Internalworkflownames []string    `json:"internalworkflownames"`
+	EventKey              pgtype.Text `json:"eventKey"`
+	Search                pgtype.Text `json:"search"`
 }
 
 func (q *Queries) CountWorkflows(ctx context.Context, db DBTX, arg CountWorkflowsParams) (int64, error) {
 	row := db.QueryRow(ctx, countWorkflows,
 		arg.TenantId,
-		arg.Bulkrunactionworkflownames,
+		arg.Internalworkflownames,
 		arg.EventKey,
 		arg.Search,
 	)
@@ -2373,12 +2373,12 @@ ORDER BY
 `
 
 type ListWorkflowsParams struct {
-	Orderby                    interface{} `json:"orderby"`
-	Tenantid                   uuid.UUID   `json:"tenantid"`
-	Bulkrunactionworkflownames []string    `json:"bulkrunactionworkflownames"`
-	Search                     pgtype.Text `json:"search"`
-	Offset                     interface{} `json:"offset"`
-	Limit                      interface{} `json:"limit"`
+	Orderby               interface{} `json:"orderby"`
+	Tenantid              uuid.UUID   `json:"tenantid"`
+	Internalworkflownames []string    `json:"internalworkflownames"`
+	Search                pgtype.Text `json:"search"`
+	Offset                interface{} `json:"offset"`
+	Limit                 interface{} `json:"limit"`
 }
 
 type ListWorkflowsRow struct {
@@ -2398,7 +2398,7 @@ func (q *Queries) ListWorkflows(ctx context.Context, db DBTX, arg ListWorkflowsP
 	rows, err := db.Query(ctx, listWorkflows,
 		arg.Orderby,
 		arg.Tenantid,
-		arg.Bulkrunactionworkflownames,
+		arg.Internalworkflownames,
 		arg.Search,
 		arg.Offset,
 		arg.Limit,

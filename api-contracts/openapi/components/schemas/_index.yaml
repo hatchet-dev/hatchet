@@ -496,6 +496,14 @@ V1CreateWebhookRequest:
   $ref: "./v1/webhook.yaml#/V1CreateWebhookRequest"
 V1UpdateWebhookRequest:
   $ref: "./v1/webhook.yaml#/V1UpdateWebhookRequest"
+V1OutboundWebhook:
+  $ref: "./v1/outbound_webhook.yaml#/V1OutboundWebhook"
+V1OutboundWebhookList:
+  $ref: "./v1/outbound_webhook.yaml#/V1OutboundWebhookList"
+V1OutboundWebhookEventType:
+  $ref: "./v1/outbound_webhook.yaml#/V1OutboundWebhookEventType"
+V1CreateOutboundWebhookRequest:
+  $ref: "./v1/outbound_webhook.yaml#/V1CreateOutboundWebhookRequest"
 V1UpdateFilterRequest:
   $ref: "./v1/filter.yaml#/V1UpdateFilterRequest"
 V1CELDebugRequest:

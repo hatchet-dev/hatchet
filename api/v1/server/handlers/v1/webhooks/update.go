@@ -29,7 +29,7 @@ func (w *V1WebhooksService) V1WebhookUpdate(ctx echo.Context, request gen.V1Webh
 		opts.StaticPayload = payloadBytes
 	}
 
-	webhook, err := w.config.V1.Webhooks().UpdateWebhook(
+	webhook, err := w.config.V1.IncomingWebhooks().UpdateWebhook(
 		ctx.Request().Context(),
 		webhook.TenantID,
 		webhook.Name,
