@@ -1112,6 +1112,7 @@ func (m *sharedRepository) processCELExpressions(ctx context.Context, events []C
 				// should be created in a failed state.
 				// How should we handle signals?
 				m.l.Warn().Ctx(ctx).Err(err).Msgf("failed to eval CEL program")
+				continue
 			}
 
 			if b, ok := out.Value().(bool); ok && b {
