@@ -6,12 +6,15 @@ title: "Webhooks"
 
 ### Webhooks Client
 
-Client for managing incoming webhooks in Hatchet.
+Client for managing incoming and outbound webhooks in Hatchet.
 
-Webhooks allow external systems to trigger Hatchet workflows by sending
+Incoming webhooks allow external systems to trigger Hatchet workflows by sending
 HTTP requests to dedicated endpoints. This enables real-time integration
 with third-party services like GitHub, Stripe, Slack, or any system that
 can send webhook events.
+
+Outbound webhooks send HTTP requests from Hatchet to a URL you choose when
+tasks change state. They are managed with the methods ending in `Outbound`.
 
 #### Methods
 
@@ -33,6 +36,26 @@ Returns
 
 A promise that resolves to the created webhook.
 
+<a id="createoutbound"></a>
+
+##### `createOutbound()`
+
+Creates an outbound webhook, which sends a request to a URL when one of the subscribed events
+happens to a task in the workflow. If an outbound webhook with this name already exists, it is
+overwritten.
+
+Parameters
+
+| Parameter | Type                           | Description                           |
+| --------- | ------------------------------ | ------------------------------------- |
+| `options` | `CreateOutboundWebhookOptions` | The options for the create operation. |
+
+Returns
+
+`Promise`\<`V1OutboundWebhook`\>
+
+A promise that resolves to the created outbound webhook.
+
 <a id="delete"></a>
 
 ##### `delete()`
@@ -50,6 +73,24 @@ Returns
 `Promise`\<`V1Webhook`\>
 
 A promise that resolves to the deleted webhook.
+
+<a id="deleteoutbound"></a>
+
+##### `deleteOutbound()`
+
+Deletes an outbound webhook by its name.
+
+Parameters
+
+| Parameter     | Type     | Description                                 |
+| ------------- | -------- | ------------------------------------------- |
+| `webhookName` | `string` | The name of the outbound webhook to delete. |
+
+Returns
+
+`Promise`\<`V1OutboundWebhook`\>
+
+A promise that resolves to the deleted outbound webhook.
 
 <a id="get"></a>
 
@@ -91,6 +132,18 @@ Returns
 
 A promise that resolves to the list of webhooks.
 
+<a id="listoutbound"></a>
+
+##### `listOutbound()`
+
+Lists all outbound webhooks for the current tenant.
+
+Returns
+
+`Promise`\<`V1OutboundWebhookList`\>
+
+A promise that resolves to the list of outbound webhooks.
+
 <a id="update"></a>
 
 ##### `update()`
@@ -109,3 +162,19 @@ Returns
 `Promise`\<`V1Webhook`\>
 
 A promise that resolves to the updated webhook.
+
+## Type Aliases
+
+<a id="outboundwebhookpayload"></a>
+
+### OutboundWebhookPayload
+
+```ts
+type OutboundWebhookPayload =
+  | TaskStartedWebhookPayload
+  | TaskCompletedWebhookPayload
+  | TaskFailedWebhookPayload
+  | TaskCancelledWebhookPayload;
+```
+
+The body of an outbound webhook request. Check `event_type` to narrow the type of `data`.
