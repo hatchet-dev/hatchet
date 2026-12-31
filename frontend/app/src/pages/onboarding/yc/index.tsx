@@ -25,7 +25,7 @@ import queryClient from '@/query-client';
 import { appRoutes } from '@/router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 const CREATE_ORGANIZATION = 'create';
 
@@ -128,17 +128,16 @@ export default function YCOnboarding() {
   // Returning from the card checkout carries the organization it was for, so
   // the deal is applied without making the redeemer pick it again.
   const resumed = useRef(false);
+  // Read once, during render: the card checkout returns with the organization
+  // it was for, and the flow holds its place until that apply lands.
+  const resumeOrganizationId = useMemo(
+    () => new URLSearchParams(window.location.search).get('apply'),
+    [],
+  );
   const applyMutate = apply.mutate;
 
   useEffect(() => {
-    if (resumed.current) {
-      return;
-    }
-
-    const params = new URLSearchParams(window.location.search);
-    const organizationId = params.get('apply');
-
-    if (!organizationId) {
+    if (resumed.current || !resumeOrganizationId) {
       return;
     }
 
@@ -149,8 +148,8 @@ export default function YCOnboarding() {
       '',
       window.location.pathname,
     );
-    applyMutate(organizationId);
-  }, [applyMutate]);
+    applyMutate(resumeOrganizationId);
+  }, [applyMutate, resumeOrganizationId]);
 
   const data = onboarding.data;
   const organizations = data?.organizations ?? [];
@@ -334,8 +333,7 @@ export default function YCOnboarding() {
     return (
       <SetupScreen>
         <SetupCard
-          title="Add a card to activate your credits"
-          description={cardRequired.message}
+          title="Add a card"
           footer={
             <>
               <Button
@@ -364,15 +362,24 @@ export default function YCOnboarding() {
             </>
           }
         >
-          <Alert>
-            <AlertDescription>
-              Pay as you go bills only what you run, and your credits are drawn
-              down first. You come straight back here once the card is added.
-            </AlertDescription>
-          </Alert>
+          <p className="text-sm text-muted-foreground">
+            {cardRequired.message}
+          </p>
         </SetupCard>
       </SetupScreen>
     );
+  }
+
+  // Back from the card checkout, with the apply still in flight. Every state
+  // that could resolve it has been checked above, so this is the hold: the
+  // picker underneath would be momentarily wrong in both directions.
+  if (
+    resumeOrganizationId &&
+    !apply.isError &&
+    errors.length === 0 &&
+    redemption.status !== 'APPLIED'
+  ) {
+    return <Loading title="Applying your YC deal" />;
   }
 
   // The chosen organization has no workspace. One is required before the deal
