@@ -11,6 +11,7 @@ type NotificationBase = {
 
 export type IncidentNotification = NotificationBase & {
   statusPageUrl: string;
+  dismissKey: string;
   url?: never;
   onClick?: never;
 };

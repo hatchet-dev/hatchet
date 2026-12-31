@@ -204,6 +204,16 @@ export function NotificationsMenu({
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
+              <Button
+                variant="ghost"
+                className="sm:mr-auto"
+                onClick={() => {
+                  onDismiss(openIncident.dismissKey);
+                  setOpenIncident(null);
+                }}
+              >
+                Dismiss
+              </Button>
               <Button variant="outline" onClick={() => setOpenIncident(null)}>
                 Close
               </Button>
