@@ -61,9 +61,11 @@ export function recordingSnapshot<T extends ToolRegistration>(tool: T): T {
             }, context);
           }
         } catch (error) {
+          // The diagnostic reaches the model and the session's view, so the backend error goes to the worker log only.
+          console.warn('pi-durable: could not record the sandbox snapshot', error);
           api.diagnostic({
             severity: 'warn',
-            message: `Could not record the sandbox snapshot: ${String(error)}`,
+            message: 'Could not record the sandbox snapshot; a fork may use an older snapshot.',
           });
         }
       }
