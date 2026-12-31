@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-for delay in 5 15 0; do
+delays=(5 15)
+if [[ $1 == --registry-read ]]; then
+  delays+=(30)
+  shift
+fi
+for delay in "${delays[@]}" 0; do
   "$@" && exit 0
   [ "$delay" -gt 0 ] || exit 1
-  echo "::warning::retrying in ${delay}s: $*"
+  echo "::warning::retrying in ${delay}s: $*" >&2
   sleep "$delay"
 done
