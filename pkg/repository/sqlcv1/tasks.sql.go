@@ -2666,6 +2666,7 @@ JOIN
 WHERE
     v1_task.tenant_id = $1::uuid
     AND runtime.batch_id = $2::uuid
+FOR UPDATE OF runtime SKIP LOCKED
 `
 
 type ListTasksInBatchParams struct {
@@ -2682,6 +2683,8 @@ type ListTasksInBatchRow struct {
 	WorkerID      *uuid.UUID         `json:"worker_id"`
 }
 
+// The caller already holds runtime locks from ListTasksToTimeout. Waiting here for a batch member that a failure
+// report has locked would deadlock with that report once it waits for one of the caller's runtimes.
 func (q *Queries) ListTasksInBatch(ctx context.Context, db DBTX, arg ListTasksInBatchParams) ([]*ListTasksInBatchRow, error) {
 	rows, err := db.Query(ctx, listTasksInBatch, arg.Tenantid, arg.Batchid)
 	if err != nil {
