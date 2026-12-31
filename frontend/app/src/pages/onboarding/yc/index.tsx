@@ -120,9 +120,14 @@ export default function YCOnboarding() {
         return;
       }
 
-      // These mean the page is looking at stale state; re-read it rather than
-      // leaving a button that cannot work.
-      if (code === 'already_applied' || code === 'signed_out') {
+      // These mean the page is looking at stale state, or that another
+      // request got there first; re-read it rather than leaving a button that
+      // cannot work.
+      if (
+        code === 'already_applied' ||
+        code === 'apply_in_progress' ||
+        code === 'signed_out'
+      ) {
         const latest = await queryClient
           .fetchQuery(ycRedemptionQuery)
           .catch(() => null);
