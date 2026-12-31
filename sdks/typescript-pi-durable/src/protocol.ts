@@ -10,6 +10,8 @@ export const SessionId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
  * - `view`: the host publishes a full SessionView here after commits, and resets the topic before each one, so a
  *   reader that connects without a cursor starts at the newest view.
  */
+export const DEFAULT_TASK_NAME = 'pi-session';
+
 export function sessionTopics(taskName: string, sessionId: string, namespace = '') {
   const prefix = `${namespace}${taskName}`;
   return { inbox: `${prefix}-inbox-${sessionId}`, view: `${prefix}-view-${sessionId}` };

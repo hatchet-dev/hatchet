@@ -23,8 +23,11 @@ import { DEFAULT_WORKSPACE, SandboxEnv, type SandboxEnvOptions } from './sandbox
  */
 export type SandboxState = { owner?: number; sandboxId?: string; snapshotId?: string };
 
-const checkpointEvery32 = (_value: unknown, _ops: unknown, info: { deltasSinceBase: number }) =>
-  info.deltasSinceBase >= 32;
+export const checkpointEvery32 = (
+  _value: unknown,
+  _ops: unknown,
+  info: { deltasSinceBase: number }
+) => info.deltasSinceBase >= 32;
 
 /**
  * Rewindable with `fork: "asOf"`: a fork at entry E starts with the snapshot that was current at E, so the forked
@@ -48,12 +51,20 @@ export function recordingSnapshot<T extends ToolRegistration>(tool: T): T {
       try {
         return await tool.execute(args, api, context);
       } finally {
-        const snapshotId =
-          api.env instanceof SandboxEnv ? await api.env.latestSnapshot() : undefined;
-        if (snapshotId) {
-          await api.commit(async (tx) => {
-            (await tx.doc(SandboxDoc, api.conversationId)).snapshotId = snapshotId;
-          }, context);
+        // A failed recording must not replace the tool's own result or error; a fork then starts from an older snapshot.
+        try {
+          const snapshotId =
+            api.env instanceof SandboxEnv ? await api.env.latestSnapshot() : undefined;
+          if (snapshotId) {
+            await api.commit(async (tx) => {
+              (await tx.doc(SandboxDoc, api.conversationId)).snapshotId = snapshotId;
+            }, context);
+          }
+        } catch (error) {
+          api.diagnostic({
+            severity: 'warn',
+            message: `Could not record the sandbox snapshot: ${String(error)}`,
+          });
         }
       }
     },

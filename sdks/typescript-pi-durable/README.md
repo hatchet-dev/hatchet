@@ -6,7 +6,7 @@ pi-durable keeps an agent's state durable: conversations, tool calls in progress
 crash. This package gives it the rest of what a production agent needs:
 
 - **A home for each session.** `defineSessionTask` makes a Hatchet task that owns one session at a time. Concurrency on
-  the session id means there is never more than one owner. If a worker dies, Hatchet retries the run on another worker,
+  the session id runs one owner at a time (see [Storage](#storage) for the one exception). If a worker dies, Hatchet retries the run on another worker,
   and pi-durable resumes the session from its storage.
 - **A sandbox for each conversation.** `sandboxCoding()` gives the agent pi's read, write, edit and bash tools, and
   `sandboxEnvs()` runs every tool call in a [Hatchet sandbox](https://www.npmjs.com/package/@hatchet-dev/sandbox) instead
@@ -14,17 +14,17 @@ crash. This package gives it the rest of what a production agent needs:
 - **A way in and out.** `SessionClient` talks to a session from anywhere (a web server, a CLI, another task) over two
   Hatchet streams: an inbox it publishes to and a view it reads.
 
-> pi-durable is experimental. This package pins it to `~1.5.0`, because a minor release can change its storage format
+> pi-durable is experimental. This package pins it to `~1.12.0`, because a minor release can change its storage format
 > or API.
 
 ## Install
 
 ```bash
 pnpm add @hatchet-dev/pi-durable @hatchet-dev/typescript-sdk @hatchet-dev/sandbox \
-  @earendil-works/pi-durable@~1.5.0 @earendil-works/pi-ai@~1.5.0 @earendil-works/chord@~1.5.0
+  @earendil-works/pi-durable@~1.12.0 @earendil-works/pi-ai@~1.12.0 @earendil-works/chord@~1.12.0
 ```
 
-Your tenant needs a sandbox provider, such as brickie. The engine must have operators enabled
+Your tenant needs a [sandbox provider](https://docs.hatchet.run/v1/sandboxes/providers). The engine must have operators enabled
 (`SERVER_GRPC_OPERATORS_ENABLED`, Hatchet v0.110.0 or newer).
 
 ## Use
@@ -72,11 +72,11 @@ for await (const view of sessions.views(id)) console.log(view.conversations[0]?.
 
 `send` takes one of these. A session starts with one conversation, the root, whose id is 1; forks add more.
 
-| Message                                              | Effect                                                                                                                                                                                               |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{ type: 'input', conversationId, text, whenBusy? }` | Adds a user message. A busy conversation gets it as a follow-up after the current run (the default) or as a steer during it (`whenBusy: 'steer'`). A conversation's first input creates its sandbox. |
-| `{ type: 'fork', conversationId, entryId }`          | Starts a new conversation from that entry, with a sandbox restored from the snapshot of that point.                                                                                                  |
-| `{ type: 'abort', conversationId }`                  | Stops the conversation's current run.                                                                                                                                                                |
+| Message                                              | Effect                                                                                                                                                                                                      |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ type: 'input', conversationId, text, whenBusy? }` | Adds a user message. A busy conversation gets it as a follow-up after the current run (the default) or as a steer during it (`whenBusy: 'steer'`). The root conversation's sandbox starts with the session. |
+| `{ type: 'fork', conversationId, entryId }`          | Starts a new conversation from that entry, with a sandbox restored from the snapshot of that point.                                                                                                         |
+| `{ type: 'abort', conversationId }`                  | Stops the conversation's current run.                                                                                                                                                                       |
 
 Each message carries a request id, so a message that is delivered twice is applied once. A message the host cannot
 apply, such as an input for a conversation that does not exist, is not dropped: the view's `rejected` list has it, with
@@ -99,7 +99,7 @@ it rejected. A reader that connects starts at the newest view.
 - `watch` polls: one sandbox command per `watchIntervalMs` (default 500 ms) compares every watched path. Each poll also
   makes a snapshot, so watch only what you need. Two writes of the same size within one second can look alike.
 - A sandbox runs one call at a time.
-- `appendFile`, `truncateFile`, `flushFile`, `openTextLineReader`, `createTempDir` and `createTempFile` are not
+- `appendFile`, `truncateFile`, `flushFile`, `flushDir`, `openTextLineReader`, `createTempDir` and `createTempFile` are not
   supported. pi's coding tools do not use them.
 
 ### Storage
@@ -149,6 +149,7 @@ takes longer as a session grows. Limits:
 | `stallMs`               | 15 s         | A ready task that has not started after this long means the owner is stuck.                               |
 | `retries`               | 3            | Retries of the task after a crash.                                                                        |
 | `executionTimeout`      | `60m`        | The longest one run may own the session.                                                                  |
+| `debug`                 | off          | Logs the harness's task states to the run whenever they change.                                           |
 
 ## Example
 

@@ -1,6 +1,6 @@
 {
   "name": "@hatchet-dev/pi-durable",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": false,
   "description": "Run pi-durable agents on Hatchet: tools in Hatchet sandboxes, one owner per session, failover and wake-ups.",
   "license": "MIT",
@@ -51,19 +51,19 @@
     "release:local": "pnpm run build:sdk && pnpm run build:sandbox && pnpm install && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build && pnpm publish --access public --no-git-checks"
   },
   "peerDependencies": {
-    "@earendil-works/chord": "~1.5.0",
-    "@earendil-works/pi-ai": "~1.5.0",
-    "@earendil-works/pi-durable": "~1.5.0",
+    "@earendil-works/chord": "~1.12.0",
+    "@earendil-works/pi-ai": "~1.12.0",
+    "@earendil-works/pi-durable": "~1.12.0",
     "@hatchet-dev/sandbox": ">=0.1.5 <0.2.0",
-    "@hatchet-dev/typescript-sdk": ">=1.44.0"
+    "@hatchet-dev/typescript-sdk": ">=1.46.0"
   },
   "dependencies": {
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@earendil-works/chord": "1.5.0",
-    "@earendil-works/pi-ai": "1.5.0",
-    "@earendil-works/pi-durable": "1.5.0",
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
     "@eslint/js": "^10.0.1",
     "@hatchet-dev/sandbox": "file:../typescript-sandbox",
     "@hatchet-dev/typescript-sdk": "file:../typescript/dist",

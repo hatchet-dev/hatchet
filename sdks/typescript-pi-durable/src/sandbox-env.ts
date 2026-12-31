@@ -162,7 +162,7 @@ export class SandboxEnv implements ExecutionEnv {
   private relative(path: string): string | FileError {
     const absolute = posix.resolve(this.cwd, path);
     const rel = posix.relative(this.workspace, absolute);
-    if (rel.startsWith('..'))
+    if (rel === '..' || rel.startsWith('../'))
       return new FileError('permission_denied', `${absolute} is outside ${this.workspace}`, path);
     return rel || '.';
   }
@@ -488,6 +488,9 @@ export class SandboxEnv implements ExecutionEnv {
   }
   flushFile() {
     return notSupported('flushFile');
+  }
+  flushDir() {
+    return notSupported('flushDir');
   }
   createTempDir() {
     return notSupported('createTempDir');

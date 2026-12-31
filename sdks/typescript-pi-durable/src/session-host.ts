@@ -10,8 +10,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { WatchHandle } from '@earendil-works/chord';
 import { BACKGROUND_CONTEXT as context, type Context } from '@earendil-works/chord/context';
+import type { WatchHandle } from '@earendil-works/chord/watch';
 import {
   type AgentChange,
   type ConversationId,
@@ -30,8 +30,14 @@ import {
   type Duration,
   type HatchetClient,
 } from '@hatchet-dev/typescript-sdk/v1';
-import { SandboxDoc } from './extension.js';
-import { InboxMessage, type RejectedMessage, type SessionView, sessionTopics } from './protocol.js';
+import { checkpointEvery32, SandboxDoc } from './extension.js';
+import {
+  DEFAULT_TASK_NAME,
+  InboxMessage,
+  type RejectedMessage,
+  type SessionView,
+  sessionTopics,
+} from './protocol.js';
 import { DEFAULT_WORKSPACE, latestSnapshot } from './sandbox-env.js';
 import { summarize } from './view.js';
 
@@ -88,9 +94,6 @@ export type SessionTaskOptions = {
 
 const PUBLISH_DELAY_MS = 200;
 
-const checkpointEvery32 = (_value: unknown, _ops: unknown, info: { deltasSinceBase: number }) =>
-  info.deltasSinceBase >= 32;
-
 /**
  * How long a host that found nothing to do keeps reading its inbox. A client publishes a message and then wakes the
  * session; the run can start before the inbox reader delivers that message or the topic's metadata shows it.
@@ -144,7 +147,7 @@ const outsideTask = AsyncLocalStorage.snapshot();
 
 /** Defines the task that hosts sessions. Register it on a worker; start or wake a session with `SessionClient`. */
 export function defineSessionTask(hatchet: HatchetClient, options: SessionTaskOptions) {
-  const name = options.name ?? 'pi-session';
+  const name = options.name ?? DEFAULT_TASK_NAME;
   return hatchet.task<SessionTaskInput, SessionTaskOutput>({
     name,
     retries: options.retries ?? 3,
@@ -401,7 +404,7 @@ class SessionHost {
   private async readInbox(signal: AbortSignal) {
     while (!signal.aborted) {
       try {
-        for await (const event of this.hatchet.streams.events(this.topics.inbox, {
+        for await (const event of this.hatchet.streams.subscribe(this.topics.inbox, {
           cursor: this.appliedCursor,
           signal,
         })) {
@@ -552,7 +555,7 @@ class SessionHost {
    * Not awaited: an abort resolves only once the conversation is idle. It rejects if the harness closes first, which
    * must not become an unhandled rejection that stops the worker.
    */
-  private abort(conversation: { id: ConversationId; abort(context: Context): Promise<void> }) {
+  private abort(conversation: { id: ConversationId; abort(context: Context): Promise<unknown> }) {
     conversation
       .abort(context)
       .catch((error) =>
