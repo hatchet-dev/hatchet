@@ -2,7 +2,6 @@ package grpcoperator
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"connectrpc.com/connect"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
@@ -17,10 +17,14 @@ import (
 // the worker named by req.WorkerId when it still belongs to the operator. The worker starts with
 // no actions: the client adds them on the Listen stream.
 func (s *OperatorServiceImpl) Register(ctx context.Context, req *v1contracts.OperatorRegisterRequest) (*v1contracts.OperatorRegisterResponse, error) {
-	tenant, ok := tenantFromContext(ctx)
+	tenant, err := tenantFromContext(ctx)
 
-	if !ok {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("tenant not found in request context"))
+	if err != nil {
+		return nil, err
+	}
+
+	if routing.IsV2(ctx) {
+		return s.v2.Register(ctx, tenant.ID, req)
 	}
 
 	resumeWorkerId, err := parseResumeWorkerId(req.WorkerId)

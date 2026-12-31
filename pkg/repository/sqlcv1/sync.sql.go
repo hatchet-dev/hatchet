@@ -683,7 +683,7 @@ SET
     "alertMemberEmails" = COALESCE($4::boolean, "alertMemberEmails"),
     "version" = COALESCE($5::"TenantMajorEngineVersion", "version")
 WHERE "id" = $6::uuid
-RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 `
 
 type SyncUpdateTenantParams struct {
@@ -723,6 +723,7 @@ func (q *Queries) SyncUpdateTenant(ctx context.Context, db DBTX, arg SyncUpdateT
 		&i.CanUpgradeV1,
 		&i.OnboardingData,
 		&i.Environment,
+		&i.V2OptedInAt,
 	)
 	return &i, err
 }
@@ -848,7 +849,7 @@ INSERT INTO "Tenant" (
     "analyticsOptOut" = $11::boolean,
     "alertMemberEmails" = $12::boolean,
     "canUpgradeV1" = $13::boolean
-RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 `
 
 type SyncUpsertTenantParams struct {
@@ -902,6 +903,7 @@ func (q *Queries) SyncUpsertTenant(ctx context.Context, db DBTX, arg SyncUpsertT
 		&i.CanUpgradeV1,
 		&i.OnboardingData,
 		&i.Environment,
+		&i.V2OptedInAt,
 	)
 	return &i, err
 }

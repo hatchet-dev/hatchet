@@ -12,6 +12,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc/operatorsvctest"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/operator/operatortest"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -389,6 +391,46 @@ func TestPutWorkflow(t *testing.T) {
 
 	_, err = bs.PutWorkflow(t.Context(), wf)
 	assert.ErrorIs(t, err, operator.ErrNotSupported)
+}
+
+type tenantStoreFunc func() *sqlcv1.Tenant
+
+func (f tenantStoreFunc) GetTenantByID(context.Context, uuid.UUID) (*sqlcv1.Tenant, error) {
+	return f(), nil
+}
+
+type engineRecorder struct {
+	*operatorsvctest.WorkflowStore
+	v2 bool
+}
+
+func (r *engineRecorder) PutWorkflow(ctx context.Context, req *v1contracts.CreateWorkflowVersionRequest) (*v1contracts.CreateWorkflowVersionResponse, error) {
+	r.v2 = routing.IsV2(ctx)
+
+	return r.WorkflowStore.PutWorkflow(ctx, req)
+}
+
+func TestOpenSessionFollowsOptIn(t *testing.T) {
+	tenant := &sqlcv1.Tenant{ID: uuid.New()}
+	engine := &engineRecorder{WorkflowStore: operatorsvctest.NewWorkflowStore()}
+
+	h := newTestHost(t, hostOpts{hostOpts: []hostinproc.Opt{
+		hostinproc.WithTenantStore(tenantStoreFunc(func() *sqlcv1.Tenant { return tenant })),
+		hostinproc.WithAdminService(engine),
+		hostinproc.WithWorkflowStore(engine),
+	}})
+
+	s, err := h.Open(t.Context(), operator.Identity{TenantId: tenant.ID, Name: "a"}, operator.OpenOpts{Handler: nopHandler{}})
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = s.Close(t.Context()) })
+
+	// a new row: the session still holds the one it opened with
+	tenant = &sqlcv1.Tenant{ID: tenant.ID, V2OptedInAt: pgtype.Timestamptz{Valid: true}}
+
+	_, err = s.PutWorkflow(t.Context(), &v1contracts.CreateWorkflowVersionRequest{Name: "wf", Tasks: []*v1contracts.CreateTaskOpts{{ReadableId: "a", Action: "svc:a"}}})
+	require.NoError(t, err)
+	assert.True(t, engine.v2)
 }
 
 // OpenDurable is the engine session's: the handshake names the session's worker and Recv only

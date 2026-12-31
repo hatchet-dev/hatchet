@@ -23,6 +23,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -63,6 +64,7 @@ import (
 const (
 	validToken   = "valid-token"
 	limitedToken = "limited-token"
+	optedInToken = "opted-in-token"
 	maxMsgSize   = 64 * 1024
 
 	// the "big-response" worker name gets a response larger than any socket buffer
@@ -74,6 +76,7 @@ const (
 
 var (
 	testTenantID   = uuid.MustParse("707d0855-80ab-4e1f-a156-f1c4546cbf52")
+	optedInTenant  = uuid.MustParse("33333333-3333-4333-8333-333333333333")
 	validTokenID   = uuid.MustParse("11111111-1111-4111-8111-111111111111")
 	limitedTokenID = uuid.MustParse("22222222-2222-4222-8222-222222222222")
 )
@@ -83,11 +86,14 @@ type tenantRepo struct {
 }
 
 func (tenantRepo) GetTenantByID(_ context.Context, id uuid.UUID) (*sqlcv1.Tenant, error) {
-	if id != testTenantID {
+	switch id {
+	case testTenantID:
+		return &sqlcv1.Tenant{ID: id}, nil
+	case optedInTenant:
+		return &sqlcv1.Tenant{ID: id, V2OptedInAt: pgtype.Timestamptz{Valid: true}}, nil
+	default:
 		return nil, pgx.ErrNoRows
 	}
-
-	return &sqlcv1.Tenant{ID: id}, nil
 }
 
 type fakeRepository struct {
@@ -325,6 +331,8 @@ func (testJWTManager) ValidateTenantToken(_ context.Context, tok string) (uuid.U
 		return testTenantID, validTokenID, nil
 	case limitedToken:
 		return testTenantID, limitedTokenID, nil
+	case optedInToken:
+		return optedInTenant, uuid.New(), nil
 	case "unknown-tenant":
 		return uuid.New(), uuid.New(), nil
 	default:

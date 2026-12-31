@@ -12,6 +12,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/datautils"
 	"github.com/hatchet-dev/hatchet/internal/services/ingestor/contracts"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/constants"
 	grpcmiddleware "github.com/hatchet-dev/hatchet/pkg/grpc/middleware"
@@ -21,6 +22,11 @@ import (
 
 func (i *IngestorImpl) Push(ctx context.Context, req *contracts.PushEventRequest) (*contracts.Event, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return i.v2.Push(ctx, tenant.ID, req)
+	}
+
 	i.analytics.Count(ctx, analytics.Event, analytics.Create, analytics.Props(
 		"has_priority", req.Priority != nil,
 		"has_scope", req.Scope != nil,
@@ -76,6 +82,11 @@ func (i *IngestorImpl) Push(ctx context.Context, req *contracts.PushEventRequest
 
 func (i *IngestorImpl) BulkPush(ctx context.Context, req *contracts.BulkPushEventRequest) (*contracts.Events, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return i.v2.BulkPush(ctx, tenant.ID, req)
+	}
+
 	for _, e := range req.Events {
 		i.analytics.Count(ctx, analytics.Event, analytics.Create, analytics.Props(
 			"has_priority", e.Priority != nil,
@@ -176,17 +187,33 @@ func (i *IngestorImpl) BulkPush(ctx context.Context, req *contracts.BulkPushEven
 }
 
 func (i *IngestorImpl) ReplaySingleEvent(ctx context.Context, req *contracts.ReplayEventRequest) (*contracts.Event, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return i.v2.ReplaySingleEvent(ctx, tenant.ID, req)
+	}
+
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("ReplaySingleEvent is not implemented"))
 }
 
 func (i *IngestorImpl) PutStreamEvent(ctx context.Context, req *contracts.PutStreamEventRequest) (*contracts.PutStreamEventResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return i.v2.PutStreamEvent(ctx, tenant.ID, req)
+	}
+
 	i.analytics.Count(ctx, analytics.StreamEvent, analytics.Create)
 	return i.putStreamEventV1(ctx, tenant, req)
 }
 
 func (i *IngestorImpl) PutLog(ctx context.Context, req *contracts.PutLogRequest) (*contracts.PutLogResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return i.v2.PutLog(ctx, tenant.ID, req)
+	}
+
 	i.analytics.Count(ctx, analytics.Log, analytics.Create)
 	return i.putLogV1(ctx, tenant, req)
 }

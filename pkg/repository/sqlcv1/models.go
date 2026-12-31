@@ -3002,6 +3002,7 @@ type Tenant struct {
 	CanUpgradeV1          bool                           `json:"canUpgradeV1"`
 	OnboardingData        []byte                         `json:"onboardingData"`
 	Environment           *enums.TenantEnvironment       `json:"environment"`
+	V2OptedInAt           pgtype.Timestamptz             `json:"v2OptedInAt"`
 }
 
 type TenantAlertEmailGroup struct {

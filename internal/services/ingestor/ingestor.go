@@ -11,6 +11,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
 	"github.com/hatchet-dev/hatchet/internal/services/ingestor/contracts/contractsconnect"
+	ingestorv2 "github.com/hatchet-dev/hatchet/internal/services/ingestor/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/scheduler/v1"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
@@ -163,6 +164,8 @@ type IngestorImpl struct {
 	tw        *trigger.TriggerWriter
 	pubBuffer *msgqueue.MQPubBuffer
 	o11yUsage *o11yusage.Aggregator
+
+	v2 *ingestorv2.Ingestor
 }
 
 func NewIngestor(fs ...IngestorOptFunc) (Ingestor, error) {
@@ -220,6 +223,7 @@ func NewIngestor(fs ...IngestorOptFunc) (Ingestor, error) {
 		tw:                       tw,
 		pubBuffer:                pubBuffer,
 		o11yUsage:                opts.o11yUsage,
+		v2:                       &ingestorv2.Ingestor{},
 	}, nil
 }
 

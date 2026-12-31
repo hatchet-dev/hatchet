@@ -635,6 +635,7 @@ CREATE TABLE "Tenant" (
     "canUpgradeV1" BOOLEAN NOT NULL DEFAULT true,
     "onboardingData" JSONB,
     "environment" "TenantEnvironment",
+    "v2OptedInAt" TIMESTAMPTZ,
 
     CONSTRAINT "Tenant_pkey" PRIMARY KEY ("id")
 );

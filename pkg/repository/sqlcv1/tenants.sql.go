@@ -104,7 +104,7 @@ VALUES (
     $6::jsonb,
     $7::"TenantEnvironment"
 )
-RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 `
 
 type CreateTenantParams struct {
@@ -146,6 +146,7 @@ func (q *Queries) CreateTenant(ctx context.Context, db DBTX, arg CreateTenantPar
 		&i.CanUpgradeV1,
 		&i.OnboardingData,
 		&i.Environment,
+		&i.V2OptedInAt,
 	)
 	return &i, err
 }
@@ -315,7 +316,7 @@ UPDATE "Tenant"
 SET "deletedAt" = NOW(),
     slug = slug || '_deleted_' || gen_random_uuid()
 WHERE "id" = $1::uuid
-RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 `
 
 func (q *Queries) DeleteTenant(ctx context.Context, db DBTX, id uuid.UUID) (*Tenant, error) {
@@ -339,6 +340,7 @@ func (q *Queries) DeleteTenant(ctx context.Context, db DBTX, id uuid.UUID) (*Ten
 		&i.CanUpgradeV1,
 		&i.OnboardingData,
 		&i.Environment,
+		&i.V2OptedInAt,
 	)
 	return &i, err
 }
@@ -428,7 +430,7 @@ func (q *Queries) GetEmailGroups(ctx context.Context, db DBTX, tenantid uuid.UUI
 
 const getInternalTenantForController = `-- name: GetInternalTenantForController :one
 SELECT
-    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 FROM
     "Tenant" as tenants
 WHERE
@@ -457,6 +459,7 @@ func (q *Queries) GetInternalTenantForController(ctx context.Context, db DBTX, c
 		&i.CanUpgradeV1,
 		&i.OnboardingData,
 		&i.Environment,
+		&i.V2OptedInAt,
 	)
 	return &i, err
 }
@@ -585,7 +588,7 @@ func (q *Queries) GetTenantAlertingSettings(ctx context.Context, db DBTX, tenant
 
 const getTenantByID = `-- name: GetTenantByID :one
 SELECT
-    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 FROM
     "Tenant" as tenants
 WHERE
@@ -614,13 +617,14 @@ func (q *Queries) GetTenantByID(ctx context.Context, db DBTX, id uuid.UUID) (*Te
 		&i.CanUpgradeV1,
 		&i.OnboardingData,
 		&i.Environment,
+		&i.V2OptedInAt,
 	)
 	return &i, err
 }
 
 const getTenantBySlug = `-- name: GetTenantBySlug :one
 SELECT
-    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 FROM
     "Tenant" as tenants
 WHERE
@@ -649,6 +653,7 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, db DBTX, slug string) (*T
 		&i.CanUpgradeV1,
 		&i.OnboardingData,
 		&i.Environment,
+		&i.V2OptedInAt,
 	)
 	return &i, err
 }
@@ -988,7 +993,7 @@ func (q *Queries) ListTenantMembers(ctx context.Context, db DBTX, tenantid uuid.
 
 const listTenants = `-- name: ListTenants :many
 SELECT
-    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 FROM
     "Tenant" as tenants
 WHERE
@@ -1022,6 +1027,7 @@ func (q *Queries) ListTenants(ctx context.Context, db DBTX) ([]*Tenant, error) {
 			&i.CanUpgradeV1,
 			&i.OnboardingData,
 			&i.Environment,
+			&i.V2OptedInAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1064,7 +1070,7 @@ func (q *Queries) ListTenantsByControllerPartitionId(ctx context.Context, db DBT
 
 const listTenantsBySchedulerPartitionId = `-- name: ListTenantsBySchedulerPartitionId :many
 SELECT
-    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 FROM
     "Tenant" as tenants
 WHERE
@@ -1100,6 +1106,7 @@ func (q *Queries) ListTenantsBySchedulerPartitionId(ctx context.Context, db DBTX
 			&i.CanUpgradeV1,
 			&i.OnboardingData,
 			&i.Environment,
+			&i.V2OptedInAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1113,7 +1120,7 @@ func (q *Queries) ListTenantsBySchedulerPartitionId(ctx context.Context, db DBTX
 
 const listTenantsByTenantWorkerPartitionId = `-- name: ListTenantsByTenantWorkerPartitionId :many
 SELECT
-    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+    id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 FROM
     "Tenant" as tenants
 WHERE
@@ -1149,6 +1156,7 @@ func (q *Queries) ListTenantsByTenantWorkerPartitionId(ctx context.Context, db D
 			&i.CanUpgradeV1,
 			&i.OnboardingData,
 			&i.Environment,
+			&i.V2OptedInAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1169,6 +1177,23 @@ SELECT pg_advisory_xact_lock(hashtext($1::text)::bigint)
 func (q *Queries) LockPartitionRebalance(ctx context.Context, db DBTX, partitionkind string) error {
 	_, err := db.Exec(ctx, lockPartitionRebalance, partitionkind)
 	return err
+}
+
+const optInTenantToV2 = `-- name: OptInTenantToV2 :execrows
+UPDATE "Tenant"
+SET "v2OptedInAt" = COALESCE("v2OptedInAt", CURRENT_TIMESTAMP)
+WHERE
+    "id" = $1::uuid
+    AND "deletedAt" IS NULL
+`
+
+// A repeated opt-in keeps the original timestamp.
+func (q *Queries) OptInTenantToV2(ctx context.Context, db DBTX, id uuid.UUID) (int64, error) {
+	result, err := db.Exec(ctx, optInTenantToV2, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const populateTenantMembers = `-- name: PopulateTenantMembers :many
@@ -1535,7 +1560,7 @@ SET
     "dataRetentionPeriod" = COALESCE($5::text, "dataRetentionPeriod")
 WHERE
     "id" = $6::uuid
-RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
+RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment, "v2OptedInAt"
 `
 
 type UpdateTenantParams struct {
@@ -1575,6 +1600,7 @@ func (q *Queries) UpdateTenant(ctx context.Context, db DBTX, arg UpdateTenantPar
 		&i.CanUpgradeV1,
 		&i.OnboardingData,
 		&i.Environment,
+		&i.V2OptedInAt,
 	)
 	return &i, err
 }

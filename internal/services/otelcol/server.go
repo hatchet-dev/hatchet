@@ -14,6 +14,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
+	otelcolv2 "github.com/hatchet-dev/hatchet/internal/services/otelcol/v2"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
@@ -33,6 +35,8 @@ type otelCollectorImpl struct {
 	maxBatchSize int
 	a            analytics.Analytics
 	o11yUsage    *o11yusage.Aggregator
+
+	v2 *otelcolv2.Collector
 }
 
 func (oc *otelCollectorImpl) Export(ctx context.Context, req *collectortracev1.ExportTraceServiceRequest) (*collectortracev1.ExportTraceServiceResponse, error) {
@@ -40,6 +44,10 @@ func (oc *otelCollectorImpl) Export(ctx context.Context, req *collectortracev1.E
 	if !ok {
 		oc.l.Warn().Msg("no tenant in context for trace export")
 		return &collectortracev1.ExportTraceServiceResponse{}, nil
+	}
+
+	if routing.IsV2(ctx) {
+		return oc.v2.Export(ctx, tenant.ID, req)
 	}
 
 	tenantId := tenant.ID

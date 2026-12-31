@@ -12,6 +12,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/services/admin/contracts"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
@@ -25,6 +26,12 @@ import (
 )
 
 func (a *AdminServiceImpl) TriggerWorkflow(ctx context.Context, req *v1contracts.TriggerWorkflowRequest) (*contracts.TriggerWorkflowResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return a.v2.TriggerWorkflow(ctx, tenant.ID, req)
+	}
+
 	a.analytics.Count(ctx, analytics.WorkflowRun, analytics.Create, analytics.Props(
 		"has_priority", req.Priority != nil,
 		"is_child", req.ParentId != nil,
@@ -36,6 +43,12 @@ func (a *AdminServiceImpl) TriggerWorkflow(ctx context.Context, req *v1contracts
 }
 
 func (a *AdminServiceImpl) BulkTriggerWorkflow(ctx context.Context, req *contracts.BulkTriggerWorkflowRequest) (*contracts.BulkTriggerWorkflowResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if routing.IsV2(ctx) {
+		return a.v2.BulkTriggerWorkflow(ctx, tenant.ID, req)
+	}
+
 	for _, w := range req.Workflows {
 		a.analytics.Count(ctx, analytics.WorkflowRun, analytics.Create, analytics.Props(
 			"has_priority", w.Priority != nil,
@@ -51,6 +64,11 @@ func (a *AdminServiceImpl) BulkTriggerWorkflow(ctx context.Context, req *contrac
 func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.PutWorkflowRequest) (*contracts.WorkflowVersion, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if routing.IsV2(ctx) {
+		return a.v2.PutWorkflow(ctx, tenant.ID, req)
+	}
+
 	a.analytics.Count(ctx, analytics.Workflow, analytics.Create, putWorkflowAnalyticsFeatureFlags(req.Opts))
 
 	createOpts, err := getCreateWorkflowOpts(req)
@@ -139,6 +157,11 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.PutWo
 func (a *AdminServiceImpl) ScheduleWorkflow(ctx context.Context, req *contracts.ScheduleWorkflowRequest) (*contracts.WorkflowVersion, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if routing.IsV2(ctx) {
+		return a.v2.ScheduleWorkflow(ctx, tenant.ID, req)
+	}
+
 	a.analytics.Count(ctx, analytics.WorkflowRun, analytics.Create, analytics.Props(
 		"has_priority", req.Priority != nil,
 		"is_child", req.ParentId != nil,
@@ -245,6 +268,11 @@ func (a *AdminServiceImpl) ScheduleWorkflow(ctx context.Context, req *contracts.
 func (a *AdminServiceImpl) PutRateLimit(ctx context.Context, req *contracts.PutRateLimitRequest) (*contracts.PutRateLimitResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if routing.IsV2(ctx) {
+		return a.v2.PutRateLimit(ctx, tenant.ID, req)
+	}
+
 	a.analytics.Count(ctx, analytics.RateLimit, analytics.Create)
 
 	if req.Key == "" {
@@ -272,6 +300,10 @@ func (a *AdminServiceImpl) PutRateLimit(ctx context.Context, req *contracts.PutR
 func (a *AdminServiceImpl) PauseRateLimit(ctx context.Context, req *contracts.PauseRateLimitRequest) (*contracts.PauseRateLimitResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if routing.IsV2(ctx) {
+		return a.v2.PauseRateLimit(ctx, tenant.ID, req)
+	}
 
 	if req.Key == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("key is required"))
