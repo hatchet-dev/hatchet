@@ -3,6 +3,7 @@ package authz
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -94,6 +95,12 @@ type TokenPrincipal struct {
 	// capabilities gate token access to gRPC and REST endpoints. Defaults to AllCapabilities for backwards compat.
 	Capabilities []string
 	Run          *RunContext
+}
+
+func IsWorker(p Principal) bool {
+	t, ok := p.(TokenPrincipal)
+
+	return ok && (slices.Contains(t.Capabilities, WorkerCapability) || slices.Contains(t.Capabilities, AllCapabilities))
 }
 
 func (UserPrincipal) isPrincipal()  {}

@@ -59,6 +59,8 @@ Pass `grant` to `create` from inside a task.
   <code>connect</code> that starts a stopped sandbox again.
 </Callout>
 
+In a task that is not durable, both calls need a client whose [API token](/v1/api-tokens#worker-configuration) has the `worker` capability.
+
 ## Identifying the caller on the worker
 
 A sandbox can only run workflows declared on a client made with `withAuth`. The handler you pass runs on the worker before each task, ahead of any middleware.

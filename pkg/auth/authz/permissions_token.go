@@ -22,6 +22,8 @@ const (
 
 	RunTokenCapability = "run-token"
 
+	WorkerCapability = "worker"
+
 	bearerScheme = "bearerAuth"
 )
 

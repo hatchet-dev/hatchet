@@ -12,6 +12,9 @@ const (
 	CronExpressionKey  MetadataKey = "hatchet__cron_expression"
 	CronNameKey        MetadataKey = "hatchet__cron_name"
 	CronScheduledAtKey MetadataKey = "hatchet__cron_scheduled_at"
+
+	// set by the engine on sandbox turns only; on any other task the value is the caller's
+	TriggeredByWorkerKey MetadataKey = "hatchet__triggered_by_worker"
 )
 
 func (k MetadataKey) String() string {

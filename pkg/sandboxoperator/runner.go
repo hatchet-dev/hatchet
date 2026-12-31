@@ -15,12 +15,13 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/client/operatorclient"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/serverlessoperator/lease"
 )
 
 const (
-	actionID         = TaskName + ":" + TaskName
+	actionID         = repository.SandboxActionId
 	turnRetries      = 2
 	reopenBackoffMax = 30 * time.Second
 )
@@ -358,6 +359,14 @@ func (ts *tenantSession) HandleAction(_ context.Context, action *operatorclient.
 	return nil
 }
 
+// owningRunID is empty for a turn no worker requested: a parent does not show who did, since a DAG step has one too.
+func owningRunID(action *operatorclient.AssignedAction) string {
+	if !repository.SandboxTurnTriggeredByWorker([]byte(action.GetAdditionalMetadata())) {
+		return ""
+	}
+	return action.GetParentWorkflowRunId()
+}
+
 func (ts *tenantSession) execute(action *operatorclient.AssignedAction) {
 	defer ts.wg.Done()
 	tctx, cancel := context.WithTimeout(context.Background(), ts.deps.Config.TurnTimeout)
@@ -382,7 +391,7 @@ func (ts *tenantSession) execute(action *operatorclient.AssignedAction) {
 	}
 	l := ts.l.With().Str("run_id", action.TaskRunExternalId).Logger()
 	log := func(msg string) { l.Info().Msg(msg) }
-	result, err := ts.runner.run(tctx, action.TaskRunExternalId, action.GetParentWorkflowRunId(), payload.Input, log)
+	result, err := ts.runner.run(tctx, action.TaskRunExternalId, owningRunID(action), payload.Input, log)
 	if err != nil {
 		if tctx.Err() != nil {
 			ts.sendEvent(action, operatorclient.StepEventTypeCancelled, "cancelled", nil)
