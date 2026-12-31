@@ -1,4 +1,3 @@
-import * as fs from 'node:fs/promises';
 import type { JsonObject } from '@hatchet-dev/typescript-sdk/v1';
 import { z } from 'zod';
 
@@ -107,11 +106,14 @@ async function toBytes(data: FileData): Promise<Buffer> {
   return Buffer.from(data);
 }
 
+/** Staging URLs come from the provider's output and are only opened over HTTP(S). */
+function assertStagingUrl(url: string): void {
+  if (!/^https?:\/\//i.test(url))
+    throw new FilesystemError('invalid_url', 'staging URL must be http or https');
+}
+
 async function putStaged(url: string, bytes: Buffer): Promise<void> {
-  if (url.startsWith('file://')) {
-    await fs.writeFile(decodeURIComponent(url.slice('file://'.length)), bytes);
-    return;
-  }
+  assertStagingUrl(url);
   const res = await fetch(url, {
     method: 'PUT',
     body: new Uint8Array(bytes),
@@ -122,9 +124,7 @@ async function putStaged(url: string, bytes: Buffer): Promise<void> {
 }
 
 async function getStaged(url: string): Promise<Buffer> {
-  if (url.startsWith('file://')) {
-    return fs.readFile(decodeURIComponent(url.slice('file://'.length)));
-  }
+  assertStagingUrl(url);
   const res = await fetch(url);
   if (!res.ok)
     throw new FilesystemError('staging_failed', `stage download failed: HTTP ${res.status}`);
@@ -174,7 +174,7 @@ export class Files {
     try {
       return await getStaged(url);
     } catch (e) {
-      if (url.startsWith('file://') || !(e instanceof FilesystemError)) throw e;
+      if (!(e instanceof FilesystemError) || e.code !== 'staging_failed') throw e;
       const { getUrl } = await this.call('presign', { stagedKey }, true);
       return getStaged(getUrl!);
     }
@@ -207,7 +207,8 @@ export class Files {
       try {
         await putStaged(putUrl!, b);
         encoded.push({ path: f.path, stagedKey: stagedKey! });
-      } catch {
+      } catch (e) {
+        if (e instanceof FilesystemError && e.code === 'invalid_url') throw e;
         const again = await this.call('presign', {}, true);
         await putStaged(again.putUrl!, b);
         encoded.push({ path: f.path, stagedKey: again.stagedKey! });
