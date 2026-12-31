@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/tink-crypto/tink-go/aead"
 	"github.com/tink-crypto/tink-go/insecurecleartextkeyset"
+	"github.com/tink-crypto/tink-go/jwt"
 	"github.com/tink-crypto/tink-go/keyset"
 	"github.com/tink-crypto/tink-go/testing/fakekms"
 )
@@ -37,7 +38,7 @@ func TestNewCloudKMSEncryptionValid(t *testing.T) {
 	assert.NoError(t, err)
 
 	// generate JWT keysets
-	privateEc256, publicEc256, _, err := generateJWTKeysetsWithClient(fakeKeyURI, client)
+	privateEc256, publicEc256, _, err := generateJWTKeysetsWithClient(fakeKeyURI, client, jwt.ES256Template())
 
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +68,7 @@ func TestEncryptDecryptCloudKMS(t *testing.T) {
 	assert.NoError(t, err)
 
 	// generate JWT keysets
-	privateEc256, publicEc256, _, err := generateJWTKeysetsWithClient(fakeKeyURI, client)
+	privateEc256, publicEc256, _, err := generateJWTKeysetsWithClient(fakeKeyURI, client, jwt.ES256Template())
 
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +102,7 @@ func TestEncryptDecryptCloudKMSStringBase64(t *testing.T) {
 	assert.NoError(t, err)
 
 	// generate JWT keysets
-	privateEc256, publicEc256, _, err := generateJWTKeysetsWithClient(fakeKeyURI, client)
+	privateEc256, publicEc256, _, err := generateJWTKeysetsWithClient(fakeKeyURI, client, jwt.ES256Template())
 
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +136,7 @@ func TestEncryptDecryptCloudKMSWithEmptyDataID(t *testing.T) {
 	assert.NoError(t, err)
 
 	// generate JWT keysets
-	privateEc256, publicEc256, _, err := generateJWTKeysetsWithClient(fakeKeyURI, client)
+	privateEc256, publicEc256, _, err := generateJWTKeysetsWithClient(fakeKeyURI, client, jwt.ES256Template())
 
 	if err != nil {
 		t.Fatal(err)

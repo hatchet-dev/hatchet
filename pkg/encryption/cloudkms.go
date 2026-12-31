@@ -9,6 +9,7 @@ import (
 	"github.com/tink-crypto/tink-go/aead"
 	"github.com/tink-crypto/tink-go/core/registry"
 	"github.com/tink-crypto/tink-go/keyset"
+	tinkpb "github.com/tink-crypto/tink-go/proto/tink_go_proto"
 	"github.com/tink-crypto/tink-go/tink"
 	"google.golang.org/api/option"
 )
@@ -31,16 +32,28 @@ func NewCloudKMSEncryption(keyUri string, credentialsJSON, privateEc256, publicE
 }
 
 func GenerateJWTKeysetsFromCloudKMS(keyUri string, credentialsJSON []byte) (privateEc256 []byte, publicEc256 []byte, publicHandle []byte, err error) {
+	return GenerateJWTKeysetsFromCloudKMSWithAlgorithm(keyUri, credentialsJSON, JWTAlgorithmES256)
+}
+
+// GenerateJWTKeysetsFromCloudKMSWithAlgorithm creates a JWT keyset pair for the given signing
+// algorithm, encrypted by the CloudKMS key, and the unencrypted public keyset.
+func GenerateJWTKeysetsFromCloudKMSWithAlgorithm(keyUri string, credentialsJSON []byte, algorithm JWTAlgorithm) (private []byte, public []byte, publicHandle []byte, err error) {
+	template, err := algorithm.template()
+
+	if err != nil {
+		return
+	}
+
 	client, err := gcpkms.NewClientWithOptions(context.Background(), keyUri, option.WithAuthCredentialsJSON(option.ServiceAccount, credentialsJSON))
 
 	if err != nil {
 		return
 	}
 
-	return generateJWTKeysetsWithClient(keyUri, client)
+	return generateJWTKeysetsWithClient(keyUri, client, template)
 }
 
-func generateJWTKeysetsWithClient(keyUri string, client registry.KMSClient) (privateEc256 []byte, publicEc256 []byte, publicHandle []byte, err error) {
+func generateJWTKeysetsWithClient(keyUri string, client registry.KMSClient, template *tinkpb.KeyTemplate) (privateEc256 []byte, publicEc256 []byte, publicHandle []byte, err error) {
 	registry.RegisterKMSClient(client)
 
 	remote, err := client.GetAEAD(keyUri)
@@ -49,7 +62,7 @@ func generateJWTKeysetsWithClient(keyUri string, client registry.KMSClient) (pri
 		return
 	}
 
-	return generateJWTKeysets(remote)
+	return generateJWTKeysets(remote, template)
 }
 
 // NewCloudKMSDataEncryption creates a GCP CloudKMS-backed encryption service for data encryption
