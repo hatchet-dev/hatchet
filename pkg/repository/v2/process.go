@@ -25,6 +25,11 @@ type ProcessRepository interface {
 
 // Tick runs f immediately and then every interval until ctx is canceled.
 func Tick(ctx context.Context, interval time.Duration, f func(context.Context)) {
+	TickOrWake(ctx, interval, nil, f)
+}
+
+// TickOrWake is Tick that also runs f when wake receives.
+func TickOrWake(ctx context.Context, interval time.Duration, wake <-chan struct{}, f func(context.Context)) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -35,6 +40,7 @@ func Tick(ctx context.Context, interval time.Duration, f func(context.Context)) 
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-wake:
 		}
 	}
 }

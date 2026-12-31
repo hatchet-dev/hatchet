@@ -30,6 +30,9 @@ const (
 
 	// TopicKindWorkflowVersionCreated fans new workflow versions out to every engine.
 	TopicKindWorkflowVersionCreated TopicKind = "workflow-version-created"
+
+	// TopicKindV2PartitionsReleased tells every v2 scheduler that there are partitions to claim.
+	TopicKindV2PartitionsReleased TopicKind = "v2-partitions-released"
 )
 
 // Fanout reports whether every subscriber of a topic of this kind gets its own
@@ -38,7 +41,7 @@ const (
 // The switch names every kind so that the exhaustive linter flags a new one.
 func (k TopicKind) Fanout() bool {
 	switch k {
-	case TopicKindTenantStream, TopicKindStreamWake, TopicKindCronRefresh, TopicKindWorkflowVersionCreated:
+	case TopicKindTenantStream, TopicKindStreamWake, TopicKindCronRefresh, TopicKindWorkflowVersionCreated, TopicKindV2PartitionsReleased:
 		return true
 	case TopicKindSchedulerPartition:
 		return false
@@ -106,6 +109,15 @@ func WorkflowVersionCreatedTopic() Topic {
 	return Topic{
 		name: "workflow_version_created_v1",
 		kind: TopicKindWorkflowVersionCreated,
+	}
+}
+
+// V2PartitionsReleasedTopic tells every v2 scheduler that another one gave up partitions. Schedulers
+// also claim on a timer, so a lost message only delays the claim.
+func V2PartitionsReleasedTopic() Topic {
+	return Topic{
+		name: "v2_partitions_released",
+		kind: TopicKindV2PartitionsReleased,
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	schedulingv2 "github.com/hatchet-dev/hatchet/pkg/scheduling/v2"
@@ -15,9 +16,10 @@ import (
 type SchedulerOpt func(*SchedulerOpts)
 
 type SchedulerOpts struct {
-	repo repov2.Repository
-	l    *zerolog.Logger
-	pool schedulingv2.PoolOpts
+	repo   repov2.Repository
+	pubsub msgqueue.PubSub
+	l      *zerolog.Logger
+	pool   schedulingv2.PoolOpts
 }
 
 func defaultSchedulerOpts() *SchedulerOpts {
@@ -32,6 +34,12 @@ func defaultSchedulerOpts() *SchedulerOpts {
 func WithRepository(r repov2.Repository) SchedulerOpt {
 	return func(opts *SchedulerOpts) {
 		opts.repo = r
+	}
+}
+
+func WithPubSub(ps msgqueue.PubSub) SchedulerOpt {
+	return func(opts *SchedulerOpts) {
+		opts.pubsub = ps
 	}
 }
 
@@ -63,12 +71,16 @@ func New(fs ...SchedulerOpt) (*Scheduler, error) {
 		return nil, fmt.Errorf("repository is required. use WithRepository")
 	}
 
+	if opts.pubsub == nil {
+		return nil, fmt.Errorf("pub/sub is required. use WithPubSub")
+	}
+
 	if opts.pool.OwnershipInterval <= 0 || opts.pool.ChunkCheckInterval <= 0 {
 		return nil, fmt.Errorf("v2 ownership and chunk check intervals must be positive")
 	}
 
 	return &Scheduler{
-		pool: schedulingv2.NewSchedulingPool(opts.repo, opts.l, opts.pool),
+		pool: schedulingv2.NewSchedulingPool(opts.repo, opts.pubsub, opts.l, opts.pool),
 		l:    opts.l,
 	}, nil
 }

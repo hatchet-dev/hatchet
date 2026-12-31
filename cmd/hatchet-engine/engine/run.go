@@ -984,6 +984,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		sv2, err := schedulerv2.New(
 			schedulerv2.WithRepository(sc.V2),
+			schedulerv2.WithPubSub(sc.PubSubV1),
 			schedulerv2.WithLogger(sc.Logger),
 			schedulerv2.WithPoolOpts(schedulingv2.PoolOpts{
 				OwnershipInterval:  sc.Runtime.V2OwnershipInterval,

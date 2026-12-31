@@ -3,6 +3,7 @@ package v2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
@@ -52,6 +54,7 @@ const finalizedRunPartitionsInterval = 15 * time.Minute
 // of v1's SchedulingPool.
 type SchedulingPool struct {
 	repo    repov2.Repository
+	pubsub  msgqueue.PubSub
 	l       *zerolog.Logger
 	opts    PoolOpts
 	process *repov2.ProcessRegistration
@@ -60,9 +63,10 @@ type SchedulingPool struct {
 	owned []repov2.Grant
 }
 
-func NewSchedulingPool(repo repov2.Repository, l *zerolog.Logger, opts PoolOpts) *SchedulingPool {
+func NewSchedulingPool(repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts) *SchedulingPool {
 	return &SchedulingPool{
 		repo:    repo,
+		pubsub:  pubsub,
 		l:       l,
 		opts:    opts,
 		process: repov2.NewProcessRegistration(repo.Processes(), sqlcv2.V2ProcessKindSCHEDULER),
@@ -85,6 +89,22 @@ func (p *SchedulingPool) Owned() []repov2.Grant {
 // Start runs the pool's background loops until ctx is canceled. The returned cleanup function stops
 // the loops, notifies ownership listeners, releases owned partitions, and deletes the process row.
 func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
+	// one buffered wake-up is enough: a claim takes whatever is free by the time it runs
+	released := make(chan struct{}, 1)
+
+	unsubscribe, err := p.pubsub.Sub(msgqueue.V2PartitionsReleasedTopic(), func(*msgqueue.Message) error {
+		select {
+		case released <- struct{}{}:
+		default:
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not subscribe to released partitions: %w", err)
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 
 	var wg sync.WaitGroup
@@ -94,7 +114,7 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 	})
 
 	wg.Go(func() {
-		repov2.Tick(ctx, p.opts.OwnershipInterval, p.reconcile)
+		repov2.TickOrWake(ctx, p.opts.OwnershipInterval, released, p.reconcile)
 	})
 
 	wg.Go(func() {
@@ -110,6 +130,13 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 		cancel()
 		wg.Wait()
 
+		// last, because it can wait on a broker that is reconnecting
+		defer func() {
+			if err := unsubscribe(); err != nil {
+				p.l.Warn().Err(err).Msg("v2 scheduler: could not unsubscribe from released partitions")
+			}
+		}()
+
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer releaseCancel()
 
@@ -119,7 +146,17 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 			return err
 		}
 
-		return p.process.Delete(releaseCtx)
+		if err := p.process.Delete(releaseCtx); err != nil {
+			return err
+		}
+
+		// after the delete: peers count this process in the fair share until its row is gone
+		select {
+		case <-p.announceReleased():
+		case <-releaseCtx.Done():
+		}
+
+		return nil
 	}, nil
 }
 
@@ -216,7 +253,31 @@ func (p *SchedulingPool) release(ctx context.Context, grants []repov2.Grant) {
 		return
 	}
 
+	p.announceReleased()
+
 	p.l.Info().Int("released", len(grants)).Msg("v2 scheduler: released partitions above fair share")
+}
+
+// announceReleased wakes the other schedulers to claim. It publishes in the background, because a
+// stalled broker can block a publish past its context and the caller may be renewing the lease. The
+// returned channel closes when the publish is done.
+func (p *SchedulingPool) announceReleased() <-chan struct{} {
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		msg := &msgqueue.Message{ID: msgqueue.MsgIDV2PartitionsReleased}
+
+		if err := p.pubsub.Pub(ctx, msgqueue.V2PartitionsReleasedTopic(), msg); err != nil {
+			p.l.Warn().Err(err).Msg("v2 scheduler: could not announce released partitions")
+		}
+	}()
+
+	return done
 }
 
 func (p *SchedulingPool) maintainChunks(ctx context.Context) {

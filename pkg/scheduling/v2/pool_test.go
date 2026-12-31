@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
 )
@@ -37,8 +38,42 @@ func newTestPool(t testing.TB, db *pgxpool.Pool, interval time.Duration) *Schedu
 	opts.OwnershipInterval = interval
 	opts.ChunkCheckInterval = time.Hour
 
-	return NewSchedulingPool(repov2.NewRepository(db, &l), &l, opts)
+	return NewSchedulingPool(repov2.NewRepository(db, &l), &memoryPubSub{}, &l, opts)
 }
+
+// memoryPubSub delivers each message to every subscriber of its topic.
+type memoryPubSub struct {
+	mu       sync.Mutex
+	handlers map[string][]msgqueue.MsgHandler
+}
+
+func (m *memoryPubSub) Pub(_ context.Context, topic msgqueue.Topic, msg *msgqueue.Message) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, handle := range m.handlers[topic.Name()] {
+		if err := handle(msg); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (m *memoryPubSub) Sub(topic msgqueue.Topic, handler msgqueue.MsgHandler) (func() error, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.handlers == nil {
+		m.handlers = make(map[string][]msgqueue.MsgHandler)
+	}
+
+	m.handlers[topic.Name()] = append(m.handlers[topic.Name()], handler)
+
+	return func() error { return nil }, nil
+}
+
+func (m *memoryPubSub) IsReady() bool { return true }
 
 func mustExec(t testing.TB, db *pgxpool.Pool, sql string, args ...any) {
 	t.Helper()
@@ -294,6 +329,55 @@ func TestPool_OwnsNoPartition_FinalizedRunPartitionsAreStillCreated(t *testing.T
 	require.NoError(t, db.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists))
 
 	assert.True(t, exists, "invariant: a scheduler creates the v2_finalized_runs day partitions whether or not it owns a scheduler partition; %s is missing", table)
+}
+
+// The pools tick once an hour, so only an announcement can make them claim within the test.
+func TestPool_ReleasedPartitions_AreClaimedWithoutWaitingForATick(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	db := startPostgres(t)
+	shared := &memoryPubSub{}
+
+	start := func() (*SchedulingPool, func() error) {
+		pool := newTestPool(t, db, time.Hour)
+		pool.pubsub = shared
+
+		stop, err := pool.Start(ctx)
+		require.NoError(t, err)
+
+		stop = sync.OnceValue(stop)
+		t.Cleanup(func() { _ = stop() })
+
+		require.Eventually(t, func() bool {
+			var registered bool
+			err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM v2_process WHERE process_id = $1)`, pool.ProcessID()).Scan(&registered)
+
+			return err == nil && registered
+		}, 10*time.Second, 10*time.Millisecond)
+
+		return pool, stop
+	}
+
+	owns := func(pool *SchedulingPool, n int) func() bool {
+		return func() bool { return len(pool.Owned()) == n }
+	}
+
+	a, stopA := start()
+	require.Eventually(t, owns(a, 64), 10*time.Second, 10*time.Millisecond)
+
+	b, _ := start()
+
+	require.Empty(t, b.Owned(), "precondition: A holds every partition")
+
+	// wake only A, the first subscriber: it claims again, finds B and releases half
+	require.NoError(t, shared.handlers[msgqueue.V2PartitionsReleasedTopic().Name()][0](nil))
+
+	require.Eventually(t, owns(b, 32), 10*time.Second, 10*time.Millisecond, "invariant: a peer claims excess partitions as soon as they are released")
+
+	require.NoError(t, stopA())
+
+	require.Eventually(t, owns(b, 64), 10*time.Second, 10*time.Millisecond, "invariant: a peer claims all partitions of a scheduler that shuts down")
 }
 
 func BenchmarkClaimTick(b *testing.B) {

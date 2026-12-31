@@ -8,8 +8,17 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
+
+type noopPubSub struct{ msgqueue.PubSub }
+
+func (noopPubSub) Pub(context.Context, msgqueue.Topic, *msgqueue.Message) error { return nil }
+
+func (noopPubSub) Sub(msgqueue.Topic, msgqueue.MsgHandler) (func() error, error) {
+	return func() error { return nil }, nil
+}
 
 func TestShutdown_DatabaseUnreachable_ReturnsNoError(t *testing.T) {
 	t.Parallel()
@@ -20,7 +29,7 @@ func TestShutdown_DatabaseUnreachable_ReturnsNoError(t *testing.T) {
 
 	l := zerolog.Nop()
 
-	s, err := New(WithRepository(repov2.NewRepository(db, &l)), WithLogger(&l))
+	s, err := New(WithRepository(repov2.NewRepository(db, &l)), WithPubSub(noopPubSub{}), WithLogger(&l))
 	require.NoError(t, err)
 
 	stop, err := s.Start()
