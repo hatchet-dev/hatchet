@@ -106,7 +106,6 @@ async function toBytes(data: FileData): Promise<Buffer> {
   return Buffer.from(data);
 }
 
-/** Staging URLs come from the provider's output and are only opened over HTTP(S). */
 function assertStagingUrl(url: string): void {
   if (!/^https?:\/\//i.test(url))
     throw new FilesystemError('invalid_url', 'staging URL must be http or https');

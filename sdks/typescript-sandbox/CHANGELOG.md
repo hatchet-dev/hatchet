@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eac
 
 ### Changed
 
-- The staging URLs a provider returns for files over 2 MiB must be `http` or `https`. `file://` staging URLs are no longer accepted: `files.read`, `files.write` and `files.writeFiles` reject any other scheme with a `FilesystemError` of code `invalid_url`, without asking the provider for another URL. Brickie's default `--store` is a local directory, so files over 2 MiB now need an object store.
+- Staging URLs must be `http` or `https`. `file://` URLs are no longer accepted and fail with a `FilesystemError` of code `invalid_url`. Brickie's default `--store` is a local directory, so files over 2 MiB now need an object store.
 
 ## [0.1.8] - 2026-12-08
 

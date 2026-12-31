@@ -81,7 +81,6 @@ test('file operations validate input and parse provider output', async () => {
 const large = new Uint8Array((2 << 20) + 1).fill(7);
 const isInvalidUrl = (e) => e instanceof FilesystemError && e.code === 'invalid_url';
 
-/** Files whose provider answers each call with the next output, and the names of the calls made. */
 function scripted(...outputs) {
   const calls = [];
   const files = new Files(async (fn) => {
@@ -114,7 +113,6 @@ test('staging URLs must be http or https', async (t) => {
   const expired = `${origin}/expired`;
 
   for (const url of [href, 'data:text/plain,a']) {
-    // A refused URL ends the call: the valid URL a renewal would return is never asked for.
     const read = scripted({ url, stagedKey: 'k' }, { getUrl: `${origin}/file` });
     await assert.rejects(read.files.read('a'), isInvalidUrl);
     assert.deepEqual(read.calls, ['$fs.read']);
