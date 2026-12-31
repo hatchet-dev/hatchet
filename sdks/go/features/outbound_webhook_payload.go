@@ -42,10 +42,11 @@ type TaskCompletedWebhookData struct {
 type TaskFailedWebhookReason string
 
 const (
-	TaskFailedWebhookReasonError                   TaskFailedWebhookReason = "error"
-	TaskFailedWebhookReasonExecutionTimedOut       TaskFailedWebhookReason = "execution-timed-out"
-	TaskFailedWebhookReasonSchedulingTimedOut      TaskFailedWebhookReason = "scheduling-timed-out"
-	TaskFailedWebhookReasonMaxReassignmentsReached TaskFailedWebhookReason = "max-reassignments-reached"
+	TaskFailedWebhookReasonError                      TaskFailedWebhookReason = "error"
+	TaskFailedWebhookReasonExecutionTimedOut          TaskFailedWebhookReason = "execution-timed-out"
+	TaskFailedWebhookReasonSchedulingTimedOut         TaskFailedWebhookReason = "scheduling-timed-out"
+	TaskFailedWebhookReasonMaxReassignmentsReached    TaskFailedWebhookReason = "max-reassignments-reached"
+	TaskFailedWebhookReasonExpressionEvaluationFailed TaskFailedWebhookReason = "expression-evaluation-failed"
 )
 
 // TaskFailedWebhookData is the data of a task-failed event.

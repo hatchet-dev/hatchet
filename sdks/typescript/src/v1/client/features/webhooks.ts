@@ -44,7 +44,12 @@ export type TaskStartedWebhookData = TaskWebhookData & {
 };
 
 export type TaskFailedWebhookData = TaskWebhookData & {
-  reason: 'error' | 'execution-timed-out' | 'scheduling-timed-out' | 'max-reassignments-reached';
+  reason:
+    | 'error'
+    | 'execution-timed-out'
+    | 'scheduling-timed-out'
+    | 'max-reassignments-reached'
+    | 'expression-evaluation-failed';
 };
 
 type WebhookPayload<EventType extends OutboundWebhookEventType, Data> = {
