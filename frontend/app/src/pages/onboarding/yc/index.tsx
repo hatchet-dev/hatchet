@@ -85,6 +85,21 @@ export default function YCOnboarding() {
     onError: async (error, organizationId) => {
       const code = ycErrorCode(error);
 
+      // No code means the response never arrived: a timeout, a dropped
+      // connection, a 5xx. The grant may well have landed, so ask rather than
+      // guess, and only report a failure if the deal really is unapplied.
+      if (!code) {
+        const latest = await queryClient
+          .fetchQuery(ycRedemptionQuery)
+          .catch(() => null);
+
+        if (latest?.redemption.status === 'APPLIED') {
+          clearYCDealPending();
+          await invalidateUniverse();
+          return;
+        }
+      }
+
       if (code === 'tenant_required') {
         // Recover against the organization this request was for, not whatever
         // the picker shows now.
@@ -142,12 +157,6 @@ export default function YCOnboarding() {
     }
 
     resumed.current = true;
-    // Drop the parameter so a reload does not apply again.
-    window.history.replaceState(
-      window.history.state,
-      '',
-      window.location.pathname,
-    );
     applyMutate(resumeOrganizationId);
   }, [applyMutate, resumeOrganizationId]);
 
@@ -370,16 +379,43 @@ export default function YCOnboarding() {
     );
   }
 
-  // Back from the card checkout, with the apply still in flight. Every state
-  // that could resolve it has been checked above, so this is the hold: the
-  // picker underneath would be momentarily wrong in both directions.
-  if (
-    resumeOrganizationId &&
-    !apply.isError &&
-    errors.length === 0 &&
-    redemption.status !== 'APPLIED'
-  ) {
+  // Back from the card checkout. Every state that could resolve the apply is
+  // checked above, so while it is in flight this holds the screen: the picker
+  // underneath reflects a half-applied deal and reads as nonsense.
+  if (resumeOrganizationId && apply.isPending) {
     return <Loading title="Applying your YC deal" />;
+  }
+
+  // The resumed apply failed. Saying so beats dropping the redeemer back on a
+  // picker that looks like nothing happened.
+  if (resumeOrganizationId && errors.length > 0) {
+    return (
+      <SetupScreen>
+        <SetupCard
+          title="We couldn't apply your deal"
+          footer={
+            <>
+              <Button
+                variant="ghost"
+                onClick={() =>
+                  void navigate({ to: appRoutes.authenticatedRoute.to })
+                }
+              >
+                Go to Hatchet
+              </Button>
+              <Button
+                onClick={() => apply.mutate(resumeOrganizationId)}
+                disabled={apply.isPending}
+              >
+                {apply.isPending ? 'Applying…' : 'Try again'}
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-muted-foreground">{errors[0]}</p>
+        </SetupCard>
+      </SetupScreen>
+    );
   }
 
   // The chosen organization has no workspace. One is required before the deal
