@@ -18,7 +18,7 @@ import { z } from 'zod';
 
 const INITIAL_ROWS = 3;
 
-// The API accepts at most 100 workspace grants per invite.
+// The API accepts at most 100 tenant grants per invite.
 const MAX_INVITE_GRANTS = 100;
 
 type InviteResult = {
@@ -28,7 +28,7 @@ type InviteResult = {
 
 // The last step of the YC onboarding: invite the team into the organization the
 // deal was applied to. Invitees join as members with admin access to the
-// organization's workspaces, which is what a founder's first teammates need.
+// organization's tenants, which is what a founder's first teammates need.
 export function InviteTeamStep({
   organizationId,
   dealTitle,
@@ -121,7 +121,7 @@ export function InviteTeamStep({
   const failed = results.filter((result) => result.error);
   const succeeded = results.filter((result) => !result.error);
 
-  // The universe is what resolves the organization and its workspaces, so
+  // The universe is what resolves the organization and its tenants, so
   // nothing interactive renders until it has loaded.
   if (!isUniverseLoaded) {
     return (

@@ -31,7 +31,7 @@ const CREATE_ORGANIZATION = 'create';
 
 // The YC deal onboarding: pick or create the organization the deal applies to,
 // apply it, and invite the team, in one pass. Creating an organization also
-// creates its first workspace, so no organization is left without one.
+// creates its first tenant, so no organization is left without one.
 export default function YCOnboarding() {
   const navigate = useNavigate();
   const { organizations: userOrganizations, invalidate: invalidateUniverse } =
@@ -46,8 +46,8 @@ export default function YCOnboarding() {
   // applied to it, and only to it: offering the picker again would let the
   // redeemer create a second organization after the first one succeeded.
   const [createdOrganizationId, setCreatedOrganizationId] = useState<string>();
-  // Set when the chosen organization has no workspace: the deal needs one, so
-  // the flow detours through workspace creation and comes back.
+  // Set when the chosen organization has no tenant: the deal needs one, so
+  // the flow detours through tenant creation and comes back.
   const [needsTenantFor, setNeedsTenantFor] = useState<string>();
   const [errors, setErrors] = useState<string[]>([]);
   // Credits are billing credit, so they only come off invoices: an
@@ -168,7 +168,7 @@ export default function YCOnboarding() {
   const eligible = organizations.filter((org) => org.isOwner && !org.hasDeal);
   const ineligible = organizations.filter((org) => !org.isOwner || org.hasDeal);
 
-  // Lands in the workspace the deal was applied to, rather than wherever the
+  // Lands in the tenant the deal was applied to, rather than wherever the
   // app root would otherwise send them.
   const finish = (organizationId?: string) => {
     dismiss.mutate();
@@ -418,7 +418,7 @@ export default function YCOnboarding() {
     );
   }
 
-  // The chosen organization has no workspace. One is required before the deal
+  // The chosen organization has no tenant. One is required before the deal
   // can be applied, so create it here and then apply.
   if (needsTenantFor) {
     return (
@@ -446,7 +446,7 @@ export default function YCOnboarding() {
       <SetupScreen>
         <SetupCard
           title={`Apply ${ycDealTitle(redemption)}`}
-          description="Your organization and workspace are ready. One step left: applying the deal to them."
+          description="Your organization and tenant are ready. One step left: applying the deal to them."
           footer={
             <Button
               onClick={() => apply.mutate(createdOrganizationId)}
@@ -479,7 +479,7 @@ export default function YCOnboarding() {
       <SetupScreen>
         <SetupCard
           title={`Set up Hatchet for ${ycDealTitle(redemption)}`}
-          description="Create your organization and first workspace. Your YC deal is applied to this organization as soon as it exists."
+          description="Create your organization and first tenant. Your YC deal is applied to this organization as soon as it exists."
           footer={
             organizations.length > 0 ? (
               <Button variant="ghost" onClick={() => setCreateMode(false)}>
@@ -609,7 +609,7 @@ function OrganizationChoice({
         {organization.activeTenants === 0 ? (
           <span className="text-muted-foreground">
             {' '}
-            — no workspace yet, you'll create one next
+            — no tenant yet, you'll create one next
           </span>
         ) : null}
       </Label>
