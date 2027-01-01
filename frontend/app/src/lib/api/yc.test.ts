@@ -1,4 +1,6 @@
 import {
+  getYCOfferLabel,
+  isAlumniOffer,
   isNoYCDeal,
   getYCCheckoutURL,
   getYCDealTitle,
@@ -28,6 +30,7 @@ function redemption(overrides: Partial<YCRedemption> = {}): YCRedemption {
     status: 'VERIFIED',
     email: 'founder@example.com',
     expiresAt: '2027-01-14T00:00:00Z',
+    offer: 'CREDITS',
     ...overrides,
   };
 }
@@ -113,5 +116,23 @@ test('getYCCheckoutURL only hands back a URL worth navigating to', () => {
   assert.equal(
     getYCCheckoutURL(apiError(409, { code: 'card_required' })),
     undefined,
+  );
+});
+
+test('the offer decides what the flow says the redeemer is getting', () => {
+  const credits = redemption();
+
+  assert.equal(isAlumniOffer(credits), false);
+  assert.equal(getYCOfferLabel(credits), 'your YC credits');
+
+  const alumni = redemption({ offer: 'ALUMNI_DISCOUNT', discountPercent: 20 });
+
+  assert.equal(isAlumniOffer(alumni), true);
+  assert.equal(getYCOfferLabel(alumni), '20% off Hatchet');
+
+  // A discount the control plane did not name still reads correctly.
+  assert.equal(
+    getYCOfferLabel(redemption({ offer: 'ALUMNI_DISCOUNT' })),
+    '20% off Hatchet',
   );
 });
