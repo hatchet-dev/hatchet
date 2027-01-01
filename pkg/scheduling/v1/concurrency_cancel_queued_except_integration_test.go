@@ -4,12 +4,19 @@ package v1_test
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/hatchet-dev/hatchet/pkg/config/database"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
+	repo "github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
 // countConcurrencySlots returns the number of filled (running) and unfilled (still-queued)
@@ -79,4 +86,211 @@ func TestConcurrency_CancelQueuedExcept_StandaloneKeepsOnlyMaxRuns(t *testing.T)
 			})
 		})
 	}
+}
+
+// TestConcurrency_CancelQueuedChainSeesOnlyRunsThatReachedIt pins the chain rule behind
+// a serial limit followed by CANCEL_QUEUED_EXCEPT_*: a strategy only ranks slots that
+// have reached it. Runs still queued at an earlier limit are not cancelled, so with
+// maxRuns 1 on both entries, runs A, B, and C for the same key all execute. A
+// cancel-queued strategy with no earlier entry keeps only one queued survivor.
+func TestConcurrency_CancelQueuedChainSeesOnlyRunsThatReachedIt(t *testing.T) {
+	const numTasks = 3
+
+	cases := []struct {
+		name     string
+		strategy string
+	}{
+		{"except_newest", "CANCEL_QUEUED_EXCEPT_NEWEST"},
+		{"except_oldest", "CANCEL_QUEUED_EXCEPT_OLDEST"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runWithDatabase(t, func(conf *database.Layer) error {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				requireSchedulerSchema(t, ctx, conf)
+
+				gate, cancelStrat := setupCancelQueuedChain(t, ctx, conf, "cqe-chain-"+tc.name, tc.strategy)
+				insertChainedConcurrencyTasks(t, ctx, conf, gate, cancelStrat, numTasks)
+
+				admitted := make(map[int64]struct{}, numTasks)
+				for step := 0; step < numTasks; step++ {
+					upstream, err := gate.concurrencyRepo.RunConcurrencyStrategy(ctx, gate.tenantId, gate.strategy)
+					require.NoError(t, err)
+					require.Empty(t, upstream.Cancelled, "the earlier limit must not cancel queued runs")
+					require.Len(t, upstream.NextConcurrencyStrategies, 1, "maxRuns 1 admits one run to the next limit")
+					require.Empty(t, upstream.Queued)
+
+					if step == 0 {
+						upstreamQueued, downstreamSlots := countChainSlots(t, ctx, conf, gate.strategy.ID, cancelStrat.ID)
+						require.Equal(t, numTasks-1, upstreamQueued, "runs still waiting on the earlier limit")
+						require.Equal(t, 1, downstreamSlots, "only the admitted run has reached the cancel-queued limit")
+					}
+
+					downstream, err := gate.concurrencyRepo.RunConcurrencyStrategy(ctx, gate.tenantId, cancelStrat)
+					require.NoError(t, err)
+					require.Empty(t, downstream.Cancelled, "cancel-queued cannot see runs still queued at the earlier limit")
+					require.Len(t, downstream.Queued, 1)
+					require.Empty(t, downstream.NextConcurrencyStrategies)
+
+					taskID := filledConcurrencyTaskID(t, ctx, conf, cancelStrat.ID)
+					_, seen := admitted[taskID]
+					require.False(t, seen, "each admitted run is a different task")
+					admitted[taskID] = struct{}{}
+
+					releaseConcurrencySlots(t, ctx, conf, taskID)
+				}
+
+				require.Len(t, admitted, numTasks, "every queued run eventually executes")
+
+				return nil
+			})
+		})
+	}
+}
+
+func setupCancelQueuedChain(
+	t *testing.T,
+	ctx context.Context,
+	conf *database.Layer,
+	name string,
+	cancelStrategy string,
+) (*concurrencyTestSetup, *sqlcv1.V1StepConcurrency) {
+	t.Helper()
+
+	r := conf.V1
+	queries := sqlcv1.New()
+
+	tenantId := uuid.New()
+	_, err := r.Tenant().CreateTenant(ctx, &repo.CreateTenantOpts{
+		ID:   &tenantId,
+		Name: name,
+		Slug: fmt.Sprintf("%s-%s", name, tenantId.String()),
+	})
+	require.NoError(t, err)
+
+	desc := "cancel-queued chain"
+	groupRR := "GROUP_ROUND_ROBIN"
+	var maxRuns int32 = 1
+
+	wfVersion, err := r.Workflows().PutWorkflowVersion(ctx, tenantId, &repo.CreateWorkflowVersionOpts{
+		Name:        name,
+		Description: &desc,
+		Tasks: []repo.CreateStepOpts{
+			{
+				ReadableId: "my-task",
+				Action:     "test:run",
+				Concurrency: []repo.CreateConcurrencyOpts{
+					{
+						MaxRuns:       &maxRuns,
+						LimitStrategy: &groupRR,
+						Expression:    "input.resource",
+					},
+					{
+						MaxRuns:       &maxRuns,
+						LimitStrategy: &cancelStrategy,
+						Expression:    "input.resource",
+					},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	strategies, err := queries.ListActiveConcurrencyStrategies(ctx, conf.Pool, tenantId)
+	require.NoError(t, err)
+	require.Len(t, strategies, 2)
+
+	sort.Slice(strategies, func(i, j int) bool {
+		return strategies[i].ID < strategies[j].ID
+	})
+
+	gate := strategies[0]
+	cancelStrat := strategies[1]
+	require.Equal(t, enums.V1ConcurrencyStrategyGROUPROUNDROBIN, gate.Strategy)
+	require.Equal(t, cancelStrategy, string(cancelStrat.Strategy))
+	require.False(t, gate.ParentStrategyID.Valid, "step-level chain entries have no workflow parent")
+	require.False(t, cancelStrat.ParentStrategyID.Valid)
+
+	return &concurrencyTestSetup{
+		tenantId:          tenantId,
+		strategy:          gate,
+		concurrencyRepo:   r.Scheduler().Concurrency(),
+		workflowId:        wfVersion.WorkflowVersion.WorkflowId,
+		workflowVersionId: wfVersion.WorkflowVersion.ID,
+	}, cancelStrat
+}
+
+func insertChainedConcurrencyTasks(
+	t *testing.T,
+	ctx context.Context,
+	conf *database.Layer,
+	gate *concurrencyTestSetup,
+	cancelStrat *sqlcv1.V1StepConcurrency,
+	numTasks int,
+) {
+	t.Helper()
+
+	queries := sqlcv1.New()
+	taskParams := newCreateTasksParams(numTasks)
+	for i := 0; i < numTasks; i++ {
+		taskParams.Tenantids[i] = gate.tenantId
+		taskParams.Queues[i] = "default"
+		taskParams.Actionids[i] = "test:run"
+		taskParams.Stepids[i] = gate.strategy.StepID
+		taskParams.Stepreadableids[i] = "my-task"
+		taskParams.Workflowids[i] = gate.workflowId
+		taskParams.Scheduletimeouts[i] = "5m"
+		taskParams.Priorities[i] = 1
+		taskParams.Stickies[i] = string(sqlcv1.V1StickyStrategyNONE)
+		taskParams.Externalids[i] = uuid.New()
+		taskParams.Displaynames[i] = fmt.Sprintf("task-%d", i)
+		taskParams.Additionalmetadatas[i] = []byte(`{}`)
+		taskParams.InitialStates[i] = string(sqlcv1.V1TaskInitialStateQUEUED)
+		taskParams.Concurrencyparentstrategyids[i] = []pgtype.Int8{gate.strategy.ParentStrategyID, cancelStrat.ParentStrategyID}
+		taskParams.ConcurrencyStrategyIds[i] = []int64{gate.strategy.ID, cancelStrat.ID}
+		taskParams.ConcurrencyKeys[i] = []string{"resource", "resource"}
+		taskParams.WorkflowVersionIds[i] = gate.workflowVersionId
+		taskParams.WorkflowRunIds[i] = uuid.New()
+		taskParams.IsDagOrchestrators[i] = false
+	}
+
+	tasks, err := queries.CreateTasks(ctx, conf.Pool, taskParams)
+	require.NoError(t, err)
+	require.Len(t, tasks, numTasks)
+}
+
+func countChainSlots(t *testing.T, ctx context.Context, conf *database.Layer, upstreamID, downstreamID int64) (upstreamQueued, downstream int) {
+	t.Helper()
+
+	err := conf.Pool.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*) FROM v1_concurrency_slot WHERE strategy_id = $1 AND NOT is_filled),
+			(SELECT count(*) FROM v1_concurrency_slot WHERE strategy_id = $2)
+	`, upstreamID, downstreamID).Scan(&upstreamQueued, &downstream)
+	require.NoError(t, err)
+
+	return upstreamQueued, downstream
+}
+
+func filledConcurrencyTaskID(t *testing.T, ctx context.Context, conf *database.Layer, strategyID int64) int64 {
+	t.Helper()
+
+	var taskID int64
+	err := conf.Pool.QueryRow(ctx, `
+		SELECT task_id
+		FROM v1_concurrency_slot
+		WHERE strategy_id = $1 AND is_filled
+	`, strategyID).Scan(&taskID)
+	require.NoError(t, err)
+
+	return taskID
+}
+
+func releaseConcurrencySlots(t *testing.T, ctx context.Context, conf *database.Layer, taskID int64) {
+	t.Helper()
+
+	_, err := conf.Pool.Exec(ctx, `DELETE FROM v1_concurrency_slot WHERE task_id = $1`, taskID)
+	require.NoError(t, err)
 }

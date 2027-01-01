@@ -338,7 +338,14 @@ All of the strategies above are scoped to a single workflow, but you can also sh
 
 If you edit a shared concurrency strategy, it will edit in-place on the next worker deployment and re-registration of the workflow.
 
-Shared strategies can be mixed freely with inline (workflow-scoped) entries on the same task: the position in the concurrency list is the chain order, so a shared entry may come before or after an inline one, and every limit in the chain applies at once.
+Shared strategies can be mixed freely with inline (workflow-scoped) entries on the same task. The position in the concurrency list is the chain order, so a shared entry may come before or after an inline one. A run starts only after every earlier limit has admitted it. Each limit evaluates only the runs that have reached that entry, so a later strategy cannot cancel a run that is still queued at an earlier limit.
+
+With `max_runs` of 1, hold run A and queue B, then C, for the same key:
+
+- A shared `GROUP_ROUND_ROBIN` limit followed by `CANCEL_QUEUED_EXCEPT_NEWEST` or `CANCEL_QUEUED_EXCEPT_OLDEST` keeps B and C queued at the shared limit while A runs. The cancel-queued limit never sees both of them, so A, B, and C all run.
+- The same cancel-queued limit with no earlier entry sees B and C together. `CANCEL_QUEUED_EXCEPT_NEWEST` runs A and C. `CANCEL_QUEUED_EXCEPT_OLDEST` runs A and B.
+
+Put the cancel-queued entry first when it should choose among every queued run for the key, including runs that are still waiting on a later shared limit.
 
 <Callout type="warning">
   When multiple workflows chain the same shared strategies, they must order
