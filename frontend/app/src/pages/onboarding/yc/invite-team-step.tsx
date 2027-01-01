@@ -48,13 +48,14 @@ type InviteResult = {
 export function InviteTeamStep({
   organizationId,
   dealTitle,
-  creditsApplied,
+  applied,
   onFinish,
 }: {
   organizationId: string;
   dealTitle: string;
-  // The credit the deal granted, already formatted, when there is one.
-  creditsApplied?: string;
+  // What the deal gave them, already phrased: "$12,000 in credits", or the
+  // alumni discount. Absent when the deal granted nothing we can name.
+  applied?: string;
   onFinish: () => void;
 }) {
   const orgApi = useOrganizationApi();
@@ -199,14 +200,14 @@ export function InviteTeamStep({
       <SetupScreen>
         <SetupCard
           title="You're all set"
-          description={`${creditsApplied ? `${creditsApplied} in credits is` : `${dealTitle} is`} active on ${organization?.name ?? 'your organization'}, and ${invitedCount === 1 ? 'one invite is' : `${invitedCount} invites are`} on the way.`}
+          description={`${applied ?? dealTitle} is active on ${organization?.name ?? 'your organization'}, and ${invitedCount === 1 ? 'one invite is' : `${invitedCount} invites are`} on the way.`}
           footer={<Button onClick={onFinish}>Go to Hatchet</Button>}
         >
           <Alert>
             <AlertDescription>
-              {creditsApplied
-                ? `${creditsApplied} sits on this organization's billing and is drawn down before you are charged. `
-                : 'Your YC credits sit on this organization’s billing. '}
+              {applied
+                ? `${applied} sits on this organization's billing. `
+                : 'Your YC deal sits on this organization’s billing. '}
               You can invite more teammates any time from organization settings.
             </AlertDescription>
           </Alert>
@@ -219,7 +220,7 @@ export function InviteTeamStep({
     <SetupScreen>
       <SetupCard
         title="Invite your team"
-        description={`${creditsApplied ? `${creditsApplied} in credits is` : `${dealTitle} is`} active on ${organization?.name ?? 'your organization'}. Invite the teammates who will build on Hatchet with you.`}
+        description={`${applied ?? dealTitle} is active on ${organization?.name ?? 'your organization'}. Invite the teammates who will build on Hatchet with you.`}
         footer={
           <>
             <Button variant="ghost" onClick={onFinish}>

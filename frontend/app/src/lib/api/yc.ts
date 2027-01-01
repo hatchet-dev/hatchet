@@ -30,7 +30,28 @@ export type YCRedemption = {
   appliedAt?: string;
   // What the deal granted, once applied, in cents.
   creditCents?: number;
+  // Which deal this is. A company from a batch outside the current window is
+  // offered the alumni discount instead of the credits.
+  offer: YCOffer;
+  // What the alumni discount takes off, when that is the offer.
+  discountPercent?: number;
 };
+
+export type YCOffer = 'CREDITS' | 'ALUMNI_DISCOUNT';
+
+// What the redeemer is getting, named the way the flow says it.
+export function getYCOfferLabel(redemption: YCRedemption): string {
+  if (redemption.offer === 'ALUMNI_DISCOUNT') {
+    return `${redemption.discountPercent ?? 20}% off Hatchet`;
+  }
+
+  return 'your YC credits';
+}
+
+// Whether this redemption is the alumni offer rather than the full deal.
+export function isAlumniOffer(redemption: YCRedemption): boolean {
+  return redemption.offer === 'ALUMNI_DISCOUNT';
+}
 
 export type YCOrganizationOption = {
   id: string;
@@ -74,6 +95,7 @@ export type YCErrorCode =
   | 'stale_deal'
   | 'card_required'
   | 'credits_exist'
+  | 'alumni_manual'
   | 'grant_failed';
 
 const YC_ERROR_CODES = [
@@ -92,6 +114,7 @@ const YC_ERROR_CODES = [
   'stale_deal',
   'card_required',
   'credits_exist',
+  'alumni_manual',
   'grant_failed',
 ] as const satisfies readonly YCErrorCode[];
 

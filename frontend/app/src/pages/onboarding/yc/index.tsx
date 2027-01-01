@@ -9,6 +9,8 @@ import { RadioGroup, RadioGroupItem } from '@/components/v1/ui/radio-group';
 import { TenantStatusType } from '@/lib/api/generated/control-plane/data-contracts';
 import {
   formatCredits,
+  getYCOfferLabel,
+  isAlumniOffer,
   useYCDealApi,
   getYCCheckoutURL,
   getYCDealTitle,
@@ -17,7 +19,11 @@ import {
   ycRedemptionQuery,
   ycRedemptionQueryKey,
 } from '@/lib/api/yc';
-import type { YCOnboarding, YCOrganizationOption } from '@/lib/api/yc';
+import type {
+  YCOnboarding,
+  YCOrganizationOption,
+  YCRedemption,
+} from '@/lib/api/yc';
 import {
   clearYCDealPending,
   isResumableYCCheckout,
@@ -31,6 +37,18 @@ import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 
 const CREATE_ORGANIZATION = 'create';
+
+// What the deal gave this organization, phrased for the screens that report
+// it: the credit amount once it is known, or the alumni discount.
+function appliedSummary(redemption: YCRedemption): string | undefined {
+  if (isAlumniOffer(redemption)) {
+    return getYCOfferLabel(redemption);
+  }
+
+  return redemption.creditCents
+    ? `${formatCredits(redemption.creditCents)} in credits`
+    : undefined;
+}
 
 // Organizations whose post-checkout apply has already been fired. This lives
 // outside the component on purpose: a remount (StrictMode does one in
@@ -324,11 +342,7 @@ export default function YCOnboarding() {
       <InviteTeamStep
         organizationId={organizationId}
         dealTitle={getYCDealTitle(redemption)}
-        creditsApplied={
-          redemption.creditCents
-            ? formatCredits(redemption.creditCents)
-            : undefined
-        }
+        applied={appliedSummary(redemption)}
         onFinish={() => finish(organizationId)}
       />
     );
@@ -475,7 +489,9 @@ export default function YCOnboarding() {
           ) : (
             <Alert>
               <AlertDescription>
-                Your YC credits apply to this organization's billing.
+                {isAlumniOffer(redemption)
+                  ? `Your ${getYCOfferLabel(redemption)} applies to this organization's billing.`
+                  : "Your YC credits apply to this organization's billing."}
               </AlertDescription>
             </Alert>
           )}
