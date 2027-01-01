@@ -169,10 +169,10 @@ func generateLocalMasterKey() ([]byte, *keyset.Handle, error) {
 // generateJWTKeysets creates the keysets for JWT signing and verification encrypted with the
 // masterKey. The masterKey can be from a remote KMS service or a local keyset.
 func generateJWTKeysets(masterKey tink.AEAD) (privateEc256 []byte, publicEc256 []byte, insecurePublicHandleEc256 []byte, err error) {
-	privateHandle, err := keyset.NewHandle(jwt.ES256Template())
+	privateHandle, err := keyset.NewHandle(jwt.ES384Template())
 
 	if err != nil {
-		err = fmt.Errorf("failed to create new keyset handle with ES256 template: %w", err)
+		err = fmt.Errorf("failed to create new keyset handle with ES384 template: %w", err)
 		return
 	}
 

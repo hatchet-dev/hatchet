@@ -35,7 +35,7 @@ type jwtManagerImpl struct {
 	encryption encryption.EncryptionService
 	opts       *TokenOpts
 	tokenRepo  v1.APITokenRepository
-	verifier   jwt.Verifier
+	verifier   *cachingVerifier
 }
 
 func NewJWTManager(encryptionSvc encryption.EncryptionService, tokenRepo v1.APITokenRepository, opts *TokenOpts) (JWTManager, error) {
@@ -45,11 +45,17 @@ func NewJWTManager(encryptionSvc encryption.EncryptionService, tokenRepo v1.APIT
 		return nil, fmt.Errorf("failed to create JWT Verifier: %v", err)
 	}
 
+	tokenVerifier, err := newCachingVerifier(verifier)
+
+	if err != nil {
+		return nil, err
+	}
+
 	return &jwtManagerImpl{
 		encryption: encryptionSvc,
 		opts:       opts,
 		tokenRepo:  tokenRepo,
-		verifier:   verifier,
+		verifier:   tokenVerifier,
 	}, nil
 }
 

@@ -110,13 +110,13 @@ func runCreateLocalKeysets() error {
 		fmt.Println("Master Key Bytes:")
 		fmt.Println(string(masterKeyBytes))
 
-		fmt.Println("Private EC256 Keyset:")
+		fmt.Println("Private JWT Keyset:")
 		fmt.Println(string(privateEc256))
 
-		fmt.Println("Public EC256 Keyset:")
+		fmt.Println("Public JWT Keyset:")
 		fmt.Println(string(publicEc256))
 
-		fmt.Println("Insecure Public Handle EC256 Keyset:")
+		fmt.Println("Insecure Public Handle JWT Keyset:")
 		fmt.Println(string(insecurePublicHandleEc256))
 	}
 
@@ -164,13 +164,13 @@ func runCreateCloudKMSJWTKeyset() error {
 			return err
 		}
 	} else {
-		fmt.Println("Private EC256 Keyset:")
+		fmt.Println("Private JWT Keyset:")
 		fmt.Println(string(privateEc256))
 
-		fmt.Println("Public EC256 Keyset:")
+		fmt.Println("Public JWT Keyset:")
 		fmt.Println(string(publicEc256))
 
-		fmt.Println("Insecure Public Handle EC256 Keyset:")
+		fmt.Println("Insecure Public Handle JWT Keyset:")
 		fmt.Println(string(insecurePublicHandleEc256))
 	}
 
