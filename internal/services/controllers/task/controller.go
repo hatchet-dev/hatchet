@@ -1308,7 +1308,12 @@ func (tc *TasksControllerImpl) sendTaskCancellationsToDispatcher(ctx context.Con
 
 	for _, task := range releasedTasks {
 		workerId := task.WorkerId
-		dispatcherId := workerIdToDispatcherId[workerId]
+		dispatcherId, ok := workerIdToDispatcherId[workerId]
+
+		if !ok {
+			// never assigned, or its worker has no dispatcher: nothing to signal
+			continue
+		}
 
 		dispatcherIdsToPayloads[dispatcherId] = append(dispatcherIdsToPayloads[dispatcherId], task)
 	}
