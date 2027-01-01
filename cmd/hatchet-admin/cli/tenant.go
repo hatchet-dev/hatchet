@@ -25,8 +25,8 @@ var tenantOptInV2Cmd = &cobra.Command{
 	Long: `opt-in-v2 moves a tenant to the v2 engine by setting "Tenant"."v2OptedInAt".
 
 A running engine picks this up when its tenant cache expires (5 seconds by default), without a
-restart. The v2 handlers aren't implemented yet, so the tenant's gRPC calls then fail with
-Unimplemented.`,
+restart. The v2 engine only registers workflows so far; the tenant's other gRPC calls then fail
+with Unimplemented.`,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := runOptInV2(loader.NewConfigLoader(configDirectory), optInTenantIdStr); err != nil {
 			log.Printf("Fatal: could not opt the tenant into v2: %v", err)

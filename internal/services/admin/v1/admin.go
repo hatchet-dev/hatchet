@@ -14,6 +14,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/validator"
 
 	"github.com/rs/zerolog"
@@ -50,6 +51,7 @@ type AdminServiceOpt func(*AdminServiceOpts)
 
 type AdminServiceOpts struct {
 	repo      v1.Repository
+	repov2    repov2.Repository
 	mq        msgqueue.MessageQueue
 	pubsub    msgqueue.PubSub
 	v         validator.Validator
@@ -83,6 +85,12 @@ func defaultAdminServiceOpts() *AdminServiceOpts {
 func WithRepository(r v1.Repository) AdminServiceOpt {
 	return func(opts *AdminServiceOpts) {
 		opts.repo = r
+	}
+}
+
+func WithRepositoryV2(r repov2.Repository) AdminServiceOpt {
+	return func(opts *AdminServiceOpts) {
+		opts.repov2 = r
 	}
 }
 
@@ -169,6 +177,10 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		return nil, fmt.Errorf("repository is required. use WithRepository")
 	}
 
+	if opts.repov2 == nil {
+		return nil, fmt.Errorf("repository v2 is required. use WithRepositoryV2")
+	}
+
 	if opts.mq == nil {
 		return nil, fmt.Errorf("task queue is required. use WithMessageQueue")
 	}
@@ -198,7 +210,7 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		tw:                    tw,
 		pubBuffer:             pubBuffer,
 		maxInternalRetryCount: opts.maxInternalRetryCount,
-		v2:                    &adminv2.AdminService{},
+		v2:                    adminv2.NewAdminService(opts.repov2),
 	}, nil
 }
 

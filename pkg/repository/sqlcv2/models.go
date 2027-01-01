@@ -2908,6 +2908,7 @@ type V2TaskVersion struct {
 	UpdatedAt                pgtype.Timestamptz                           `json:"updated_at"`
 	DeletedAt                pgtype.Timestamptz                           `json:"deleted_at"`
 	MaxReassignments         pgtype.Int4                                  `json:"max_reassignments"`
+	RequiresAuth             bool                                         `json:"requires_auth"`
 }
 
 type V2TaskVersionConcurrency struct {

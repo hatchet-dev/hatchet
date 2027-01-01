@@ -978,6 +978,9 @@ CREATE TABLE v2_task_version (
     -- how many times the task may be taken off a worker that died, NULL for the server's limit
     max_reassignments           integer,
 
+    -- a sandbox can only trigger definitions that set this
+    requires_auth               boolean                  NOT NULL DEFAULT false,
+
     CONSTRAINT v2_task_version_pkey PRIMARY KEY (id),
     CONSTRAINT v2_task_version_batch_check CHECK (
         batch_max_size IS NOT NULL
