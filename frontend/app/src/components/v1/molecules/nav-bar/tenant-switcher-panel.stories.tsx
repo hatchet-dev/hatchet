@@ -4,17 +4,16 @@ import type {
 } from './tenant-switcher-panel';
 import { TenantSwitcherPanel } from './tenant-switcher-panel';
 import { TenantVersion } from '@/lib/api';
-import { ShardCodename } from '@/lib/api/generated/control-plane/data-contracts';
 import { PlusIcon } from '@heroicons/react/24/outline';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { detectPlatform } from '@tanstack/react-hotkeys';
 import { expect, fn, spyOn, userEvent, waitFor, within } from 'storybook/test';
 
-const shardCodenames: Record<string, ShardCodename | undefined> = {
-  'aws:us-west-2': ShardCodename.Cedar,
-  'aws:us-east-1': ShardCodename.Spruce,
-  'aws:eu-west-1': ShardCodename.Oak,
-  'aws:eu-central-1': ShardCodename.Eucalyptus,
+const shardCodenames: Record<string, string | undefined> = {
+  'aws:us-west-2': 'Cedar',
+  'aws:us-east-1': 'Spruce',
+  'aws:eu-west-1': 'Oak',
+  'aws:eu-central-1': 'Eucalyptus',
 };
 
 const tenant = (slug: string, region: string, name = slug): SwitcherTenant => ({

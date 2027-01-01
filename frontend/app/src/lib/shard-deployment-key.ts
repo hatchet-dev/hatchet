@@ -1,7 +1,4 @@
-import type {
-  OrganizationAvailableShard,
-  ShardCodename,
-} from '@/lib/api/generated/control-plane/data-contracts';
+import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
 
 /**
  * Builds the compact API selector used when creating tenants.
@@ -54,7 +51,7 @@ export function tenantDeploymentRegion(
 export function formatShardDeploymentKey(
   region: string | undefined,
   installationName?: string,
-  shardCodename?: ShardCodename,
+  shardCodename?: string,
 ): string | undefined {
   if (!region) {
     return undefined;

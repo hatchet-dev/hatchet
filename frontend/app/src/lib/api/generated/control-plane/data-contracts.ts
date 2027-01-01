@@ -96,14 +96,6 @@ export enum ManagementTokenDuration {
   Value90D = "90D",
 }
 
-export enum ShardCodename {
-  Cedar = "Cedar",
-  Spruce = "Spruce",
-  Birch = "Birch",
-  Oak = "Oak",
-  Eucalyptus = "Eucalyptus",
-}
-
 export enum TenantStatusType {
   ACTIVE = "ACTIVE",
   ARCHIVED = "ARCHIVED",
@@ -384,7 +376,7 @@ export interface OrganizationTenant {
   /** Display name of the bound self-hosted installation. Use region for tenant placement. */
   shardName?: string;
   /** Codename of this tenant's shard. Only set for shared shards, in the list of the user's organizations. */
-  shardCodename?: ShardCodename;
+  shardCodename?: string;
   /** Tags applied to this tenant that control which org members can access it */
   tags?: string[];
 }

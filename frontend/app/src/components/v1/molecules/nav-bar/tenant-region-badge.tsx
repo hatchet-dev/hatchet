@@ -1,5 +1,4 @@
 import { Badge } from '@/components/v1/ui/badge';
-import type { ShardCodename } from '@/lib/api/generated/control-plane/data-contracts';
 import { formatShardDeploymentKey } from '@/lib/shard-deployment-key';
 import { cn } from '@/lib/utils';
 
@@ -11,7 +10,7 @@ export function TenantRegionBadge({
 }: {
   region: string | undefined;
   shardName?: string;
-  shardCodename?: ShardCodename;
+  shardCodename?: string;
   className?: string;
 }) {
   const label = formatShardDeploymentKey(region, shardName, shardCodename);

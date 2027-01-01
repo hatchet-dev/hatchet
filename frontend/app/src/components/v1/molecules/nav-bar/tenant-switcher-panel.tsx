@@ -21,7 +21,6 @@ import {
 } from '@/components/v1/ui/dropdown-menu';
 import { Spinner } from '@/components/v1/ui/loading';
 import type { Tenant } from '@/lib/api';
-import type { ShardCodename } from '@/lib/api/generated/control-plane/data-contracts';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatShardDeploymentKey } from '@/lib/shard-deployment-key';
 import { cn } from '@/lib/utils';
@@ -48,7 +47,7 @@ const MAX_EXPANDED_ORGANIZATIONS = 5;
 
 const isMac = detectPlatform() === 'mac';
 
-export type SwitcherTenant = Tenant & { shardCodename?: ShardCodename };
+export type SwitcherTenant = Tenant & { shardCodename?: string };
 
 export type SwitcherOrganization = {
   id: string;
