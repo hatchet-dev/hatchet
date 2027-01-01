@@ -46,10 +46,12 @@ export function tenantDeploymentRegion(
 /**
  * Human-readable label for a compact deployment target or tenant `region` string.
  * Unnamed: `aws:us-west-2` -> `us-west-2`. Named: `aws:us-west-2:west` -> `us-west-2 / west`.
+ * Shared shard: `aws:us-west-2` -> `us-west-2 / cedar`.
  */
 export function formatShardDeploymentKey(
   region: string | undefined,
   installationName?: string,
+  shardCodename?: string,
 ): string | undefined {
   if (!region) {
     return undefined;
@@ -67,7 +69,9 @@ export function formatShardDeploymentKey(
     return `${cloudRegion} / ${shardName}`;
   }
   if (parts.length === 2) {
-    return parts[1];
+    return shardCodename
+      ? `${parts[1]} / ${shardCodename.toLowerCase()}`
+      : parts[1];
   }
   return region;
 }

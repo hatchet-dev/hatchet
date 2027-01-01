@@ -5,13 +5,15 @@ import { cn } from '@/lib/utils';
 export function TenantRegionBadge({
   region,
   shardName,
+  shardCodename,
   className,
 }: {
   region: string | undefined;
   shardName?: string;
+  shardCodename?: string;
   className?: string;
 }) {
-  const label = formatShardDeploymentKey(region, shardName);
+  const label = formatShardDeploymentKey(region, shardName, shardCodename);
   if (!label) {
     return null;
   }
@@ -23,7 +25,7 @@ export function TenantRegionBadge({
         'max-w-[9rem] shrink-0 px-1.5 py-0 text-[10px] font-normal',
         className,
       )}
-      title={shardName ?? region}
+      title={shardName ?? (shardCodename ? label : region)}
     >
       {/* Badge is a flex container, so the ellipsis needs its own element. */}
       <span className="truncate">{label}</span>

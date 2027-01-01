@@ -176,6 +176,11 @@ export interface APIControlPlaneMetadata {
    * @example false
    */
   billingMaintenanceMode?: boolean;
+  /**
+   * the public status page for this instance
+   * @example "https://status.hatchet.run"
+   */
+  statusPageUrl?: string;
 }
 
 import type { APIMetaAuth } from '@/lib/api/generated/data-contracts';
@@ -370,6 +375,8 @@ export interface OrganizationTenant {
   region?: ShardRegionKey;
   /** Display name of the bound self-hosted installation. Use region for tenant placement. */
   shardName?: string;
+  /** Codename of this tenant's shard. Only set for shared shards, in the list of the user's organizations. */
+  shardCodename?: string;
   /** Tags applied to this tenant that control which org members can access it */
   tags?: string[];
 }
@@ -629,6 +636,7 @@ export interface UserIncident {
    * @format date-time
    */
   updatedAt: string;
+  /** The incident's own page on the status page */
   statusPageUrl: string;
 }
 

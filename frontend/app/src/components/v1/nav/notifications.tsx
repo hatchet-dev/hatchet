@@ -223,7 +223,7 @@ export function NotificationsMenu({
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  View status page
+                  View incident
                 </a>
               </Button>
             </DialogFooter>

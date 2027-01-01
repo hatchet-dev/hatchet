@@ -125,17 +125,37 @@ const TenantApiUrl: React.FC = () => {
 
 const TenantRegion: React.FC = () => {
   const { tenant } = useTenantDetails();
+  const { controlPlaneMeta } = useControlPlane();
+  const { getOrganizationForTenant } = useOrganizations();
 
   if (!tenant?.region) {
     return null;
   }
+
+  const shardCodename = getOrganizationForTenant(
+    tenant.metadata.id,
+  )?.tenants.find((t) => t.id === tenant.metadata.id)?.shardCodename;
+  const statusPageUrl = controlPlaneMeta?.statusPageUrl;
 
   return (
     <SettingRow
       label="Region"
       description="The control-plane region this tenant is deployed to."
     >
-      <ReadOnlyValue value={tenant.region} />
+      <ReadOnlyValue
+        value={
+          shardCodename
+            ? `${tenant.region} / ${shardCodename.toLowerCase()}`
+            : tenant.region
+        }
+      />
+      {shardCodename && statusPageUrl && (
+        <Button asChild variant="outline" size="sm">
+          <a href={statusPageUrl} target="_blank" rel="noopener noreferrer">
+            View status page
+          </a>
+        </Button>
+      )}
     </SettingRow>
   );
 };
