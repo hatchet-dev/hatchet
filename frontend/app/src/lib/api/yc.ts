@@ -106,18 +106,47 @@ function ycErrorBody(error: unknown) {
   return parsed.success ? parsed.data : undefined;
 }
 
-export function ycErrorCode(error: unknown): YCErrorCode | undefined {
+export function getYCErrorCode(error: unknown): YCErrorCode | undefined {
   const code = ycErrorBody(error)?.code;
 
   return YC_ERROR_CODES.find((known) => known === code);
 }
 
-export function ycErrorMessage(error: unknown): string | undefined {
+export function getYCErrorMessage(error: unknown): string | undefined {
   return ycErrorBody(error)?.message;
 }
 
-export function ycCheckoutURL(error: unknown): string | undefined {
-  return ycErrorBody(error)?.checkoutUrl;
+// The checkout the control plane hands back with card_required, which the
+// flow navigates to. Anything that is not an https URL (or a loopback one, for
+// a local stack) is dropped rather than assigned: a javascript: string from a
+// proxy or a mangled response would otherwise run in the signed-in origin.
+export function getYCCheckoutURL(error: unknown): string | undefined {
+  const raw = ycErrorBody(error)?.checkoutUrl;
+
+  if (!raw) {
+    return undefined;
+  }
+
+  let url: URL;
+
+  try {
+    // Absolute only: a checkout lives on the billing provider, so anything
+    // that does not parse on its own is not one.
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+
+  const loopback =
+    url.hostname === 'localhost' ||
+    url.hostname === '127.0.0.1' ||
+    url.hostname === '[::1]';
+
+  if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) {
+    return url.toString();
+  }
+
+  return undefined;
 }
 
 // Credits are granted in cents and shown whole: the amounts are round.
@@ -200,7 +229,7 @@ export function useYCDealApi() {
   );
 }
 
-export function ycDealTitle(redemption: YCRedemption): string {
+export function getYCDealTitle(redemption: YCRedemption): string {
   if (redemption.companyName && redemption.companyBatch) {
     return `${redemption.companyName} (${redemption.companyBatch})`;
   }

@@ -7,6 +7,13 @@ import { config } from '@/config';
 // resuming by itself.
 const KEY = 'ycDealPending';
 
+// The organization a card checkout was started for. Coming back from that
+// checkout applies the deal without asking again, so what is applied has to be
+// what this browser chose: a link someone else crafted carrying ?apply=<org>
+// would otherwise spend a one-time deal on an organization the redeemer never
+// picked.
+const CHECKOUT_KEY = 'ycDealCheckoutOrganization';
+
 export function markYCDealPending() {
   try {
     localStorage.setItem(KEY, '1');
@@ -19,8 +26,27 @@ export function markYCDealPending() {
 export function clearYCDealPending() {
   try {
     localStorage.removeItem(KEY);
+    localStorage.removeItem(CHECKOUT_KEY);
   } catch {
     // Nothing to clean up if storage is unavailable.
+  }
+}
+
+// Records the organization this browser is about to start a card checkout for.
+export function markYCCheckoutStarted(organizationId: string) {
+  try {
+    localStorage.setItem(CHECKOUT_KEY, organizationId);
+  } catch {
+    // Without storage the return trip just shows the picker again.
+  }
+}
+
+// The organization a checkout was started for, if this browser started one.
+export function getYCCheckoutOrganization(): string | undefined {
+  try {
+    return localStorage.getItem(CHECKOUT_KEY) ?? undefined;
+  } catch {
+    return undefined;
   }
 }
 

@@ -6,9 +6,9 @@ import { getApiErrorStatus } from '@/lib/api/api';
 import { useUserApi } from '@/lib/api/user-wrapper';
 import {
   useYCDealApi,
-  ycDealTitle,
-  ycErrorCode,
-  ycErrorMessage,
+  getYCDealTitle,
+  getYCErrorCode,
+  getYCErrorMessage,
   ycRedemptionQueryKey,
 } from '@/lib/api/yc';
 import type { YCOnboarding } from '@/lib/api/yc';
@@ -25,18 +25,20 @@ import type { ReactNode } from 'react';
 
 // Codes the control plane uses for a link that will never work again. Anything
 // else (a network failure, a 5xx, a rate limit) is worth another attempt with
-// the token still in memory.
+// the token still in memory: an outage between the browser and the control
+// plane must not read as a dead link. The disabled code already covers a deal
+// flow that is deliberately switched off.
 const TERMINAL_CODES = new Set(['invalid_link', 'expired_link', 'disabled']);
 
 function isTerminalClaimError(error: unknown): boolean {
-  const code = ycErrorCode(error);
+  const code = getYCErrorCode(error);
   if (code) {
     return TERMINAL_CODES.has(code);
   }
 
   const status = getApiErrorStatus(error);
 
-  return status === 400 || status === 403 || status === 503;
+  return status === 400 || status === 403;
 }
 
 // The landing page for the link YC redeemers get by email. The token arrives in
@@ -50,7 +52,10 @@ export default function YCDealLink() {
     useUserUniverse();
   const { userUpdateLogoutMutation, userGetCurrentQuery } = useUserApi();
   const [claimed, setClaimed] = useState<YCOnboarding>();
-  const [error, setError] = useState<{ message: string; terminal: boolean }>();
+  const [error, setError] = useState<{
+    message: string;
+    isTerminal: boolean;
+  }>();
   const hasClaimed = useRef(false);
 
   const signOut = useMutation({
@@ -102,19 +107,19 @@ export default function YCDealLink() {
       await navigate({ to: appRoutes.ycOnboardingRoute.to, replace: true });
     },
     onError: (claimError) => {
-      const terminal = isTerminalClaimError(claimError);
+      const isTerminal = isTerminalClaimError(claimError);
 
-      if (terminal) {
+      if (isTerminal) {
         clearYCDealPending();
       }
 
       setError({
         message:
-          ycErrorMessage(claimError) ??
-          (terminal
+          getYCErrorMessage(claimError) ??
+          (isTerminal
             ? 'This deal link is invalid.'
             : "We couldn't open your YC deal."),
-        terminal,
+        isTerminal,
       });
     },
   });
@@ -154,15 +159,15 @@ export default function YCDealLink() {
       <Shell>
         <SetupCard
           title={
-            ycErrorCode(claim.error) === 'expired_link'
+            getYCErrorCode(claim.error) === 'expired_link'
               ? 'This deal link has expired'
-              : error.terminal
+              : error.isTerminal
                 ? "This deal link can't be used"
                 : "We couldn't open your YC deal"
           }
           description={error.message}
           footer={
-            error.terminal ? (
+            error.isTerminal ? (
               <GoToSignIn />
             ) : (
               <>
@@ -177,9 +182,9 @@ export default function YCDealLink() {
             )
           }
         >
-          <Alert variant={error.terminal ? 'destructive' : undefined}>
+          <Alert variant={error.isTerminal ? 'destructive' : undefined}>
             <AlertDescription>
-              {error.terminal
+              {error.isTerminal
                 ? 'Email support@hatchet.run and we will send you a new link.'
                 : 'Your link is still valid, and nothing has been used up.'}
             </AlertDescription>
@@ -216,7 +221,7 @@ export default function YCDealLink() {
     return (
       <Shell>
         <SetupCard
-          title={`Continue setting up ${ycDealTitle(claimed.redemption)}`}
+          title={`Continue setting up ${getYCDealTitle(claimed.redemption)}`}
           description={`You're signed in as ${claimed.signedInEmail}. You can apply the deal to an organization you own with this account, or sign in as ${claimed.redemption.email} instead.`}
           footer={
             <>
