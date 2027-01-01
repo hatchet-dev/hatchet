@@ -1,6 +1,9 @@
 import { UpgradeGateDialog } from '@/components/v1/cloud/billing/upgrade-gate-dialog';
 import { TenantRegionBadge } from '@/components/v1/molecules/nav-bar/tenant-region-badge';
-import type { SwitcherOrganization } from '@/components/v1/molecules/nav-bar/tenant-switcher-panel';
+import type {
+  SwitcherOrganization,
+  SwitcherTenant,
+} from '@/components/v1/molecules/nav-bar/tenant-switcher-panel';
 import { TenantSwitcherPanel } from '@/components/v1/molecules/nav-bar/tenant-switcher-panel';
 import { useRecentTenants } from '@/components/v1/molecules/nav-bar/use-recent-tenants';
 import { useTenantSwitcherShortcut } from '@/components/v1/molecules/nav-bar/use-tenant-switcher-shortcut';
@@ -8,7 +11,7 @@ import { Button } from '@/components/v1/ui/button';
 import { Spinner } from '@/components/v1/ui/loading';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import type { Tenant, TenantMember } from '@/lib/api';
+import type { TenantMember } from '@/lib/api';
 import { globalEmitter } from '@/lib/global-emitter';
 import { cn } from '@/lib/utils';
 import { useUserUniverse } from '@/providers/user-universe';
@@ -54,7 +57,7 @@ export function OrganizationSelector({
 
   // The current org first, then the others by name.
   const { switcherOrganizations, currentOrganizationId } = useMemo(() => {
-    const tenantsByOrg = new Map<string, Tenant[]>();
+    const tenantsByOrg = new Map<string, SwitcherTenant[]>();
 
     memberships.forEach(({ tenant: memberTenant }) => {
       if (!memberTenant || isTenantArchivedInOrg(memberTenant.metadata.id)) {
@@ -64,7 +67,12 @@ export function OrganizationSelector({
       const org = getOrganizationForTenant(memberTenant.metadata.id);
       if (org) {
         const orgTenants = tenantsByOrg.get(org.metadata.id) ?? [];
-        orgTenants.push(memberTenant);
+        orgTenants.push({
+          ...memberTenant,
+          statusPageName: org.tenants.find(
+            (t) => t.id === memberTenant.metadata.id,
+          )?.statusPageName,
+        });
         tenantsByOrg.set(org.metadata.id, orgTenants);
       }
     });
@@ -127,6 +135,12 @@ export function OrganizationSelector({
     });
   };
 
+  const currentStatusPageName = switcherOrganizations
+    .find((org) => org.id === currentOrganizationId)
+    ?.tenants.find(
+      (t) => t.metadata.id === tenant?.metadata.id,
+    )?.statusPageName;
+
   const hasNoTenant = memberships.length === 0 && organizations.length > 0;
   const triggerDisabled =
     !isTenantLoaded ||
@@ -182,7 +196,12 @@ export function OrganizationSelector({
             <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
               <BuildingOffice2Icon className="size-4 shrink-0" />
               <span className="min-w-0 flex-1 truncate">{triggerLabel}</span>
-              {!hasNoTenant && <TenantRegionBadge region={tenant?.region} />}
+              {!hasNoTenant && (
+                <TenantRegionBadge
+                  region={tenant?.region}
+                  statusPageName={currentStatusPageName}
+                />
+              )}
             </div>
             {(!isTenantLoaded || !isOrganizationsLoaded) && !open ? (
               <Spinner className="mr-0" />

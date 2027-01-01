@@ -21,6 +21,7 @@ import {
 } from '@/components/v1/ui/dropdown-menu';
 import { Spinner } from '@/components/v1/ui/loading';
 import type { Tenant } from '@/lib/api';
+import type { ShardStatusPageName } from '@/lib/api/generated/control-plane/data-contracts';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatShardDeploymentKey } from '@/lib/shard-deployment-key';
 import { cn } from '@/lib/utils';
@@ -47,11 +48,13 @@ const MAX_EXPANDED_ORGANIZATIONS = 5;
 
 const isMac = detectPlatform() === 'mac';
 
+export type SwitcherTenant = Tenant & { statusPageName?: ShardStatusPageName };
+
 export type SwitcherOrganization = {
   id: string;
   name: string;
   isOwner: boolean;
-  tenants: Tenant[];
+  tenants: SwitcherTenant[];
 };
 
 export type SwitcherFooterAction = {
@@ -65,7 +68,7 @@ export type SwitcherFooterAction = {
 interface TenantSwitcherPanelProps {
   /** Tenants grouped by organization, in display order. Omit for a flat list. */
   organizations?: SwitcherOrganization[];
-  tenants?: Tenant[];
+  tenants?: SwitcherTenant[];
   currentTenant?: Tenant;
   currentOrganizationId?: string;
   recentTenantIds: string[];
@@ -88,9 +91,9 @@ type NavItem =
 type Section = {
   organization?: SwitcherOrganization;
   isOpen: boolean;
-  rows: Tenant[];
+  rows: SwitcherTenant[];
   hiddenCount: number;
-  firstHidden?: Tenant;
+  firstHidden?: SwitcherTenant;
 };
 
 const tenantKey = (tenantId: string, organizationId?: string) =>
@@ -197,16 +200,20 @@ export function TenantSwitcherPanel({
       : (tenants ?? []);
     return recentTenantIds
       .map((id) => all.find((tenant) => tenant.metadata.id === id))
-      .filter((tenant): tenant is Tenant => !!tenant);
+      .filter((tenant): tenant is SwitcherTenant => !!tenant);
   }, [isSearching, organizations, tenants, recentTenantIds]);
 
   const sections: Section[] = useMemo(() => {
-    const tenantMatches = (tenant: Tenant, organizationName?: string) =>
+    const tenantMatches = (tenant: SwitcherTenant, organizationName?: string) =>
       matchesSearch(words, [
         tenant.name,
         tenant.slug,
         tenant.region,
-        formatShardDeploymentKey(tenant.region),
+        formatShardDeploymentKey(
+          tenant.region,
+          undefined,
+          tenant.statusPageName,
+        ),
         organizationName,
       ]);
 
@@ -227,7 +234,7 @@ export function TenantSwitcherPanel({
       }
 
       let hiddenCount = 0;
-      let firstHidden: Tenant | undefined;
+      let firstHidden: SwitcherTenant | undefined;
       if (
         !isSearching &&
         !showAll.has(org.id) &&
@@ -396,7 +403,11 @@ export function TenantSwitcherPanel({
     }
   };
 
-  const renderTenantRow = (tenant: Tenant, key: string, isRecent = false) => {
+  const renderTenantRow = (
+    tenant: SwitcherTenant,
+    key: string,
+    isRecent = false,
+  ) => {
     const isCurrent = tenant.metadata.id === currentTenantId;
     const organization = organizationByTenantId.get(tenant.metadata.id);
 
@@ -430,7 +441,10 @@ export function TenantSwitcherPanel({
             </span>
           )
         ) : (
-          <TenantRegionBadge region={tenant.region} />
+          <TenantRegionBadge
+            region={tenant.region}
+            statusPageName={tenant.statusPageName}
+          />
         )}
         <span className="flex w-4 shrink-0 justify-center">
           {isCurrent && <CheckIcon className="size-4" />}
@@ -734,12 +748,16 @@ function TenantRowMenu({
   onOpenInNewTab,
   onClose,
 }: {
-  tenant: Tenant;
+  tenant: SwitcherTenant;
   onTenantSettings: (tenant: Tenant) => void;
   onOpenInNewTab: (tenant: Tenant) => void;
   onClose: () => void;
 }) {
-  const region = formatShardDeploymentKey(tenant.region);
+  const region = formatShardDeploymentKey(
+    tenant.region,
+    undefined,
+    tenant.statusPageName,
+  );
 
   return (
     <DropdownMenu>

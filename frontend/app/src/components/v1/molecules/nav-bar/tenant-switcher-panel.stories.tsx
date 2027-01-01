@@ -1,13 +1,23 @@
-import type { SwitcherOrganization } from './tenant-switcher-panel';
+import type {
+  SwitcherOrganization,
+  SwitcherTenant,
+} from './tenant-switcher-panel';
 import { TenantSwitcherPanel } from './tenant-switcher-panel';
-import type { Tenant } from '@/lib/api';
 import { TenantVersion } from '@/lib/api';
+import { ShardStatusPageName } from '@/lib/api/generated/control-plane/data-contracts';
 import { PlusIcon } from '@heroicons/react/24/outline';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { detectPlatform } from '@tanstack/react-hotkeys';
 import { expect, fn, spyOn, userEvent, waitFor, within } from 'storybook/test';
 
-const tenant = (slug: string, region: string, name = slug): Tenant => ({
+const sharedShardNames: Record<string, ShardStatusPageName | undefined> = {
+  'aws:us-west-2': ShardStatusPageName.Cedar,
+  'aws:us-east-1': ShardStatusPageName.Spruce,
+  'aws:eu-west-1': ShardStatusPageName.Oak,
+  'aws:eu-central-1': ShardStatusPageName.Eucalyptus,
+};
+
+const tenant = (slug: string, region: string, name = slug): SwitcherTenant => ({
   metadata: {
     id: `tenant-${slug}`,
     createdAt: '2026-01-01T00:00:00Z',
@@ -16,6 +26,7 @@ const tenant = (slug: string, region: string, name = slug): Tenant => ({
   name,
   slug,
   region,
+  statusPageName: sharedShardNames[region],
   version: TenantVersion.V1,
 });
 
@@ -154,6 +165,13 @@ export const SearchingBySelfHostedShard: Story = {
   },
 };
 
+export const SearchingByStatusPageName: Story = {
+  play: async ({ canvas }) => {
+    await userEvent.type(canvas.getByRole('combobox'), 'cedar');
+    await expect(canvas.getByText('3 matches')).toBeInTheDocument();
+  },
+};
+
 export const NoResults: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -228,7 +246,10 @@ export const FlatList: Story = {
   args: {
     organizations: undefined,
     currentOrganizationId: undefined,
-    tenants: currentOrg.tenants,
+    tenants: currentOrg.tenants.map((t) => ({
+      ...t,
+      statusPageName: undefined,
+    })),
     recentTenantIds: ['tenant-production'],
     footerActions: [
       {

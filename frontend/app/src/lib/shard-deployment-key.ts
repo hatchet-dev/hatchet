@@ -1,4 +1,7 @@
-import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
+import type {
+  OrganizationAvailableShard,
+  ShardStatusPageName,
+} from '@/lib/api/generated/control-plane/data-contracts';
 
 /**
  * Builds the compact API selector used when creating tenants.
@@ -46,10 +49,12 @@ export function tenantDeploymentRegion(
 /**
  * Human-readable label for a compact deployment target or tenant `region` string.
  * Unnamed: `aws:us-west-2` -> `us-west-2`. Named: `aws:us-west-2:west` -> `us-west-2 / west`.
+ * On the status page: `aws:us-west-2` -> `us-west-2 / cedar`.
  */
 export function formatShardDeploymentKey(
   region: string | undefined,
   installationName?: string,
+  statusPageName?: ShardStatusPageName,
 ): string | undefined {
   if (!region) {
     return undefined;
@@ -67,7 +72,9 @@ export function formatShardDeploymentKey(
     return `${cloudRegion} / ${shardName}`;
   }
   if (parts.length === 2) {
-    return parts[1];
+    return statusPageName
+      ? `${parts[1]} / ${statusPageName.toLowerCase()}`
+      : parts[1];
   }
   return region;
 }
