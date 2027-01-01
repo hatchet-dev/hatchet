@@ -13,6 +13,7 @@ const (
 	ResourceLimitAlertTemplate = "resource-limit-alert"
 	OrganizationInviteTemplate = "organization-invite"
 	MagicLinkTemplate          = "magic-link"
+	YCDealVerificationTemplate = "yc-deal-verification"
 )
 
 type TenantInviteEmailData struct {

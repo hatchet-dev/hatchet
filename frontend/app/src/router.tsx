@@ -105,6 +105,25 @@ const onboardingVerifyRoute = createRoute({
   ),
 });
 
+// Both YC routes hang off the root rather than the authenticated shell: the
+// deal link lands here signed out, and the onboarding has to render for a
+// holder of the deal cookie who has just signed out of one account to sign
+// into another.
+const ycLinkRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: 'yc',
+  component: lazyRouteComponent(() => import('./pages/yc'), 'default'),
+});
+
+const ycOnboardingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: 'onboarding/yc',
+  component: lazyRouteComponent(
+    () => import('./pages/onboarding/yc'),
+    'default',
+  ),
+});
+
 const organizationsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: 'organizations/$organization',
@@ -1228,6 +1247,8 @@ const routeTree = rootRoute.addChildren([
   authMagicLinkRoute,
   authMFARoute,
   onboardingVerifyRoute,
+  ycLinkRoute,
+  ycOnboardingRoute,
   authenticatedRoute.addChildren([
     authenticatedIndexRoute,
     onboardingCreateTenantRoute,
@@ -1295,6 +1316,8 @@ export const appRoutes = {
   authMagicLinkRoute,
   authMFARoute,
   onboardingVerifyRoute,
+  ycLinkRoute,
+  ycOnboardingRoute,
   organizationsRoute,
   organizationSettingsLayoutRoute,
   organizationsIndexRoute,

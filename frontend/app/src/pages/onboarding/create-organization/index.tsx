@@ -53,8 +53,8 @@ export default function CreateOrganization() {
       }
     >
       <SetupCard
-        title="Set up your workspace"
-        description="Create your organization and first workspace to get started with Hatchet."
+        title="Set up your organization"
+        description="Create your organization and first tenant to get started with Hatchet."
       >
         <MembershipClaims prompt />
         <NewOrganizationSaverForm

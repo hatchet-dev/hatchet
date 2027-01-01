@@ -15,6 +15,7 @@ function compile(relativePath: string) {
 
 const entrySource = compile('../main.tsx');
 const bootstrapSource = compile('./magic-link-bootstrap.ts');
+const ycBootstrapSource = compile('./yc-link-bootstrap.ts');
 
 async function startApp(href: string) {
   const historyState = { navigation: 'preserved' };
@@ -28,7 +29,10 @@ async function startApp(href: string) {
       },
     },
   };
-  const bootstrap = { initialMagicLinkToken: null as string | null };
+  const bootstrap = {
+    initialMagicLinkToken: null as string | null,
+    initialYCDealToken: null as string | null,
+  };
   let telemetryUrl: string | undefined;
 
   // Execute the real entry point and bootstrap. Observe the URL at the earliest
@@ -38,8 +42,14 @@ async function startApp(href: string) {
       exports: {},
       require(id: string) {
         try {
-          if (id === './lib/magic-link-bootstrap') {
-            runInNewContext(bootstrapSource, {
+          // Both link bootstraps scrub their own fragment, and both must run
+          // before anything else can read the URL.
+          const bootstraps: Record<string, string> = {
+            './lib/magic-link-bootstrap': bootstrapSource,
+            './lib/yc-link-bootstrap': ycBootstrapSource,
+          };
+          if (bootstraps[id]) {
+            runInNewContext(bootstraps[id], {
               window: browser,
               exports: bootstrap,
               require(helperId: string) {
@@ -62,7 +72,11 @@ async function startApp(href: string) {
   });
 
   assert.equal(browser.history.state, historyState);
-  return { telemetryUrl, token: bootstrap.initialMagicLinkToken };
+  return {
+    telemetryUrl,
+    token: bootstrap.initialMagicLinkToken,
+    ycToken: bootstrap.initialYCDealToken,
+  };
 }
 
 test('startup removes the credential before app dependencies evaluate', async () => {
@@ -108,4 +122,23 @@ test('a reload after scrubbing cannot recover the token', async () => {
   );
   const reload = await startApp(first.telemetryUrl!);
   assert.equal(reload.token, null);
+});
+
+test('startup removes the yc deal credential too', async () => {
+  const result = await startApp('https://cloud.example/yc#deal-token');
+  assert.equal(result.telemetryUrl, 'https://cloud.example/yc');
+  assert.equal(result.ycToken, 'deal-token');
+  assert.equal(result.token, null);
+});
+
+test('startup supports base paths and trailing slashes for yc links', async () => {
+  const result = await startApp('https://cloud.example/hatchet/yc/#deal-token');
+  assert.equal(result.telemetryUrl, 'https://cloud.example/hatchet/yc/');
+  assert.equal(result.ycToken, 'deal-token');
+});
+
+test('a reload after scrubbing cannot recover the yc deal token', async () => {
+  const first = await startApp('https://cloud.example/yc#deal-token');
+  const reload = await startApp(first.telemetryUrl!);
+  assert.equal(reload.ycToken, null);
 });
