@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -39,6 +40,12 @@ var (
 	eventTypeWaitingForBatch = enums.V1EventTypeOlapWAITINGFORBATCH
 	eventTypeBatchFlushed    = enums.V1EventTypeOlapBATCHFLUSHED
 )
+
+// maxConcurrentScheduleStepRuns bounds how many queue results are handled at
+// once. Each handler keeps its QueueResults alive until it returns, so an
+// unbounded goroutine per result retains every queued item while a slow
+// message queue blocks the handler.
+const maxConcurrentScheduleStepRuns = 32
 
 type SchedulerOpt func(*SchedulerOpts)
 
@@ -292,28 +299,15 @@ func (s *Scheduler) Start() (func() error, error) {
 
 	queueResults := s.pool.GetResultsCh()
 
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case res := <-queueResults:
-				s.l.Debug().Ctx(ctx).Msgf("partition: received queue results")
+	go processQueueResults(ctx, queueResults, maxConcurrentScheduleStepRuns, func(results *v1.QueueResults) {
+		s.l.Debug().Ctx(ctx).Msgf("partition: received queue results")
 
-				if res == nil {
-					continue
-				}
+		err := s.scheduleStepRuns(ctx, results.TenantId, results)
 
-				go func(results *v1.QueueResults) {
-					err := s.scheduleStepRuns(ctx, results.TenantId, results)
-
-					if err != nil {
-						s.l.Error().Ctx(ctx).Err(err).Msg("could not schedule step runs")
-					}
-				}(res)
-			}
+		if err != nil {
+			s.l.Error().Ctx(ctx).Err(err).Msg("could not schedule step runs")
 		}
-	}()
+	})
 
 	concurrencyResults := s.pool.GetConcurrencyResultsCh()
 
@@ -519,6 +513,59 @@ func (s *Scheduler) runSetTenants(ctx context.Context) func() {
 	}
 }
 
+// processQueueResults reads queue results until ctx is cancelled and runs handle
+// for each non-nil result. At most limit handlers run at the same time, so a
+// slow handler applies backpressure to the results channel instead of piling up.
+func processQueueResults(ctx context.Context, queueResults <-chan *v1.QueueResults, limit int, handle func(*v1.QueueResults)) {
+	if limit < 1 {
+		limit = 1
+	}
+
+	sem := make(chan struct{}, limit)
+
+	for {
+		var res *v1.QueueResults
+
+		select {
+		case <-ctx.Done():
+			return
+		case next, ok := <-queueResults:
+			if !ok {
+				return
+			}
+
+			if next == nil {
+				continue
+			}
+
+			res = next
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case sem <- struct{}{}:
+		}
+
+		go func(results *v1.QueueResults) {
+			defer func() { <-sem }()
+			handle(results)
+		}(res)
+	}
+}
+
+// pubMonitoring publishes an OLAP monitoring message without waiting when the
+// pub buffer is full. These events are observational; blocking on them retains
+// the queue result for as long as the message queue is slow.
+func (s *Scheduler) pubMonitoring(ctx context.Context, msg *msgqueue.Message) error {
+	err := s.pubBuffer.TryPub(ctx, msgqueue.OLAP_QUEUE, msg)
+	if errors.Is(err, msgqueue.ErrPubBufferFull) {
+		return nil
+	}
+
+	return err
+}
+
 func (s *Scheduler) scheduleStepRuns(ctx context.Context, tenantId uuid.UUID, res *v1.QueueResults) error {
 	ctx, span := telemetry.NewSpan(ctx, "schedule-step-runs")
 	defer span.End()
@@ -660,12 +707,7 @@ func (s *Scheduler) scheduleStepRuns(ctx context.Context, tenantId uuid.UUID, re
 		}
 
 		for _, assignedMsg := range assignedMsgs {
-			err = s.pubBuffer.Pub(
-				ctx,
-				msgqueue.OLAP_QUEUE,
-				assignedMsg,
-				false,
-			)
+			err = s.pubMonitoring(ctx, assignedMsg)
 
 			if err != nil {
 				outerErr = multierror.Append(outerErr, fmt.Errorf("could not send monitoring event message: %w", err))
@@ -713,15 +755,16 @@ func (s *Scheduler) scheduleStepRuns(ctx context.Context, tenantId uuid.UUID, re
 				continue
 			}
 
-			err = s.pubBuffer.Pub(
-				ctx,
-				msgqueue.OLAP_QUEUE,
-				msg,
-				false,
-			)
+			err = s.pubBuffer.TryPub(ctx, msgqueue.OLAP_QUEUE, msg)
+
+			// Dropped events are retried on a later pass instead of being cached as sent.
+			if errors.Is(err, msgqueue.ErrPubBufferFull) {
+				continue
+			}
 
 			if err != nil {
 				outerErr = multierror.Append(outerErr, fmt.Errorf("could not send cancelled task: %w", err))
+				continue
 			}
 
 			s.rateLimitedTasksCache.Add(cacheKey, struct{}{})
@@ -783,15 +826,17 @@ func (s *Scheduler) scheduleStepRuns(ctx context.Context, tenantId uuid.UUID, re
 				continue
 			}
 
-			err = s.pubBuffer.Pub(
-				ctx,
-				msgqueue.OLAP_QUEUE,
-				msg,
-				false,
-			)
+			err = s.pubBuffer.TryPub(ctx, msgqueue.OLAP_QUEUE, msg)
+
+			// The buffer is full because the message queue is behind. Skip the
+			// cache add so a later pass can emit the event once there is room.
+			if errors.Is(err, msgqueue.ErrPubBufferFull) {
+				continue
+			}
 
 			if err != nil {
 				outerErr = multierror.Append(outerErr, fmt.Errorf("could not send cancelled task: %w", err))
+				continue
 			}
 
 			s.tasksWithNoWorkerCache.Add(taskExternalId, struct{}{})
@@ -903,7 +948,7 @@ func (s *Scheduler) emitBatchWaitingEvents(ctx context.Context, tenantId uuid.UU
 		return fmt.Errorf("could not create waiting-for-batch monitoring events: %w", err)
 	}
 
-	if err := s.pubBuffer.Pub(ctx, msgqueue.OLAP_QUEUE, msg, false); err != nil {
+	if err := s.pubMonitoring(ctx, msg); err != nil {
 		return fmt.Errorf("could not send waiting-for-batch monitoring events: %w", err)
 	}
 
@@ -1322,7 +1367,7 @@ func (s *Scheduler) handleBatchAssignments(ctx context.Context, tenantId uuid.UU
 
 			if err != nil {
 				result = multierror.Append(result, fmt.Errorf("could not create batch flushed monitoring events: %w", err))
-			} else if err := s.pubBuffer.Pub(ctx, msgqueue.OLAP_QUEUE, flushMsg, false); err != nil {
+			} else if err := s.pubMonitoring(ctx, flushMsg); err != nil {
 				result = multierror.Append(result, fmt.Errorf("could not send batch flushed monitoring events: %w", err))
 			}
 		}

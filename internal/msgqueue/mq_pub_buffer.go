@@ -2,12 +2,17 @@ package msgqueue
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/hatchet-dev/hatchet/internal/syncx"
 )
+
+// ErrPubBufferFull is returned by TryPub when the per-message buffer is already
+// at capacity. Callers that can drop the message use it to avoid blocking.
+var ErrPubBufferFull = errors.New("message queue pub buffer is full")
 
 // nolint: staticcheck
 var (
@@ -72,39 +77,9 @@ type msgWithErrCh struct {
 }
 
 func (m *MQPubBuffer) Pub(ctx context.Context, queue Queue, msg *Message, wait bool) error {
-	if msg.TenantID == uuid.Nil {
+	msgBuf := m.acquirePubBuffer(queue, msg)
+	if msgBuf == nil {
 		return nil
-	}
-
-	k := getPubKey(queue, msg.TenantID, msg.ID)
-
-	var msgBuf *msgIdPubBuffer
-
-	for {
-		var ok bool
-		msgBuf, ok = m.buffers.Load(k)
-
-		if !ok {
-			newBuf := newMsgIDPubBuffer(m.ctx, msg.TenantID, msg.ID, func(msg *Message) error {
-				msgCtx, cancel := context.WithTimeout(context.Background(), PUB_TIMEOUT)
-				defer cancel()
-				return m.mq.SendMessage(msgCtx, queue, msg)
-			})
-
-			var loaded bool
-			msgBuf, loaded = m.buffers.LoadOrStore(k, newBuf)
-
-			if loaded {
-				// lost the store race; stop the discarded buffer's goroutines
-				newBuf.stop()
-			}
-		}
-
-		// the buffer may have been evicted between the load and the acquire, in
-		// which case it is no longer in the map and we create a fresh one
-		if msgBuf.tryAcquire() {
-			break
-		}
 	}
 
 	msgWithErr := &msgWithErrCh{msg: msg}
@@ -130,6 +105,78 @@ func (m *MQPubBuffer) Pub(ctx context.Context, queue Queue, msg *Message, wait b
 	}
 
 	return nil
+}
+
+// TryPub enqueues msg without waiting for buffer capacity. Monitoring events use
+// it so a slow message queue cannot block the caller until the buffer drains.
+func (m *MQPubBuffer) TryPub(ctx context.Context, queue Queue, msg *Message) error {
+	msgBuf := m.acquirePubBuffer(queue, msg)
+	if msgBuf == nil {
+		return nil
+	}
+
+	select {
+	case <-ctx.Done():
+		msgBuf.release()
+		return ctx.Err()
+	case msgBuf.msgIdPubBufferCh <- &msgWithErrCh{msg: msg}:
+	default:
+		// Wake a flush that is waiting out its interval. The semaphore releaser
+		// self-triggers when this signal arrives, since this caller does not block.
+		select {
+		case msgBuf.capacityRelease <- struct{}{}:
+		default:
+		}
+		msgBuf.release()
+		return ErrPubBufferFull
+	}
+
+	select {
+	case <-ctx.Done():
+		msgBuf.release()
+		return ctx.Err()
+	case msgBuf.notifier <- struct{}{}:
+	}
+
+	msgBuf.release()
+	return nil
+}
+
+// acquirePubBuffer returns the buffer for queue and msg, holding its eviction
+// read lock. The caller must release the buffer. A nil buffer means the message
+// has no tenant and should be dropped.
+func (m *MQPubBuffer) acquirePubBuffer(queue Queue, msg *Message) *msgIdPubBuffer {
+	if msg.TenantID == uuid.Nil {
+		return nil
+	}
+
+	k := getPubKey(queue, msg.TenantID, msg.ID)
+
+	for {
+		msgBuf, ok := m.buffers.Load(k)
+
+		if !ok {
+			newBuf := newMsgIDPubBuffer(m.ctx, msg.TenantID, msg.ID, func(msg *Message) error {
+				msgCtx, cancel := context.WithTimeout(context.Background(), PUB_TIMEOUT)
+				defer cancel()
+				return m.mq.SendMessage(msgCtx, queue, msg)
+			})
+
+			var loaded bool
+			msgBuf, loaded = m.buffers.LoadOrStore(k, newBuf)
+
+			if loaded {
+				// lost the store race; stop the discarded buffer's goroutines
+				newBuf.stop()
+			}
+		}
+
+		// the buffer may have been evicted between the load and the acquire, in
+		// which case it is no longer in the map and we create a fresh one
+		if msgBuf.tryAcquire() {
+			return msgBuf
+		}
+	}
 }
 
 func getPubKey(q Queue, tenantId uuid.UUID, msgId string) string {
