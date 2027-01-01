@@ -32,22 +32,77 @@ export function clearYCDealPending() {
   }
 }
 
-// Records the organization this browser is about to start a card checkout for.
-export function markYCCheckoutStarted(organizationId: string) {
+// What a card checkout was started for: the organization picked, and the deal
+// it was picked for. Both are checked on the way back, because the deal cookie
+// is shared across tabs: claiming a second deal in another tab while a
+// checkout is open would otherwise let the return apply the newer deal to the
+// organization the older one chose.
+export type YCCheckout = {
+  organization: string;
+  redemption: string;
+};
+
+export function markYCCheckoutStarted(checkout: YCCheckout) {
   try {
-    localStorage.setItem(CHECKOUT_KEY, organizationId);
+    localStorage.setItem(CHECKOUT_KEY, JSON.stringify(checkout));
   } catch {
     // Without storage the return trip just shows the picker again.
   }
 }
 
-// The organization a checkout was started for, if this browser started one.
-export function getYCCheckoutOrganization(): string | undefined {
+// The checkout this browser started, if it started one.
+export function getYCCheckout(): YCCheckout | undefined {
+  let raw: string | null;
+
   try {
-    return localStorage.getItem(CHECKOUT_KEY) ?? undefined;
+    raw = localStorage.getItem(CHECKOUT_KEY);
   } catch {
     return undefined;
   }
+
+  if (!raw) {
+    return undefined;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(raw);
+
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      'organization' in parsed &&
+      'redemption' in parsed &&
+      typeof parsed.organization === 'string' &&
+      typeof parsed.redemption === 'string'
+    ) {
+      return {
+        organization: parsed.organization,
+        redemption: parsed.redemption,
+      };
+    }
+  } catch {
+    // A value from an older build, or a half-written one.
+  }
+
+  return undefined;
+}
+
+// Whether a returning checkout is the one this browser started, for the deal
+// it was started for.
+export function isResumableYCCheckout(
+  organizationId: string | null,
+  redemptionId: string,
+): boolean {
+  if (!organizationId || !redemptionId) {
+    return false;
+  }
+
+  const checkout = getYCCheckout();
+
+  return (
+    checkout?.organization === organizationId &&
+    checkout.redemption === redemptionId
+  );
 }
 
 export function hasYCDealPending(): boolean {

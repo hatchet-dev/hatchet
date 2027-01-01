@@ -20,7 +20,7 @@ import {
 import type { YCOnboarding, YCOrganizationOption } from '@/lib/api/yc';
 import {
   clearYCDealPending,
-  getYCCheckoutOrganization,
+  isResumableYCCheckout,
   markYCCheckoutStarted,
 } from '@/lib/yc-pending';
 import { useUserUniverse } from '@/providers/user-universe';
@@ -159,20 +159,24 @@ export default function YCOnboarding() {
   // to spend someone's deal on an organization they never picked.
   //
   // Read once, during render: the flow holds its place until that apply lands.
-  const resumeOrganizationId = useMemo(() => {
-    const requested = new URLSearchParams(window.location.search).get('apply');
-
-    return requested && requested === getYCCheckoutOrganization()
-      ? requested
-      : null;
-  }, []);
+  const requestedOrganizationId = useMemo(
+    () => new URLSearchParams(window.location.search).get('apply'),
+    [],
+  );
   const applyMutate = apply.mutate;
 
   // Waits for the redemption to load first: applying cancels that read, and
   // starting before it lands leaves the page with no deal to render, so a
-  // card_required answer would have nowhere to show itself.
+  // card_required answer would have nowhere to show itself. It is also what
+  // the checkout is matched against: the organization alone is not enough,
+  // because the deal cookie is shared across tabs.
   const redemptionLoaded = onboarding.isSuccess;
   const redemptionId = onboarding.data?.redemption.id ?? '';
+  const resumeOrganizationId =
+    redemptionLoaded &&
+    isResumableYCCheckout(requestedOrganizationId, redemptionId)
+      ? requestedOrganizationId
+      : null;
 
   useEffect(() => {
     if (
@@ -370,7 +374,10 @@ export default function YCOnboarding() {
               {checkoutUrl ? (
                 <Button
                   onClick={() => {
-                    markYCCheckoutStarted(cardRequired.organizationId);
+                    markYCCheckoutStarted({
+                      organization: cardRequired.organizationId,
+                      redemption: redemption.id,
+                    });
                     window.location.assign(checkoutUrl);
                   }}
                 >

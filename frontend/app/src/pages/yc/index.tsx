@@ -139,13 +139,15 @@ export default function YCDealLink() {
       <Shell>
         <SetupCard
           title="This deal link is incomplete"
-          description="Open the link from your email again, or forward the email to support@hatchet.run and we'll help."
+          description="Open the link from your YC deal email again, using the button in the email rather than a copied address."
           footer={<GoToSignIn />}
         >
           <Alert>
             <AlertDescription>
               A deal link carries its credential after the # in the address, so
-              a copied link has to be copied whole.
+              a copied link has to be copied whole. If it still does not work,
+              email support@hatchet.run with the address your deal was sent to.
+              Do not include the link itself: it signs you in.
             </AlertDescription>
           </Alert>
         </SetupCard>
