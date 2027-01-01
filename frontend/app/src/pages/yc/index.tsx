@@ -13,14 +13,17 @@ import {
 } from '@/lib/api/yc';
 import type { YCOnboarding } from '@/lib/api/yc';
 import { reloadToLogin } from '@/lib/redirect';
-import { initialYCDealToken } from '@/lib/yc-link-bootstrap';
+import {
+  clearInitialYCDealToken,
+  initialYCDealToken,
+} from '@/lib/yc-link-bootstrap';
 import { clearYCDealPending, markYCDealPending } from '@/lib/yc-pending';
 import { useUserUniverse } from '@/providers/user-universe';
 import queryClient from '@/query-client';
 import { appRoutes } from '@/router';
 import { useMutation } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 // Codes the control plane uses for a link that will never work again. Anything
@@ -45,7 +48,7 @@ function isTerminalClaimError(error: unknown): boolean {
 // the fragment and is captured at startup, so by the time this renders it is
 // only in memory and the address bar is clean.
 export default function YCDealLink() {
-  const token = initialYCDealToken;
+  const [token] = useState(initialYCDealToken);
   const navigate = useNavigate();
   const { ycClaimMutation } = useYCDealApi();
   const { invalidate: invalidateUserUniverse, logoutMutation } =
@@ -77,6 +80,8 @@ export default function YCDealLink() {
       markYCDealPending();
     },
     onSuccess: async (onboarding: YCOnboarding) => {
+      // The link has been used; nothing that stays loaded needs it any more.
+      clearInitialYCDealToken();
       setClaimed(onboarding);
       queryClient.setQueryData(ycRedemptionQueryKey, onboarding);
 
@@ -110,6 +115,7 @@ export default function YCDealLink() {
       const isTerminal = isTerminalClaimError(claimError);
 
       if (isTerminal) {
+        clearInitialYCDealToken();
         clearYCDealPending();
       }
 
@@ -126,14 +132,18 @@ export default function YCDealLink() {
 
   const claimMutate = claim.mutate;
 
-  useEffect(() => {
+  // Opening the link does not use it. A mail scanner that runs the page would
+  // otherwise spend the link's one sign-in, create the account and start the
+  // onboarding before the redeemer ever saw it, which is why the ordinary
+  // login link asks for a click too.
+  const start = () => {
     if (!token || hasClaimed.current) {
       return;
     }
 
     hasClaimed.current = true;
     claimMutate(token);
-  }, [token, claimMutate]);
+  };
 
   if (!token) {
     return (
@@ -173,7 +183,10 @@ export default function YCDealLink() {
               <>
                 <GoToSignIn />
                 <Button
-                  onClick={() => claimMutate(token)}
+                  onClick={() => {
+                    hasClaimed.current = false;
+                    start();
+                  }}
                   disabled={claim.isPending}
                 >
                   {claim.isPending ? 'Trying again…' : 'Try again'}
@@ -256,12 +269,32 @@ export default function YCDealLink() {
     );
   }
 
+  if (claim.isPending || claimed) {
+    return (
+      <Shell>
+        <SetupCard title="Opening your YC deal" description="One moment.">
+          <div className="flex justify-center py-4">
+            <Spinner />
+          </div>
+        </SetupCard>
+      </Shell>
+    );
+  }
+
+  // Nothing has been used yet: the link is only spent once this is clicked.
   return (
     <Shell>
-      <SetupCard title="Opening your YC deal" description="One moment.">
-        <div className="flex justify-center py-4">
-          <Spinner />
-        </div>
+      <SetupCard
+        title="Set up your YC deal"
+        description="Continue only if you just opened this from your YC deal email. The link signs you in once, and stays good for your deal for two weeks."
+        footer={<Button onClick={start}>Continue</Button>}
+      >
+        <Alert>
+          <AlertDescription>
+            If you already have a Hatchet account, you can sign in with it
+            instead and your deal will be waiting.
+          </AlertDescription>
+        </Alert>
       </SetupCard>
     </Shell>
   );
