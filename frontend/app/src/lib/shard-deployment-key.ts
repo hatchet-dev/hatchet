@@ -1,6 +1,6 @@
 import type {
   OrganizationAvailableShard,
-  ShardStatusPageName,
+  ShardCodename,
 } from '@/lib/api/generated/control-plane/data-contracts';
 
 /**
@@ -49,12 +49,12 @@ export function tenantDeploymentRegion(
 /**
  * Human-readable label for a compact deployment target or tenant `region` string.
  * Unnamed: `aws:us-west-2` -> `us-west-2`. Named: `aws:us-west-2:west` -> `us-west-2 / west`.
- * On the status page: `aws:us-west-2` -> `us-west-2 / cedar`.
+ * Shared shard: `aws:us-west-2` -> `us-west-2 / cedar`.
  */
 export function formatShardDeploymentKey(
   region: string | undefined,
   installationName?: string,
-  statusPageName?: ShardStatusPageName,
+  shardCodename?: ShardCodename,
 ): string | undefined {
   if (!region) {
     return undefined;
@@ -72,8 +72,8 @@ export function formatShardDeploymentKey(
     return `${cloudRegion} / ${shardName}`;
   }
   if (parts.length === 2) {
-    return statusPageName
-      ? `${parts[1]} / ${statusPageName.toLowerCase()}`
+    return shardCodename
+      ? `${parts[1]} / ${shardCodename.toLowerCase()}`
       : parts[1];
   }
   return region;

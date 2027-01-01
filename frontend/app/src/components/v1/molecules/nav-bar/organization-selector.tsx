@@ -69,9 +69,9 @@ export function OrganizationSelector({
         const orgTenants = tenantsByOrg.get(org.metadata.id) ?? [];
         orgTenants.push({
           ...memberTenant,
-          statusPageName: org.tenants.find(
+          shardCodename: org.tenants.find(
             (t) => t.id === memberTenant.metadata.id,
-          )?.statusPageName,
+          )?.shardCodename,
         });
         tenantsByOrg.set(org.metadata.id, orgTenants);
       }
@@ -135,11 +135,9 @@ export function OrganizationSelector({
     });
   };
 
-  const currentStatusPageName = switcherOrganizations
+  const currentShardCodename = switcherOrganizations
     .find((org) => org.id === currentOrganizationId)
-    ?.tenants.find(
-      (t) => t.metadata.id === tenant?.metadata.id,
-    )?.statusPageName;
+    ?.tenants.find((t) => t.metadata.id === tenant?.metadata.id)?.shardCodename;
 
   const hasNoTenant = memberships.length === 0 && organizations.length > 0;
   const triggerDisabled =
@@ -199,7 +197,7 @@ export function OrganizationSelector({
               {!hasNoTenant && (
                 <TenantRegionBadge
                   region={tenant?.region}
-                  statusPageName={currentStatusPageName}
+                  shardCodename={currentShardCodename}
                 />
               )}
             </div>

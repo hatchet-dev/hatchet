@@ -4,17 +4,17 @@ import type {
 } from './tenant-switcher-panel';
 import { TenantSwitcherPanel } from './tenant-switcher-panel';
 import { TenantVersion } from '@/lib/api';
-import { ShardStatusPageName } from '@/lib/api/generated/control-plane/data-contracts';
+import { ShardCodename } from '@/lib/api/generated/control-plane/data-contracts';
 import { PlusIcon } from '@heroicons/react/24/outline';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { detectPlatform } from '@tanstack/react-hotkeys';
 import { expect, fn, spyOn, userEvent, waitFor, within } from 'storybook/test';
 
-const sharedShardNames: Record<string, ShardStatusPageName | undefined> = {
-  'aws:us-west-2': ShardStatusPageName.Cedar,
-  'aws:us-east-1': ShardStatusPageName.Spruce,
-  'aws:eu-west-1': ShardStatusPageName.Oak,
-  'aws:eu-central-1': ShardStatusPageName.Eucalyptus,
+const shardCodenames: Record<string, ShardCodename | undefined> = {
+  'aws:us-west-2': ShardCodename.Cedar,
+  'aws:us-east-1': ShardCodename.Spruce,
+  'aws:eu-west-1': ShardCodename.Oak,
+  'aws:eu-central-1': ShardCodename.Eucalyptus,
 };
 
 const tenant = (slug: string, region: string, name = slug): SwitcherTenant => ({
@@ -26,7 +26,7 @@ const tenant = (slug: string, region: string, name = slug): SwitcherTenant => ({
   name,
   slug,
   region,
-  statusPageName: sharedShardNames[region],
+  shardCodename: shardCodenames[region],
   version: TenantVersion.V1,
 });
 
@@ -165,7 +165,7 @@ export const SearchingBySelfHostedShard: Story = {
   },
 };
 
-export const SearchingByStatusPageName: Story = {
+export const SearchingByShardCodename: Story = {
   play: async ({ canvas }) => {
     await userEvent.type(canvas.getByRole('combobox'), 'cedar');
     await expect(canvas.getByText('3 matches')).toBeInTheDocument();
@@ -248,7 +248,7 @@ export const FlatList: Story = {
     currentOrganizationId: undefined,
     tenants: currentOrg.tenants.map((t) => ({
       ...t,
-      statusPageName: undefined,
+      shardCodename: undefined,
     })),
     recentTenantIds: ['tenant-production'],
     footerActions: [

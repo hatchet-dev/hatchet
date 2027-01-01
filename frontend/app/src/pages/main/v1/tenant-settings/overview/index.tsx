@@ -132,9 +132,9 @@ const TenantRegion: React.FC = () => {
     return null;
   }
 
-  const statusPageName = getOrganizationForTenant(
+  const shardCodename = getOrganizationForTenant(
     tenant.metadata.id,
-  )?.tenants.find((t) => t.id === tenant.metadata.id)?.statusPageName;
+  )?.tenants.find((t) => t.id === tenant.metadata.id)?.shardCodename;
   const statusPageUrl = controlPlaneMeta?.statusPageUrl;
 
   return (
@@ -144,12 +144,12 @@ const TenantRegion: React.FC = () => {
     >
       <ReadOnlyValue
         value={
-          statusPageName
-            ? `${tenant.region} / ${statusPageName.toLowerCase()}`
+          shardCodename
+            ? `${tenant.region} / ${shardCodename.toLowerCase()}`
             : tenant.region
         }
       />
-      {statusPageName && statusPageUrl && (
+      {shardCodename && statusPageUrl && (
         <Button asChild variant="outline" size="sm">
           <a href={statusPageUrl} target="_blank" rel="noopener noreferrer">
             View status page
