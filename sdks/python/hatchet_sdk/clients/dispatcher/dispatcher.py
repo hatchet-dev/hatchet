@@ -258,7 +258,6 @@ class DispatcherClient:
                 BatchActionEventItem(
                     task_run_external_id=item.task_run_external_id,
                     event_payload=item.payload or "",
-                    retry_count=action.retry_count,
                     should_not_retry=item.should_not_retry,
                     retry_after_ms=item.retry_after_ms,
                 )
