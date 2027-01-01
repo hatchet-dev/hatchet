@@ -1,0 +1,275 @@
+---
+title: "Outbound Webhooks"
+---
+
+import { Callout, Card, Cards, Steps, Tabs } from "@/components/nextra-compat";
+import UniversalTabs from "@/components/UniversalTabs";
+import { Snippet } from "@/components/code";
+import { snippets } from "@/lib/generated/snippets";
+
+# Outbound Webhooks
+
+Outbound webhooks let Hatchet send an HTTP request to a URL you choose when something happens to a task, like when it starts, completes, fails, or is cancelled. This is useful if you want to react to a task changing state without polling for it. For instance, you might want to notify a customer when their job has started, or update a record in your database when a task finishes.
+
+<Callout type="info">
+  If you're looking for the opposite direction (an external system sending a
+  request to Hatchet to trigger a workflow), see the{" "}
+  <a href="/v1/webhooks">webhooks documentation</a>.
+</Callout>
+
+## Creating an outbound webhook
+
+You can create an outbound webhook from the **Webhooks** page in the dashboard, or with one of the SDKs. Either way, you'll need to provide the following fields:
+
+#### Name
+
+The **Name** is tenant-unique, and is how you refer to the webhook when you delete it. If you create an outbound webhook with a name that's already in use, the existing webhook is overwritten, including its destination URL and signing secret. Any requests that are still waiting to be sent or retried go to the new destination URL, unless the webhook is no longer subscribed to that event for that workflow, in which case they're dropped.
+
+#### Workflow
+
+Each outbound webhook is attached to a single **workflow**. Hatchet will only send requests for tasks that belong to that workflow.
+
+#### Subscriptions
+
+The **Subscriptions** are the events you'd like to be notified about. You need at least one. The available events are:
+
+| Event            | When it's sent                                                                                                                                  |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `task-started`   | A worker has acknowledged the task and started running it. This is sent for each attempt, so a task that's retried will send it more than once. |
+| `task-completed` | The task finished successfully.                                                                                                                 |
+| `task-failed`    | The task failed and will not be retried. A failed attempt that's going to be retried doesn't send this.                                         |
+| `task-cancelled` | The task was cancelled.                                                                                                                         |
+
+#### Destination URL
+
+The **Destination URL** is where Hatchet will send requests. It must be a publicly reachable `https` URL on port 443. Hatchet won't send requests to private or internal addresses, and it doesn't follow redirects.
+
+#### Signing Secret
+
+The **Signing Secret** is a secret you choose, at least 32 characters long, that Hatchet uses to sign each request so you can check that it really came from Hatchet. Hatchet encrypts the secret and never returns it from the API, so make sure you store it somewhere on your end as well.
+
+Here's what creating one looks like with the SDKs:
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.python.outbound_webhooks.create.create_an_outbound_webhook}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={
+        snippets.typescript.outbound_webhooks.create.create_an_outbound_webhook
+      }
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.go.outbound_webhooks.create.main.create_an_outbound_webhook}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.ruby.outbound_webhooks.create.create_an_outbound_webhook}
+    />
+  </Tabs.Tab>
+</UniversalTabs>
+
+<Callout type="info">
+  It can take a few seconds after you create, overwrite, or delete an outbound
+  webhook for the change to take effect.
+</Callout>
+
+By default, a tenant can have up to five outbound webhooks.
+
+## The request
+
+Hatchet sends a `POST` request with a JSON body and the following headers:
+
+| Header                | Value                                                                               |
+| --------------------- | ----------------------------------------------------------------------------------- |
+| `Content-Type`        | `application/json`                                                                  |
+| `X-Hatchet-Signature` | The hex-encoded HMAC-SHA256 of the raw request body, keyed with your signing secret |
+| `X-Hatchet-Timestamp` | The time the request was sent, in Unix seconds                                      |
+
+### Payload
+
+Every request body has the same four top-level fields:
+
+| Field                    | Type    | Description                                                                 |
+| ------------------------ | ------- | --------------------------------------------------------------------------- |
+| `event_type`             | string  | One of `task-started`, `task-completed`, `task-failed`, or `task-cancelled` |
+| `workflow_id`            | string  | The id of the workflow the task belongs to                                  |
+| `timestamp_unix_seconds` | integer | The time the request was sent, in Unix seconds                              |
+| `data`                   | object  | Information about the task, which depends on the event type                 |
+
+The `data` object always has these fields, regardless of the event type:
+
+| Field              | Type    | Description                                                                                                 |
+| ------------------ | ------- | ----------------------------------------------------------------------------------------------------------- |
+| `task_external_id` | string  | The id of the task run. This is the same id you get back when you trigger the task.                         |
+| `retry_count`      | integer | Which attempt of the task this event is about, starting at `0` for the first attempt                        |
+| `task_name`        | string  | The name of the task                                                                                        |
+| `step_id`          | string  | The id of the task's definition in the workflow                                                             |
+| `workflow_run_id`  | string  | The id of the workflow run the task belongs to. For a standalone task, it's the same as `task_external_id`. |
+
+<Callout type="info">
+  Hatchet doesn't send the task's input or output in the webhook. The idea is
+  that you'd use the `task_external_id` to look up whatever you need, either in
+  your own database or through the Hatchet API.
+</Callout>
+
+#### `task-started`
+
+In addition to the common fields, `data` has:
+
+| Field         | Type           | Description                                                               |
+| ------------- | -------------- | ------------------------------------------------------------------------- |
+| `worker_id`   | string or null | The id of the worker running the task                                     |
+| `assigned_at` | string or null | When the task was assigned to the worker, as an RFC 3339 timestamp in UTC |
+| `acked_at`    | string         | When the worker started running the task, as an RFC 3339 timestamp in UTC |
+
+`assigned_at` can be `null`, for instance if the task finishes very quickly, before Hatchet has processed the worker's acknowledgement.
+
+```json
+{
+  "event_type": "task-started",
+  "workflow_id": "0b0e3f6f-4a5c-4a0e-9a1d-3f0a2a6f3a11",
+  "timestamp_unix_seconds": 1798130811,
+  "data": {
+    "task_external_id": "5f0c1b9e-7d0a-4c58-8c56-0f3a2e9b7d21",
+    "retry_count": 0,
+    "task_name": "my-task",
+    "step_id": "c1a7b8a2-93c4-4d0f-a0d5-6a1b3a8e4f55",
+    "workflow_run_id": "5f0c1b9e-7d0a-4c58-8c56-0f3a2e9b7d21",
+    "worker_id": "9d2f4c1a-6e3b-4f7a-b1c2-8a5d0e7f6b34",
+    "assigned_at": "2026-12-24T16:46:51.102938Z",
+    "acked_at": "2026-12-24T16:46:51.164201Z"
+  }
+}
+```
+
+#### `task-completed` and `task-cancelled`
+
+`data` only has the common fields.
+
+```json
+{
+  "event_type": "task-completed",
+  "workflow_id": "0b0e3f6f-4a5c-4a0e-9a1d-3f0a2a6f3a11",
+  "timestamp_unix_seconds": 1798130815,
+  "data": {
+    "task_external_id": "5f0c1b9e-7d0a-4c58-8c56-0f3a2e9b7d21",
+    "retry_count": 0,
+    "task_name": "my-task",
+    "step_id": "c1a7b8a2-93c4-4d0f-a0d5-6a1b3a8e4f55",
+    "workflow_run_id": "5f0c1b9e-7d0a-4c58-8c56-0f3a2e9b7d21"
+  }
+}
+```
+
+#### `task-failed`
+
+In addition to the common fields, `data` has a `reason`, which is one of:
+
+| Reason                         | Meaning                                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `error`                        | The task raised an error                                                                                     |
+| `execution-timed-out`          | The task ran for longer than its execution timeout                                                           |
+| `scheduling-timed-out`         | The task wasn't assigned to a worker before its schedule timeout                                             |
+| `max-reassignments-reached`    | The task was reassigned too many times, for instance because its workers kept disconnecting                  |
+| `expression-evaluation-failed` | Hatchet couldn't evaluate one of the expressions for the task, like a concurrency key, so the task never ran |
+
+```json
+{
+  "event_type": "task-failed",
+  "workflow_id": "0b0e3f6f-4a5c-4a0e-9a1d-3f0a2a6f3a11",
+  "timestamp_unix_seconds": 1798130815,
+  "data": {
+    "task_external_id": "5f0c1b9e-7d0a-4c58-8c56-0f3a2e9b7d21",
+    "retry_count": 2,
+    "task_name": "my-task",
+    "step_id": "c1a7b8a2-93c4-4d0f-a0d5-6a1b3a8e4f55",
+    "workflow_run_id": "5f0c1b9e-7d0a-4c58-8c56-0f3a2e9b7d21",
+    "reason": "error"
+  }
+}
+```
+
+The Python, TypeScript, and Go SDKs have types for each of these payloads:
+
+- In Python, `outbound_webhook_payload_adapter` validates a request body into the Pydantic model that matches its `event_type`.
+- In TypeScript, `OutboundWebhookPayload` is a union, so checking the `event_type` narrows the type of `data`. It's only a type, so it doesn't validate the request body.
+- In Go, unmarshalling a request body into `features.OutboundWebhookPayload` sets `Data` to the struct that matches the event type. Every one of those structs has a `Task()` method, which returns the common fields.
+
+In Ruby, you can parse the request body into a hash.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.python.outbound_webhooks.receiver.parse_the_payload}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.typescript.outbound_webhooks.receiver.parse_the_payload}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.go.outbound_webhooks.receiver.main.parse_the_payload}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet src={snippets.ruby.outbound_webhooks.receiver.parse_the_payload} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+## Verifying the signature
+
+To check that a request came from Hatchet, compute the HMAC-SHA256 of the raw request body using your signing secret, hex-encode it, and compare it to the `X-Hatchet-Signature` header.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.python.outbound_webhooks.receiver.verify_the_signature}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.typescript.outbound_webhooks.receiver.verify_the_signature}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.go.outbound_webhooks.receiver.main.verify_the_signature}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab>
+    <Snippet
+      src={snippets.ruby.outbound_webhooks.receiver.verify_the_signature}
+    />
+  </Tabs.Tab>
+</UniversalTabs>
+
+<Callout type="warning">
+  Make sure you compute the signature over the raw bytes of the request body,
+  before parsing it as JSON. Parsing and re-serializing the body can change it,
+  which will cause the signature not to match.
+</Callout>
+
+The body includes `timestamp_unix_seconds`, which is covered by the signature. If you'd like to protect against someone replaying an old request, you can reject requests where that timestamp is too far in the past.
+
+## Delivery
+
+Hatchet considers a request delivered if your endpoint responds with a `2xx` status code within ten seconds. Otherwise:
+
+- If your endpoint responds with a `5xx`, a `408`, or a `429`, doesn't respond in time, or can't be reached, Hatchet retries the request up to five times, waiting longer between each attempt.
+- If your endpoint responds with any other status code (including a redirect), Hatchet doesn't retry.
+
+There are a few other things to keep in mind when you're writing the code that receives these requests:
+
+1. **You might receive the same event more than once.** Hatchet can send an event again if something goes wrong partway through, so your endpoint should be able to handle duplicates. The combination of `event_type`, `task_external_id`, and `retry_count` identifies an event.
+2. **In rare cases, you might not receive an event.** Hatchet tries to deliver every event, but one can be lost if, for instance, there's an outage at the moment a task times out. If you can't afford to miss one, check the status of the task too.
+3. **Events can arrive out of order.** For instance, you could receive `task-completed` for a very short task before you receive `task-started`.
+4. **Requests are sent a limited number at a time.** Hatchet sends at most ten requests at once to each outbound webhook, so if your endpoint is slow and your workflow runs a lot of tasks, requests will take longer to arrive. A request that can't be sent within five minutes is dropped.

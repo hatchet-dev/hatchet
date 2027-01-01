@@ -1210,6 +1210,22 @@ CREATE TABLE v1_incoming_webhook (
     CHECK (LENGTH(name) > 0)
 );
 
+CREATE TYPE v1_outbound_webhook_event_type AS ENUM ('task-started', 'task-completed', 'task-failed', 'task-cancelled');
+
+CREATE TABLE v1_outbound_webhook (
+    tenant_id UUID NOT NULL,
+    name TEXT NOT NULL,
+    workflow_id UUID NOT NULL,
+    subscriptions v1_outbound_webhook_event_type[] NOT NULL,
+    destination_url TEXT NOT NULL,
+    encrypted_signing_secret BYTEA NOT NULL,
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CHECK (CARDINALITY(subscriptions) > 0),
+    PRIMARY KEY (tenant_id, name)
+);
+
 
 CREATE INDEX v1_match_condition_filter_idx ON v1_match_condition (
     tenant_id ASC,
@@ -3333,7 +3349,7 @@ CREATE TABLE v1_durable_event_log_branch_point (
 -- written against pkg/operator, hostable in process or out of process. HTTP_API is retained
 -- only because Postgres cannot drop enum values; the engine never instantiates operators of
 -- that kind.
-CREATE TYPE v1_operator_kind AS ENUM ('HTTP_API', 'DAG', 'GRPC', 'BULK_RUN_ACTIONS');
+CREATE TYPE v1_operator_kind AS ENUM ('HTTP_API', 'DAG', 'GRPC', 'BULK_RUN_ACTIONS', 'OUTBOUND_WEBHOOK');
 
 -- Who keeps an operator alive: for a DISPATCHER row the dispatcher claims the row through
 -- ClaimOperators and builds the operator from a factory inside the engine; SELF rows keep
@@ -3843,3 +3859,100 @@ LANGUAGE sql STABLE AS $$
     SELECT NOT EXISTS (SELECT FROM shard_identity_write_lock WHERE state = 'bound')
         OR EXISTS (SELECT FROM shard_cloud_member WHERE local_id = member_id AND active)
 $$;
+
+-- These triggers copy the accounts into v2_tenant, v2_user and v2_tenant_member (v2.sql), one way: v1 is the only writer.
+CREATE FUNCTION sync_tenant_to_v2() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO v2_tenant (id, created_at, updated_at, deleted_at, name, slug, analytics_opt_out, alert_member_emails)
+        VALUES (NEW."id", NEW."createdAt" AT TIME ZONE 'UTC', NEW."updatedAt" AT TIME ZONE 'UTC', NEW."deletedAt" AT TIME ZONE 'UTC', NEW."name", NEW."slug", NEW."analyticsOptOut", NEW."alertMemberEmails");
+    ELSIF TG_OP = 'UPDATE' THEN
+        UPDATE v2_tenant
+        SET id = NEW."id",
+            created_at = NEW."createdAt" AT TIME ZONE 'UTC',
+            updated_at = NEW."updatedAt" AT TIME ZONE 'UTC',
+            deleted_at = NEW."deletedAt" AT TIME ZONE 'UTC',
+            name = NEW."name",
+            slug = NEW."slug",
+            analytics_opt_out = NEW."analyticsOptOut",
+            alert_member_emails = NEW."alertMemberEmails"
+        WHERE id = OLD."id";
+    ELSE
+        DELETE FROM v2_tenant WHERE id = OLD."id";
+    END IF;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'v2_tenant has no row with id %', OLD."id";
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION sync_user_to_v2() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO v2_user (id, created_at, updated_at, deleted_at, email, email_verified, name)
+        VALUES (NEW."id", NEW."createdAt" AT TIME ZONE 'UTC', NEW."updatedAt" AT TIME ZONE 'UTC', NEW."deletedAt" AT TIME ZONE 'UTC', NEW."email", NEW."emailVerified", NEW."name");
+    ELSIF TG_OP = 'UPDATE' THEN
+        UPDATE v2_user
+        SET id = NEW."id",
+            created_at = NEW."createdAt" AT TIME ZONE 'UTC',
+            updated_at = NEW."updatedAt" AT TIME ZONE 'UTC',
+            deleted_at = NEW."deletedAt" AT TIME ZONE 'UTC',
+            email = NEW."email",
+            email_verified = NEW."emailVerified",
+            name = NEW."name"
+        WHERE id = OLD."id";
+    ELSE
+        DELETE FROM v2_user WHERE id = OLD."id";
+    END IF;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'v2_user has no row with id %', OLD."id";
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION sync_tenant_member_to_v2() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO v2_tenant_member (id, created_at, updated_at, tenant_id, user_id, role, can_view_payloads)
+        VALUES (NEW."id", NEW."createdAt" AT TIME ZONE 'UTC', NEW."updatedAt" AT TIME ZONE 'UTC', NEW."tenantId", NEW."userId", NEW."role"::text::v2_tenant_member_role, NEW."canViewPayloads");
+    ELSIF TG_OP = 'UPDATE' THEN
+        UPDATE v2_tenant_member
+        SET id = NEW."id",
+            created_at = NEW."createdAt" AT TIME ZONE 'UTC',
+            updated_at = NEW."updatedAt" AT TIME ZONE 'UTC',
+            tenant_id = NEW."tenantId",
+            user_id = NEW."userId",
+            role = NEW."role"::text::v2_tenant_member_role,
+            can_view_payloads = NEW."canViewPayloads"
+        WHERE id = OLD."id";
+    ELSE
+        DELETE FROM v2_tenant_member WHERE id = OLD."id";
+    END IF;
+
+    -- On delete, the row can already be gone: v2_tenant and v2_user cascade to it.
+    IF NOT FOUND AND TG_OP = 'UPDATE' THEN
+        RAISE EXCEPTION 'v2_tenant_member has no row with id %', OLD."id";
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
+-- Only the copied columns: the engine updates the partition columns often.
+CREATE TRIGGER sync_to_v2
+AFTER INSERT OR DELETE OR UPDATE OF "id", "createdAt", "updatedAt", "deletedAt", "name", "slug", "analyticsOptOut", "alertMemberEmails" ON "Tenant"
+FOR EACH ROW EXECUTE FUNCTION sync_tenant_to_v2();
+
+CREATE TRIGGER sync_to_v2
+AFTER INSERT OR DELETE OR UPDATE ON "User"
+FOR EACH ROW EXECUTE FUNCTION sync_user_to_v2();
+
+CREATE TRIGGER sync_to_v2
+AFTER INSERT OR DELETE OR UPDATE ON "TenantMember"
+FOR EACH ROW EXECUTE FUNCTION sync_tenant_member_to_v2();

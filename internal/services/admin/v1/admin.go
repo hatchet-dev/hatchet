@@ -5,6 +5,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
+	adminv2 "github.com/hatchet-dev/hatchet/internal/services/admin/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
 	"github.com/hatchet-dev/hatchet/internal/services/scheduler/v1"
@@ -41,6 +42,8 @@ type AdminServiceImpl struct {
 	pubBuffer *msgqueue.MQPubBuffer
 
 	maxInternalRetryCount int32
+
+	v2 *adminv2.AdminService
 }
 
 type AdminServiceOpt func(*AdminServiceOpts)
@@ -195,6 +198,7 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		tw:                    tw,
 		pubBuffer:             pubBuffer,
 		maxInternalRetryCount: opts.maxInternalRetryCount,
+		v2:                    &adminv2.AdminService{},
 	}, nil
 }
 

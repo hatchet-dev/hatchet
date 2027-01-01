@@ -52,6 +52,7 @@ Ruby SDK reference (overview: https://docs.hatchet.run/reference/ruby.md):
 - Scheduled Runs: https://docs.hatchet.run/reference/ruby/feature-clients/scheduled.md (guide: https://docs.hatchet.run/v1/scheduled-runs.md)
 - Streams: https://docs.hatchet.run/reference/ruby/feature-clients/streams.md
 - Tenant: https://docs.hatchet.run/reference/ruby/feature-clients/tenant.md
+- Webhooks: https://docs.hatchet.run/reference/ruby/feature-clients/webhooks.md (guide: https://docs.hatchet.run/v1/webhooks.md)
 - Workers: https://docs.hatchet.run/reference/ruby/feature-clients/workers.md (guide: https://docs.hatchet.run/v1/workers.md)
 - Workflows: https://docs.hatchet.run/reference/ruby/feature-clients/workflows.md (guide: https://docs.hatchet.run/v1/tasks.md)
 

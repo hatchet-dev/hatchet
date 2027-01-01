@@ -9,9 +9,11 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/internal/services/controllers/olap/signal"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -94,6 +96,12 @@ func (tc *TasksControllerImpl) processTaskTimeouts(ctx context.Context, tenantId
 				err)
 
 		}
+	}
+
+	if err := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantIdUUID, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonExecutionTimeout)
+	}); err != nil {
+		tc.l.Error().Ctx(ctx).Err(err).Str("tenant_id", tenantIdUUID.String()).Msg("could not trigger outbound webhook deliveries")
 	}
 
 	return shouldContinue, nil

@@ -11,6 +11,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	adminv2 "github.com/hatchet-dev/hatchet/internal/services/admin/v2"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
@@ -39,6 +40,8 @@ type AdminServiceImpl struct {
 	tw                  *trigger.TriggerWriter
 	pubBuffer           *msgqueue.MQPubBuffer
 	grpcTriggersEnabled bool
+
+	v2 *adminv2.WorkflowService
 }
 
 type AdminServiceOpt func(*AdminServiceOpts)
@@ -186,6 +189,7 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		tw:                  tw,
 		pubBuffer:           pubBuffer,
 		grpcTriggersEnabled: opts.grpcTriggersEnabled,
+		v2:                  &adminv2.WorkflowService{},
 	}, nil
 }
 

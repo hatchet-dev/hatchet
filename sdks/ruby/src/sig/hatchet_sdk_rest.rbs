@@ -163,6 +163,10 @@ module HatchetSdkRest
     def initialize: (untyped api_client) -> void
   end
 
+  class WebhookApi
+    def initialize: (untyped api_client) -> void
+  end
+
   class CELApi
     def initialize: (untyped api_client) -> void
   end
@@ -217,6 +221,10 @@ module HatchetSdkRest
 
   class V1CreateFilterRequest
     def initialize: (?workflow_id: String, ?expression: String, ?scope: String, ?payload: Hash[String, untyped]?) -> void
+  end
+
+  class V1CreateOutboundWebhookRequest
+    def initialize: (?name: String, ?workflow_id: String, ?subscriptions: Array[String], ?destination_url: String, ?signing_secret: String) -> void
   end
 
   class V1UpdateFilterRequest

@@ -25,7 +25,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/validator"
 )
 
-func newAllocatedResourcesTestRepos(pool *pgxpool.Pool) (*workflowRepository, *workflowScheduleRepository, *webhookRepository) {
+func newAllocatedResourcesTestRepos(pool *pgxpool.Pool) (*workflowRepository, *workflowScheduleRepository, *incomingWebhookRepository) {
 	logger := zerolog.Nop()
 	shared := &sharedRepository{
 		pool:       fairpool.Ungated(pool),
@@ -39,7 +39,7 @@ func newAllocatedResourcesTestRepos(pool *pgxpool.Pool) (*workflowRepository, *w
 	}
 	return &workflowRepository{sharedRepository: shared},
 		&workflowScheduleRepository{sharedRepository: shared},
-		&webhookRepository{sharedRepository: shared}
+		&incomingWebhookRepository{sharedRepository: shared}
 }
 
 func TestCountAllocatedResourcesByTenant(t *testing.T) {

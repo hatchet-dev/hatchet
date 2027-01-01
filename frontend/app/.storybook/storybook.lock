@@ -6,8 +6,8 @@
   "schema": 1,
   "firstSeen": {
     "version": "10.6.11",
-    "at": "2026-12-31T20:47:01Z",
+    "at": "2026-12-31T22:21:19Z",
     "configSince": "2026-10-20T13:02:58Z"
   },
-  "checksum": "db30e7f89c7ab023545cfe1fa57d2d9ce40c8bc643900c6fd8e33aa987471f9b"
+  "checksum": "73660cd47883788b4a45ba28a4bce5a3ad50bf4d8ad2c7e71f9fc7fe1b2ff4b6"
 }

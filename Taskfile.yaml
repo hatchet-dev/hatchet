@@ -54,6 +54,8 @@ tasks:
         SERVER_GRPC_INSECURE=true
         SERVER_INTERNAL_CLIENT_BASE_STRATEGY=none
         SERVER_INTERNAL_CLIENT_BASE_INHERIT_BASE=false
+
+        SERVER_OUTBOUND_WEBHOOK_INSECURE_DESTINATIONS=true
         EOF
   fmt-go:
     cmd: gofmt -s -w .
@@ -303,14 +305,6 @@ tasks:
     cmds:
       - python3 hack/v2-schema/format.py --check sql/schema/v2.sql
       - sh -c 'ls sql/migrations/v2/*.sql >/dev/null 2>&1 && python3 hack/v2-schema/format.py --check sql/migrations/v2/*.sql || true'
-  v2-schema-apply:
-    desc: Load the v2 schema (sql/schema/v2.sql) into a fresh database at DATABASE_URL and bootstrap its partitions. Not a migration; see the file's header.
-    cmds:
-      - go run ./hack/v2-schema
-  v2-schema-reset:
-    desc: Drop every v2_* object from the database at DATABASE_URL, then load the v2 schema again.
-    cmds:
-      - go run ./hack/v2-schema --reset
   generate-hatchet-oss-model:
     desc: Generate a standalone HTML view of the hatchet-oss database model
     cmd: python3 hack/db/generate-oss-db-model.py {{.CLI_ARGS}}

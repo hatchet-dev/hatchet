@@ -27,7 +27,7 @@ func (w *V1WebhooksService) V1WebhookList(ctx echo.Context, request gen.V1Webhoo
 		webhookNames = *request.Params.WebhookNames
 	}
 
-	webhooks, err := w.config.V1.Webhooks().ListWebhooks(
+	webhooks, err := w.config.V1.IncomingWebhooks().ListWebhooks(
 		ctx.Request().Context(),
 		tenant.ID,
 		v1.ListWebhooksOpts{

@@ -171,7 +171,7 @@ func TestDeliver_RedirectNotFollowed(t *testing.T) {
 
 func TestDeliver_ResponseTooLarge(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusInternalServerError)
 		fmt.Fprint(w, strings.Repeat("A", 1024))
 	}))
 	defer srv.Close()
@@ -179,8 +179,9 @@ func TestDeliver_ResponseTooLarge(t *testing.T) {
 	s, endpoint := newServerSender(t, srv, 100) // cap below body size
 
 	res, err := s.Deliver(context.Background(), http.MethodPost, endpoint, []byte("{}"), nil)
-	assert.Nil(t, res)
-	assert.ErrorIs(t, err, ErrResponseTooLarge)
+	require.ErrorIs(t, err, ErrResponseTooLarge)
+	assert.Equal(t, http.StatusInternalServerError, res.StatusCode)
+	assert.Len(t, res.BodyPrefix, 100)
 }
 
 func TestDeliver_NoClientImposedTimeout(t *testing.T) {

@@ -6,27 +6,36 @@ title: "Webhooks"
 
 Bases: `BaseRestClient`
 
-The webhooks client provides methods for managing incoming webhooks in Hatchet.
+The webhooks client provides methods for managing incoming and outbound webhooks in Hatchet.
 
-Webhooks allow external systems to trigger Hatchet workflows by sending HTTP
+Incoming webhooks allow external systems to trigger Hatchet workflows by sending HTTP
 requests to dedicated endpoints. This enables real-time integration with
 third-party services like GitHub, Stripe, Slack, or any system that can send
 webhook events.
 
+Outbound webhooks send HTTP requests from Hatchet to a URL you choose when tasks
+change state. They are managed with the methods ending in `_outbound`.
+
 Methods:
 
-| Name         | Description                       |
-| ------------ | --------------------------------- |
-| `aio_create` | Create a new webhook.             |
-| `aio_delete` | Delete a webhook by its name.     |
-| `aio_get`    | Get a webhook by its name.        |
-| `aio_list`   | List webhooks for a given tenant. |
-| `aio_update` | Update a webhook by its name.     |
-| `create`     | Create a new webhook.             |
-| `delete`     | Delete a webhook by its name.     |
-| `get`        | Get a webhook by its name.        |
-| `list`       | List webhooks for a given tenant. |
-| `update`     | Update a webhook by its name.     |
+| Name                  | Description                                                                                                                                                                                              |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aio_create`          | Create a new webhook.                                                                                                                                                                                    |
+| `aio_create_outbound` | Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. If an outbound webhook with this name already exists, it is overwritten. |
+| `aio_delete`          | Delete a webhook by its name.                                                                                                                                                                            |
+| `aio_delete_outbound` | Delete an outbound webhook by its name.                                                                                                                                                                  |
+| `aio_get`             | Get a webhook by its name.                                                                                                                                                                               |
+| `aio_list`            | List webhooks for a given tenant.                                                                                                                                                                        |
+| `aio_list_outbound`   | List all outbound webhooks for the tenant.                                                                                                                                                               |
+| `aio_update`          | Update a webhook by its name.                                                                                                                                                                            |
+| `create`              | Create a new webhook.                                                                                                                                                                                    |
+| `create_outbound`     | Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. If an outbound webhook with this name already exists, it is overwritten. |
+| `delete`              | Delete a webhook by its name.                                                                                                                                                                            |
+| `delete_outbound`     | Delete an outbound webhook by its name.                                                                                                                                                                  |
+| `get`                 | Get a webhook by its name.                                                                                                                                                                               |
+| `list`                | List webhooks for a given tenant.                                                                                                                                                                        |
+| `list_outbound`       | List all outbound webhooks for the tenant.                                                                                                                                                               |
+| `update`              | Update a webhook by its name.                                                                                                                                                                            |
 
 ### Functions
 
@@ -52,6 +61,26 @@ Returns:
 | ----------- | -------------------- |
 | `V1Webhook` | The created webhook. |
 
+#### `aio_create_outbound`
+
+Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. If an outbound webhook with this name already exists, it is overwritten.
+
+Parameters:
+
+| Name              | Type                                                                               | Description                                                                                                                                                                                  | Default    |
+| ----------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `name`            | `str`                                                                              | The name of the outbound webhook.                                                                                                                                                            | _required_ |
+| `workflow_id`     | `str`                                                                              | The ID of the workflow to send task events for.                                                                                                                                              | _required_ |
+| `destination_url` | `str`                                                                              | The https URL to send requests to.                                                                                                                                                           | _required_ |
+| `subscriptions`   | `list[Literal['task-started', 'task-completed', 'task-failed', 'task-cancelled']]` | The events to send requests for.                                                                                                                                                             | _required_ |
+| `signing_secret`  | `str`                                                                              | The secret used to sign requests, at least 32 characters. Each request has an `X-Hatchet-Signature` header with the hex-encoded HMAC-SHA256 of the raw request body, keyed with this secret. | _required_ |
+
+Returns:
+
+| Type                | Description                   |
+| ------------------- | ----------------------------- |
+| `V1OutboundWebhook` | The created outbound webhook. |
+
 #### `aio_delete`
 
 Delete a webhook by its name.
@@ -67,6 +96,22 @@ Returns:
 | Type        | Description          |
 | ----------- | -------------------- |
 | `V1Webhook` | The deleted webhook. |
+
+#### `aio_delete_outbound`
+
+Delete an outbound webhook by its name.
+
+Parameters:
+
+| Name           | Type  | Description                                 | Default    |
+| -------------- | ----- | ------------------------------------------- | ---------- |
+| `webhook_name` | `str` | The name of the outbound webhook to delete. | _required_ |
+
+Returns:
+
+| Type                | Description                   |
+| ------------------- | ----------------------------- |
+| `V1OutboundWebhook` | The deleted outbound webhook. |
 
 #### `aio_get`
 
@@ -102,6 +147,16 @@ Returns:
 | Type              | Description                                         |
 | ----------------- | --------------------------------------------------- |
 | `list[V1Webhook]` | A list of webhooks matching the specified criteria. |
+
+#### `aio_list_outbound`
+
+List all outbound webhooks for the tenant.
+
+Returns:
+
+| Type                      | Description                  |
+| ------------------------- | ---------------------------- |
+| `list[V1OutboundWebhook]` | A list of outbound webhooks. |
 
 #### `aio_update`
 
@@ -145,6 +200,26 @@ Returns:
 | ----------- | -------------------- |
 | `V1Webhook` | The created webhook. |
 
+#### `create_outbound`
+
+Create an outbound webhook, which sends a request to a URL when one of the subscribed events happens to a task in the workflow. If an outbound webhook with this name already exists, it is overwritten.
+
+Parameters:
+
+| Name              | Type                                                                               | Description                                                                                                                                                                                  | Default    |
+| ----------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `name`            | `str`                                                                              | The name of the outbound webhook.                                                                                                                                                            | _required_ |
+| `workflow_id`     | `str`                                                                              | The ID of the workflow to send task events for.                                                                                                                                              | _required_ |
+| `destination_url` | `str`                                                                              | The https URL to send requests to.                                                                                                                                                           | _required_ |
+| `subscriptions`   | `list[Literal['task-started', 'task-completed', 'task-failed', 'task-cancelled']]` | The events to send requests for.                                                                                                                                                             | _required_ |
+| `signing_secret`  | `str`                                                                              | The secret used to sign requests, at least 32 characters. Each request has an `X-Hatchet-Signature` header with the hex-encoded HMAC-SHA256 of the raw request body, keyed with this secret. | _required_ |
+
+Returns:
+
+| Type                | Description                   |
+| ------------------- | ----------------------------- |
+| `V1OutboundWebhook` | The created outbound webhook. |
+
 #### `delete`
 
 Delete a webhook by its name.
@@ -160,6 +235,22 @@ Returns:
 | Type        | Description          |
 | ----------- | -------------------- |
 | `V1Webhook` | The deleted webhook. |
+
+#### `delete_outbound`
+
+Delete an outbound webhook by its name.
+
+Parameters:
+
+| Name           | Type  | Description                                 | Default    |
+| -------------- | ----- | ------------------------------------------- | ---------- |
+| `webhook_name` | `str` | The name of the outbound webhook to delete. | _required_ |
+
+Returns:
+
+| Type                | Description                   |
+| ------------------- | ----------------------------- |
+| `V1OutboundWebhook` | The deleted outbound webhook. |
 
 #### `get`
 
@@ -195,6 +286,16 @@ Returns:
 | Type              | Description                                         |
 | ----------------- | --------------------------------------------------- |
 | `list[V1Webhook]` | A list of webhooks matching the specified criteria. |
+
+#### `list_outbound`
+
+List all outbound webhooks for the tenant.
+
+Returns:
+
+| Type                      | Description                  |
+| ------------------------- | ---------------------------- |
+| `list[V1OutboundWebhook]` | A list of outbound webhooks. |
 
 #### `update`
 

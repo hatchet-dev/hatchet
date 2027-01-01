@@ -11,6 +11,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
@@ -28,7 +29,17 @@ type recvResult struct {
 // dispatcher's fan-out and acks go out through the session handle, and both write through it.
 // This goroutine consumes heartbeats, action deltas and pauses.
 func (s *OperatorServiceImpl) Listen(ctx context.Context, stream *connect.BidiStream[v1contracts.OperatorListenRequest, v1contracts.OperatorListenResponse]) error {
-	tenant, op, err := s.authorizeOperator(ctx)
+	tenant, err := tenantFromContext(ctx)
+
+	if err != nil {
+		return err
+	}
+
+	if routing.IsV2(ctx) {
+		return s.v2.Listen(ctx, tenant.ID, stream.Receive, stream.Send)
+	}
+
+	op, err := s.authorizeOperator(ctx, tenant)
 
 	if err != nil {
 		return err

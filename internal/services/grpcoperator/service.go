@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
+	grpcoperatorv2 "github.com/hatchet-dev/hatchet/internal/services/grpcoperator/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1/v1connect"
@@ -47,6 +48,8 @@ type OperatorServiceImpl struct {
 	svc     *operatorsvc.Service
 	durable durableTaskDelegate
 	l       *zerolog.Logger
+
+	v2 *grpcoperatorv2.OperatorService
 }
 
 type OperatorServiceOpt func(*OperatorServiceOpts)
@@ -158,6 +161,7 @@ func New(fs ...OperatorServiceOpt) (*OperatorServiceImpl, error) {
 		svc:     svc,
 		durable: opts.dispatcher.V1(),
 		l:       &newLogger,
+		v2:      &grpcoperatorv2.OperatorService{},
 	}, nil
 }
 
@@ -167,22 +171,20 @@ func (s *OperatorServiceImpl) Cleanup() error {
 }
 
 // tenantFromContext returns the tenant attached by the auth middleware.
-func tenantFromContext(ctx context.Context) (*sqlcv1.Tenant, bool) {
+func tenantFromContext(ctx context.Context) (*sqlcv1.Tenant, error) {
 	tenant, ok := ctx.Value("tenant").(*sqlcv1.Tenant)
 
-	return tenant, ok && tenant != nil
+	if !ok || tenant == nil {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("tenant not found in request context"))
+	}
+
+	return tenant, nil
 }
 
 // authorizeOperator resolves the calling operator from the hatchet-operator-id request header
 // and the token's tenant. Parsing the header is this package's job; deciding whether the
 // operator may be used is the service's.
-func (s *OperatorServiceImpl) authorizeOperator(ctx context.Context) (*sqlcv1.Tenant, *sqlcv1.V1Operator, error) {
-	tenant, ok := tenantFromContext(ctx)
-
-	if !ok {
-		return nil, nil, connect.NewError(connect.CodeUnauthenticated, errors.New("tenant not found in request context"))
-	}
-
+func (s *OperatorServiceImpl) authorizeOperator(ctx context.Context, tenant *sqlcv1.Tenant) (*sqlcv1.V1Operator, error) {
 	value := ""
 
 	if info, ok := connect.CallInfoForHandlerContext(ctx); ok {
@@ -190,22 +192,16 @@ func (s *OperatorServiceImpl) authorizeOperator(ctx context.Context) (*sqlcv1.Te
 	}
 
 	if value == "" {
-		return nil, nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("missing %s metadata", OperatorIdMetadataKey))
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("missing %s metadata", OperatorIdMetadataKey))
 	}
 
 	operatorId, err := uuid.Parse(value)
 
 	if err != nil {
-		return nil, nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid %s metadata: %s is not a uuid", OperatorIdMetadataKey, value))
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid %s metadata: %s is not a uuid", OperatorIdMetadataKey, value))
 	}
 
-	op, err := s.svc.AuthorizeOperator(ctx, tenant, operatorId)
-
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return tenant, op, nil
+	return s.svc.AuthorizeOperator(ctx, tenant, operatorId)
 }
 
 // authorizeWorker checks that workerIdStr names a worker owned by op.

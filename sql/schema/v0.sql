@@ -45,6 +45,7 @@ CREATE TYPE "LimitResource" AS ENUM (
     'CRON',
     'SCHEDULE',
     'INCOMING_WEBHOOK',
+    'OUTBOUND_WEBHOOK',
     'STREAM_TOPIC',
     'STREAM_MESSAGE',
     'STREAM_RETENTION'
@@ -635,6 +636,7 @@ CREATE TABLE "Tenant" (
     "canUpgradeV1" BOOLEAN NOT NULL DEFAULT true,
     "onboardingData" JSONB,
     "environment" "TenantEnvironment",
+    "v2OptedInAt" TIMESTAMPTZ,
 
     CONSTRAINT "Tenant_pkey" PRIMARY KEY ("id")
 );

@@ -672,13 +672,26 @@ func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uui
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
 
-	msgs := msgqueue.JSONConvert[v1.TaskIdInsertedAtRetryCount](payloads)
-	ackedTasks := enumerables.Map(msgs, func(msg *v1.TaskIdInsertedAtRetryCount) v1.TaskIdInsertedAtRetryCount { return *msg })
+	msgs := msgqueue.JSONConvert[tasktypes.AckedTaskPayload](payloads)
+	ackedTasks := enumerables.Map(msgs, func(msg *tasktypes.AckedTaskPayload) v1.TaskIdInsertedAtRetryCount {
+		return msg.TaskIdInsertedAtRetryCount
+	})
 
-	if err := tc.repov1.Tasks().MarkTaskRuntimesAcked(ctx, tenantId, ackedTasks); err != nil {
+	acks, err := tc.repov1.Tasks().MarkTaskRuntimesAcked(ctx, tenantId, ackedTasks)
+
+	if err != nil {
 		err = fmt.Errorf("could not mark tasks as acked: %w", err)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "could not mark tasks as acked")
+		return err
+	}
+
+	if err := tc.signaler.TriggerOutboundWebhookDeliveries(ctx, tenantId, func() []v1.OutboundWebhookPayload {
+		return signal.BuildTaskStartedWebhookPayloads(acks, msgs)
+	}); err != nil {
+		err = fmt.Errorf("could not trigger outbound webhook deliveries: %w", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "could not trigger outbound webhook deliveries")
 		return err
 	}
 
@@ -741,6 +754,15 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 	}
 
 	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
+
+	if err := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return signal.BuildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCompleted)
+	}); err != nil {
+		err = fmt.Errorf("could not trigger outbound webhook deliveries: %w", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "could not trigger outbound webhook deliveries")
+		return err
+	}
 
 	return nil
 }
@@ -868,6 +890,15 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 		return err
 	}
 
+	if err := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonError)
+	}); err != nil {
+		err = fmt.Errorf("could not trigger outbound webhook deliveries: %w", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "could not trigger outbound webhook deliveries")
+		return err
+	}
+
 	return nil
 }
 
@@ -967,6 +998,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 	msgs := msgqueue.JSONConvert[tasktypes.CancelledTaskPayload](payloads)
 	shouldTasksNotify := make(map[int64]bool)
 	cancelMsgByTaskId := make(map[int64]string)
+	schedulingTimedOut := make(map[int64]bool)
 
 	for _, msg := range msgs {
 		opts = append(opts, v1.TaskIdInsertedAtRetryCount{
@@ -977,6 +1009,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 
 		shouldTasksNotify[msg.TaskId] = msg.ShouldNotify
 		cancelMsgByTaskId[msg.TaskId] = msg.EventMessage
+		schedulingTimedOut[msg.TaskId] = msg.EventType == enums.V1EventTypeOlapSCHEDULINGTIMEDOUT
 	}
 
 	res, err := tc.repov1.Tasks().CancelTasks(ctx, tenantId, opts)
@@ -1088,6 +1121,19 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 		if tenantMetricsEnabled {
 			prometheus.TenantCancelledTasks.WithLabelValues(tenantId.String()).Inc()
 		}
+	}
+
+	// scheduling timeouts are published as cancellations, but the task's status is FAILED
+	if webhookErr := tc.signaler.TriggerOutboundWebhookDeliveriesForReleasedTasks(ctx, tenantId, res.ReleasedTasks, func(t *sqlcv1.ReleaseTasksRow) v1.OutboundWebhookPayload {
+		if schedulingTimedOut[t.ID] {
+			return signal.BuildTaskFailedWebhookPayload(t, v1.OutboundWebhookTaskFailedReasonSchedulingTimeout)
+		}
+
+		return signal.BuildTaskFinishedWebhookPayload(t, enums.V1OutboundWebhookEventTypeTaskCancelled)
+	}); webhookErr != nil {
+		span.RecordError(webhookErr)
+		span.SetStatus(codes.Error, "could not trigger outbound webhook deliveries")
+		outerErr = multierror.Append(outerErr, webhookErr)
 	}
 
 	// outerErr accumulates every per-task publish failure above (including the orchestrator

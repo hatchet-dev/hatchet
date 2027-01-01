@@ -13,6 +13,7 @@ import (
 	v1connect "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1/v1connect"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/streams"
+	streamsv2 "github.com/hatchet-dev/hatchet/internal/services/streams/v2"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
@@ -91,6 +92,8 @@ type ServiceImpl struct {
 	publisher      *publishBatcher
 	streamSessions *streams.Registry
 	topicPollers   *topicPollerRegistry
+
+	v2 *streamsv2.Service
 }
 
 func NewService(fs ...ServiceOptFunc) (Service, error) {
@@ -109,6 +112,7 @@ func NewService(fs ...ServiceOptFunc) (Service, error) {
 		publisher:      newPublishBatcher(opts.repov1.Streams(), opts.pubsub, opts.l, publishBatchWorkers),
 		streamSessions: streams.NewRegistry(),
 		topicPollers:   newTopicPollerRegistry(opts.repov1.Streams(), opts.pubsub, opts.l, subscribeTailPollInterval, subscribeIdleHangupTimeout),
+		v2:             &streamsv2.Service{},
 	}, nil
 }
 

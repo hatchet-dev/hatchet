@@ -38,6 +38,10 @@ type ListWebhooksQuery = Parameters<typeof api.v1WebhookList>[1];
 
 export const queries = createQueryKeyStore({
   controlPlane: {
+    incidents: () => ({
+      queryKey: ['user-incidents:list'],
+      queryFn: async () => (await controlPlaneApi.userListIncidents()).data,
+    }),
     billing: (organization: string) => ({
       queryKey: ['organization-billing-state:get', organization],
       queryFn: async () =>
@@ -236,6 +240,12 @@ export const queries = createQueryKeyStore({
     list: (tenant: string, params?: ListWebhooksQuery) => ({
       queryKey: ['v1:webhook:list', tenant],
       queryFn: async () => (await api.v1WebhookList(tenant, params)).data,
+    }),
+  },
+  v1OutboundWebhooks: {
+    list: (tenant: string) => ({
+      queryKey: ['v1:outbound-webhook:list', tenant],
+      queryFn: async () => (await api.v1OutboundWebhookList(tenant)).data,
     }),
   },
   v1SandboxProviders: {

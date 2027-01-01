@@ -232,13 +232,14 @@
     },
     "webhooks": {
       "title": "Webhooks",
-      "description": "Manage incoming webhooks that trigger runs from external services",
+      "description": "Manage incoming webhooks that trigger runs, and outbound webhooks that notify your services",
       "guide": "/v1/webhooks",
       "guideTitle": "Webhooks",
       "slugs": {
         "python": "webhooks",
         "typescript": "webhooks",
-        "go": "webhooks"
+        "go": "webhooks",
+        "ruby": "webhooks"
       }
     },
     "workers": {

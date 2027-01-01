@@ -18,6 +18,7 @@ module Hatchet
   require_relative "hatchet/features/cel"
   require_relative "hatchet/features/workflows"
   require_relative "hatchet/features/filters"
+  require_relative "hatchet/features/webhooks"
   require_relative "hatchet/features/metrics"
   require_relative "hatchet/features/rate_limits"
   require_relative "hatchet/features/cron"
@@ -177,6 +178,13 @@ module Hatchet
     # @return [Hatchet::Features::Filters]
     def filters
       @filters ||= Hatchet::Features::Filters.new(rest_client, @config)
+    end
+
+    # The webhooks client is a client for managing outbound webhooks, which send
+    # HTTP requests from Hatchet to a URL you choose when tasks change state.
+    # @return [Hatchet::Features::Webhooks]
+    def webhooks
+      @webhooks ||= Hatchet::Features::Webhooks.new(rest_client, @config)
     end
 
     # The metrics client is a client for reading metrics out of Hatchet's

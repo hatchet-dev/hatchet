@@ -188,6 +188,8 @@ type TenantRepository interface {
 
 	DeleteTenant(ctx context.Context, id uuid.UUID) error
 
+	OptInToV2(ctx context.Context, id uuid.UUID) error
+
 	GetTenantUsageData(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.GetTenantUsageDataRow, error)
 
 	CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error)
@@ -1011,6 +1013,20 @@ func (r *tenantRepository) DeleteTenant(ctx context.Context, id uuid.UUID) error
 	return nil
 }
 
+func (r *tenantRepository) OptInToV2(ctx context.Context, id uuid.UUID) error {
+	updated, err := r.queries.OptInTenantToV2(ctx, r.pool.ForTenant(id), id)
+
+	if err != nil {
+		return err
+	}
+
+	if updated == 0 {
+		return fmt.Errorf("tenant %s does not exist or is deleted", id)
+	}
+
+	return nil
+}
+
 func (r *tenantRepository) GetTenantUsageData(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.GetTenantUsageDataRow, error) {
 	db := r.pool.ForTenant(tenantId)
 
@@ -1029,7 +1045,7 @@ func getPartitionName() pgtype.Text {
 
 func (r *tenantRepository) CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error) {
 	return r.queries.CountTenantFeatureUsage(ctx, r.pool.ForShared(), sqlcv1.CountTenantFeatureUsageParams{
-		Tenantids:                  tenantIds,
-		Bulkrunactionworkflownames: BulkRunActionWorkflowNames,
+		Tenantids:             tenantIds,
+		Internalworkflownames: InternalWorkflowNames,
 	})
 }

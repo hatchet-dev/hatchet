@@ -159,8 +159,8 @@ WHERE
 `
 
 type CountTenantFeatureUsageParams struct {
-	Tenantids                  []uuid.UUID `json:"tenantids"`
-	Bulkrunactionworkflownames []string    `json:"bulkrunactionworkflownames"`
+	Tenantids             []uuid.UUID `json:"tenantids"`
+	Internalworkflownames []string    `json:"internalworkflownames"`
 }
 
 type CountTenantFeatureUsageRow struct {
@@ -181,7 +181,7 @@ type CountTenantFeatureUsageRow struct {
 }
 
 func (q *Queries) CountTenantFeatureUsage(ctx context.Context, db DBTX, arg CountTenantFeatureUsageParams) ([]*CountTenantFeatureUsageRow, error) {
-	rows, err := db.Query(ctx, countTenantFeatureUsage, arg.Tenantids, arg.Bulkrunactionworkflownames)
+	rows, err := db.Query(ctx, countTenantFeatureUsage, arg.Tenantids, arg.Internalworkflownames)
 	if err != nil {
 		return nil, err
 	}

@@ -12,6 +12,7 @@
     "scheduled",
     "streams",
     "tenant",
+    "webhooks",
     "workers",
     "workflows"
   ],

@@ -213,8 +213,8 @@ func (r *concurrencyOverviewRepository) getOverview(ctx context.Context, tenantI
 
 func (r *concurrencyOverviewRepository) listStrategySummaries(ctx context.Context, tenantId uuid.UUID) (*concurrencyOverview, error) {
 	taskStrategies, err := r.queries.ListTaskConcurrencyStrategiesForTenant(ctx, r.pool.ForTenant(tenantId), sqlcv1.ListTaskConcurrencyStrategiesForTenantParams{
-		Tenantid:                   tenantId,
-		Bulkrunactionworkflownames: BulkRunActionWorkflowNames,
+		Tenantid:              tenantId,
+		Internalworkflownames: InternalWorkflowNames,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list task concurrency strategies: %w", err)

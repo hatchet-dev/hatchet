@@ -1796,7 +1796,6 @@ CREATE TYPE v2_invite_link_status AS ENUM (
     'REJECTED'
 );
 
--- a row here is what opts a tenant into v2.
 CREATE TABLE v2_tenant (
     id                   uuid                NOT NULL,
     created_at           timestamptz         NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1924,6 +1923,27 @@ CREATE INDEX v2_user_session_user_id_idx ON v2_user_session (user_id) WHERE user
 CREATE UNIQUE INDEX v2_tenant_member_tenant_id_user_id_key ON v2_tenant_member (tenant_id, user_id);
 
 CREATE INDEX v2_api_token_tenant_id_idx ON v2_api_token (tenant_id);
+
+-- Rejects direct writes to the copies. The v1 sync triggers write at a trigger depth above 0.
+CREATE FUNCTION v2_refuse_direct_account_write() RETURNS trigger
+    LANGUAGE plpgsql AS
+$$
+BEGIN
+    RAISE EXCEPTION '% is a copy of the v1 table; write to that one instead', TG_TABLE_NAME;
+END;
+$$;
+
+CREATE TRIGGER v2_tenant_refuse_direct_write
+    BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON v2_tenant
+    FOR EACH STATEMENT WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION v2_refuse_direct_account_write();
+
+CREATE TRIGGER v2_user_refuse_direct_write
+    BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON v2_user
+    FOR EACH STATEMENT WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION v2_refuse_direct_account_write();
+
+CREATE TRIGGER v2_tenant_member_refuse_direct_write
+    BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON v2_tenant_member
+    FOR EACH STATEMENT WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION v2_refuse_direct_account_write();
 
 
 -- -----------------------------------------------------------------------------------------------------

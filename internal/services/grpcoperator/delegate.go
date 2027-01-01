@@ -8,6 +8,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
@@ -16,7 +17,17 @@ import (
 // event's worker must belong to the calling operator; the dispatcher then handles it exactly
 // like an SDK worker's event.
 func (s *OperatorServiceImpl) SendStepActionEvent(ctx context.Context, req *contracts.StepActionEvent) (*contracts.ActionEventResponse, error) {
-	tenant, op, err := s.authorizeOperator(ctx)
+	tenant, err := tenantFromContext(ctx)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if routing.IsV2(ctx) {
+		return s.v2.SendStepActionEvent(ctx, tenant.ID, req)
+	}
+
+	op, err := s.authorizeOperator(ctx, tenant)
 
 	if err != nil {
 		return nil, err
@@ -32,7 +43,17 @@ func (s *OperatorServiceImpl) SendStepActionEvent(ctx context.Context, req *cont
 // again), so a second register_worker is refused as a protocol error rather than re-checked:
 // the stream stays bound to the worker it was authorized for.
 func (s *OperatorServiceImpl) DurableTask(ctx context.Context, stream *connect.BidiStream[v1contracts.DurableTaskRequest, v1contracts.DurableTaskResponse]) error {
-	tenant, op, err := s.authorizeOperator(ctx)
+	tenant, err := tenantFromContext(ctx)
+
+	if err != nil {
+		return err
+	}
+
+	if routing.IsV2(ctx) {
+		return s.v2.DurableTask(ctx, tenant.ID, stream.Receive, stream.Send)
+	}
+
+	op, err := s.authorizeOperator(ctx, tenant)
 
 	if err != nil {
 		return err

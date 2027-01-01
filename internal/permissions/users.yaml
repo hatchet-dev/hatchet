@@ -49,6 +49,8 @@ roles:
       - V1StreamPayloadUpload
       - V1WebhookDelete
       - V1WebhookUpdate
+      - V1OutboundWebhookCreate
+      - V1OutboundWebhookDelete
       - CronWorkflowTriggerCreate
       - WorkerUpdate
       - WorkflowRunCreate
@@ -174,6 +176,7 @@ roles:
       - LivenessGet
       - UserUpdateGithubOauthStart
       - V1WebhookList
+      - V1OutboundWebhookList
       - V1FilterList
       - V1ConcurrencyStrategyList
       - V1ConcurrencyKeyList
