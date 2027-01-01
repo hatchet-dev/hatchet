@@ -758,7 +758,7 @@ func (l *DurableTaskListener) sendSingleTriggerRunsRequest(
 	select {
 	case <-ctx.Done():
 		l.markPendingEventUnacknowledged(ackKey)
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	case ack := <-ackCh:
 		if ack.Err != nil {
 			return nil, ack.Err
@@ -803,7 +803,7 @@ func (l *DurableTaskListener) WaitForCallback(
 	select {
 	case <-ctx.Done():
 		l.removePendingCallback(cbKey)
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	case result := <-cbCh:
 		if result.Err != nil {
 			return nil, result.Err
@@ -866,7 +866,7 @@ func (l *DurableTaskListener) SendWaitForRequest(
 	select {
 	case <-ctx.Done():
 		l.markPendingEventUnacknowledged(ackKey)
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	case ack := <-ackCh:
 		if ack.Err != nil {
 			return nil, ack.Err
@@ -921,7 +921,7 @@ func (l *DurableTaskListener) SendMemoRequest(
 	select {
 	case <-ctx.Done():
 		l.markPendingEventUnacknowledged(ackKey)
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	case ack := <-ackCh:
 		if ack.Err != nil {
 			return nil, ack.Err

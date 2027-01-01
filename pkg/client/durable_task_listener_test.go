@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -954,6 +955,88 @@ func TestNoEventIsSentAfterAnUnacknowledgedOne(t *testing.T) {
 
 			_, err = h.listener.SendMemoRequest(sendCtx, "task1", 2, []byte("key"))
 			require.ErrorIs(t, err, context.DeadlineExceeded, "the next invocation can still send events")
+		})
+	}
+}
+
+// A durable wait reports the context's cancellation cause, so a task body can tell an
+// eviction (the run resumes on a worker later) from a genuine cancellation or failure.
+func TestDurableWaitReturnsContextCause(t *testing.T) {
+	errCause := errors.New("wait interrupted")
+
+	testCases := []struct {
+		name string
+		// sendsRequest is true when the call queues a request before waiting for an ack,
+		// so the test must drain the queue before cancelling.
+		sendsRequest bool
+		call         func(ctx context.Context, listener *DurableTaskListener) error
+	}{
+		{
+			name: "WaitForCallback",
+			call: func(ctx context.Context, listener *DurableTaskListener) error {
+				_, err := listener.WaitForCallback(ctx, "task1", 1, 0, 3)
+				return err
+			},
+		},
+		{
+			name:         "SendWaitForRequest",
+			sendsRequest: true,
+			call: func(ctx context.Context, listener *DurableTaskListener) error {
+				_, err := listener.SendWaitForRequest(ctx, "task1", 1, &v1.DurableEventListenerConditions{}, "")
+				return err
+			},
+		},
+		{
+			name:         "SendMemoRequest",
+			sendsRequest: true,
+			call: func(ctx context.Context, listener *DurableTaskListener) error {
+				_, err := listener.SendMemoRequest(ctx, "task1", 1, []byte("key"))
+				return err
+			},
+		},
+		{
+			name:         "SendTriggerRunsRequest",
+			sendsRequest: true,
+			call: func(ctx context.Context, listener *DurableTaskListener) error {
+				_, err := listener.SendTriggerRunsRequest(ctx, "task1", 1, []*v1.TriggerWorkflowRequest{{Name: "child"}})
+				return err
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := zerolog.Nop()
+			listener := NewDurableTaskListener(
+				"test-worker",
+				func(context.Context) (v1.V1Dispatcher_DurableTaskClient, error) { return nil, io.EOF },
+				&l,
+			)
+
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+
+			errCh := make(chan error, 1)
+			go func() { errCh <- tc.call(ctx, listener) }()
+
+			if tc.sendsRequest {
+				// the listener is not started, so the request stays queued; receiving it
+				// means the send has returned and only the ack wait is left to cancel
+				select {
+				case <-listener.requestQueue:
+				case <-time.After(time.Second):
+					t.Fatal("request was never queued")
+				}
+			}
+
+			cancel(errCause)
+
+			select {
+			case err := <-errCh:
+				require.ErrorIs(t, err, errCause)
+			case <-time.After(time.Second):
+				t.Fatal("durable wait did not return after cancellation")
+			}
 		})
 	}
 }
