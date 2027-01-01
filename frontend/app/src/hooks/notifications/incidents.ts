@@ -2,6 +2,7 @@ import type { Notification, NotificationColor } from './types';
 import useControlPlane from '@/hooks/use-control-plane';
 import { queries } from '@/lib/api';
 import type { UserIncident } from '@/lib/api/generated/control-plane/data-contracts';
+import { useAppContext } from '@/providers/app-context';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
@@ -21,11 +22,12 @@ const statusToShortTitle: Record<UserIncident['status'], string> = {
 
 export const useIncidentNotifications = () => {
   const { isControlPlaneEnabled } = useControlPlane();
+  const { tenantId } = useAppContext();
 
   const incidentsQuery = useQuery({
-    ...queries.controlPlane.incidents(),
+    ...queries.controlPlane.incidents(tenantId ?? ''),
     refetchInterval: ONE_MINUTE_MS,
-    enabled: isControlPlaneEnabled,
+    enabled: isControlPlaneEnabled && !!tenantId,
   });
 
   const notifications = useMemo(

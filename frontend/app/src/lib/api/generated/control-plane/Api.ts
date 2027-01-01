@@ -1442,10 +1442,20 @@ export class Api<
    * @request GET:/api/v1/control-plane/users/incidents
    * @secure
    */
-  userListIncidents = (params: RequestParams = {}) =>
+  userListIncidents = (
+    query?: {
+      /**
+       * Only list incidents on the shard that hosts this tenant
+       * @format uuid
+       */
+      tenant?: string;
+    },
+    params: RequestParams = {},
+  ) =>
     this.request<UserIncidentList, any>({
       path: `/api/v1/control-plane/users/incidents`,
       method: "GET",
+      query: query,
       secure: true,
       format: "json",
       ...params,
