@@ -1,0 +1,5 @@
+# spec                      config                             expected
+PartitionOwnership.tla      PartitionOwnership.cfg             holds
+LeaseLiveness.tla           LeaseLiveness.healthy.cfg          holds
+LeaseLiveness.tla           LeaseLiveness.claim-fails.cfg      holds
+ChunkSeal.tla               ChunkSeal.cfg                      holds

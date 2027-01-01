@@ -1194,8 +1194,9 @@ CREATE TABLE v2_active_runs (
 -- index used for scanning the entire active runs table for a given namespace
 CREATE INDEX v2_active_runs_tenant_namespace_idx ON v2_active_runs (tenant_namespace_id, id);
 
--- v2_finalized_runs is a range-partitioned table on the UUIDv7 id. the partitioning is used for quick
--- data deletion, but every lookup should be by the pkey which should arbitrarily prune to one partition.
+-- v2_finalized_runs is range-partitioned by finalized_at day for fast drops. a long run lands in the current
+-- day when it finishes, so it can't block dropping an old one. lookups by id should also filter on
+-- finalized_at >= v2_uuid7_timestamp(id), minus a margin for clock skew, to prune earlier partitions.
 -- runs move here after v2_active_runs, so this is a high-insert, low-churn table.
 CREATE TABLE v2_finalized_runs (
     tenant_id            uuid                NOT NULL,
@@ -1221,9 +1222,9 @@ CREATE TABLE v2_finalized_runs (
     finalized_event_id   bigint              NOT NULL,
     triggering_event_id  uuid,
     additional_metadata  jsonb,
-    CONSTRAINT v2_finalized_runs_pkey PRIMARY KEY (id),
+    CONSTRAINT v2_finalized_runs_pkey PRIMARY KEY (id, finalized_at),
     CONSTRAINT v2_finalized_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
-) PARTITION BY RANGE (id);
+) PARTITION BY RANGE (finalized_at);
 
 -- v2_durable_task tracks the invocation count and nodes for a currently running durable task.
 -- when the durable task completes, these rows are deleted and the event history is referenced on v2_finalized_runs

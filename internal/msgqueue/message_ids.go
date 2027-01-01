@@ -38,4 +38,5 @@ const (
 	MsgIDRateLimitPausesChanged       = "rate-limit-pauses-changed"
 	MsgIDStreamMessage                = "stream-message"
 	MsgIDWorkflowVersionCreated       = "workflow-version-created"
+	MsgIDV2PartitionsReleased         = "v2-partitions-released"
 )

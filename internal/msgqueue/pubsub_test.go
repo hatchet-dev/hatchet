@@ -25,6 +25,9 @@ func TestTopicNames(t *testing.T) {
 
 	assert.Equal(t, "workflow_version_created_v1", WorkflowVersionCreatedTopic().Name())
 	assert.Equal(t, TopicKindWorkflowVersionCreated, WorkflowVersionCreatedTopic().Kind())
+
+	assert.Equal(t, "v2_partitions_released", V2PartitionsReleasedTopic().Name())
+	assert.Equal(t, TopicKindV2PartitionsReleased, V2PartitionsReleasedTopic().Kind())
 }
 
 type recordingPubSub struct {
