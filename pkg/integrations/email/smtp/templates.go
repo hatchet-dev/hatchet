@@ -22,7 +22,7 @@ const (
 	inviteSubjectTemplate  = `{{.InviteSenderName}} invited you to join {{.TenantName}} on Hatchet`
 	defaultSubjectTemplate = `[{{.TenantName}}] {{.Subject}}`
 	magicLinkSubject       = `Sign in to Hatchet`
-	ycDealSubject          = `Set up your YC deal on Hatchet`
+	ycDealSubject          = `🪓 Your Hatchet YC credits have arrived`
 )
 
 func init() {
