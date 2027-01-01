@@ -247,6 +247,12 @@ class DispatcherClient:
         event_timestamp = Timestamp()
         event_timestamp.GetCurrentTime()
 
+        # `retry_count` is intentionally left unset on each item: it is an
+        # optional proto field, and the engine falls back to each task's
+        # current retry count when it is unset. A START_BATCH action carries
+        # no per-item attempt number (its member tasks may be on different
+        # attempts), so setting one here would misreport the attempt for
+        # any task that has been rerun.
         return BatchActionEvent(
             worker_id=action.worker_id,
             job_id=action.job_id,
@@ -258,7 +264,6 @@ class DispatcherClient:
                 BatchActionEventItem(
                     task_run_external_id=item.task_run_external_id,
                     event_payload=item.payload or "",
-                    retry_count=action.retry_count,
                     should_not_retry=item.should_not_retry,
                     retry_after_ms=item.retry_after_ms,
                 )

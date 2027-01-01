@@ -5,6 +5,12 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.1] - 2027-01-01
+
+### Fixed
+
+- Batch tasks no longer get stuck in `RUNNING` after a rerun. Batch action events no longer send a `retry_count`, so the engine uses each task's current attempt instead of the batch action's default of `0`, which caused results from reruns to be ignored.
+
 ## [2.4.0] - 2026-12-29
 
 ### Added
