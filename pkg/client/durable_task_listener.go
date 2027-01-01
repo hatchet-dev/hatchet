@@ -297,6 +297,20 @@ func (l *DurableTaskListener) StreamSeq() int {
 	return l.streamSeq
 }
 
+// contextEndedErr reports why ctx ended. It carries the cancellation cause, so a durable
+// task body can tell an eviction (hatchet.ErrTaskEvicted: the run resumes on a worker later)
+// from a cancellation or a failure, wrapped together with ctx.Err() so that callers checking
+// for context.Canceled still match. The cause is ctx.Err() itself when none was set.
+func contextEndedErr(ctx context.Context) error {
+	cause := context.Cause(ctx)
+
+	if err := ctx.Err(); err != nil && !errors.Is(cause, err) {
+		return fmt.Errorf("%w (%w)", cause, err)
+	}
+
+	return cause
+}
+
 // SendRequest queues a DurableTaskRequest for sending on the stream. The queue is bounded,
 // so the call blocks while the engine is unreachable; it returns once the request is queued,
 // when ctx ends, or when the listener is stopped, so no caller stays blocked on a stopped
@@ -317,7 +331,7 @@ func (l *DurableTaskListener) SendRequest(ctx context.Context, req *v1.DurableTa
 	case l.requestQueue <- req:
 		return nil
 	case <-ctx.Done():
-		return context.Cause(ctx)
+		return contextEndedErr(ctx)
 	case <-stopCh:
 		return errDurableTaskListenerStopped
 	case <-done:
@@ -777,7 +791,7 @@ func (l *DurableTaskListener) sendSingleTriggerRunsRequest(
 	select {
 	case <-ctx.Done():
 		l.markPendingEventUnacknowledged(ackKey)
-		return nil, context.Cause(ctx)
+		return nil, contextEndedErr(ctx)
 	case ack := <-ackCh:
 		if ack.Err != nil {
 			return nil, ack.Err
@@ -822,7 +836,7 @@ func (l *DurableTaskListener) WaitForCallback(
 	select {
 	case <-ctx.Done():
 		l.removePendingCallback(cbKey)
-		return nil, context.Cause(ctx)
+		return nil, contextEndedErr(ctx)
 	case result := <-cbCh:
 		if result.Err != nil {
 			return nil, result.Err
@@ -885,7 +899,7 @@ func (l *DurableTaskListener) SendWaitForRequest(
 	select {
 	case <-ctx.Done():
 		l.markPendingEventUnacknowledged(ackKey)
-		return nil, context.Cause(ctx)
+		return nil, contextEndedErr(ctx)
 	case ack := <-ackCh:
 		if ack.Err != nil {
 			return nil, ack.Err
@@ -940,7 +954,7 @@ func (l *DurableTaskListener) SendMemoRequest(
 	select {
 	case <-ctx.Done():
 		l.markPendingEventUnacknowledged(ackKey)
-		return nil, context.Cause(ctx)
+		return nil, contextEndedErr(ctx)
 	case ack := <-ackCh:
 		if ack.Err != nil {
 			return nil, ack.Err

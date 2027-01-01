@@ -954,7 +954,8 @@ func TestNoEventIsSentAfterAnUnacknowledgedOne(t *testing.T) {
 }
 
 // A durable wait reports the context's cancellation cause, so a task body can tell an
-// eviction (the run resumes on a worker later) from a genuine cancellation or failure.
+// eviction (the run resumes on a worker later) from a genuine cancellation or failure. The
+// error still matches ctx.Err(), which callers check for context.Canceled.
 func TestDurableWaitReturnsContextCause(t *testing.T) {
 	errCause := errors.New("wait interrupted")
 
@@ -1047,6 +1048,7 @@ func TestDurableWaitReturnsContextCause(t *testing.T) {
 			select {
 			case err := <-errCh:
 				require.ErrorIs(t, err, errCause)
+				require.ErrorIs(t, err, context.Canceled, "callers still match on context.Canceled")
 			case <-time.After(time.Second):
 				t.Fatal("durable wait did not return after cancellation")
 			}
