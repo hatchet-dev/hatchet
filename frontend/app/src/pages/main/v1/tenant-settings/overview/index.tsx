@@ -125,17 +125,37 @@ const TenantApiUrl: React.FC = () => {
 
 const TenantRegion: React.FC = () => {
   const { tenant } = useTenantDetails();
+  const { controlPlaneMeta } = useControlPlane();
+  const { getOrganizationForTenant } = useOrganizations();
 
   if (!tenant?.region) {
     return null;
   }
+
+  const statusPageName = getOrganizationForTenant(
+    tenant.metadata.id,
+  )?.tenants.find((t) => t.id === tenant.metadata.id)?.statusPageName;
+  const statusPageUrl = controlPlaneMeta?.statusPageUrl;
 
   return (
     <SettingRow
       label="Region"
       description="The control-plane region this tenant is deployed to."
     >
-      <ReadOnlyValue value={tenant.region} />
+      <ReadOnlyValue
+        value={
+          statusPageName
+            ? `${tenant.region} (${statusPageName})`
+            : tenant.region
+        }
+      />
+      {statusPageName && statusPageUrl && (
+        <Button asChild variant="outline" size="sm">
+          <a href={statusPageUrl} target="_blank" rel="noopener noreferrer">
+            View status page
+          </a>
+        </Button>
+      )}
     </SettingRow>
   );
 };
