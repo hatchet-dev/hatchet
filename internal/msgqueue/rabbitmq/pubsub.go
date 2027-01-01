@@ -426,8 +426,9 @@ func (p *PubSub) Sub(topic msgqueue.Topic, handler msgqueue.MsgHandler) (func() 
 // fanout exchange; scheduler topics consume the well-known partition queue on
 // the default exchange.
 func (p *PubSub) declareSubQueue(ch *amqp.Channel, topic msgqueue.Topic) (string, error) {
-	args := make(amqp.Table)
-	args["x-consumer-timeout"] = consumerTimeout.Milliseconds()
+	// Subscriber queues are exclusive (durable=false, auto-delete, exclusive),
+	// so they are classic queues. Omit x-consumer-timeout via withConsumerTimeout.
+	args := withConsumerTimeout(nil, true)
 
 	name := topic.Name()
 
