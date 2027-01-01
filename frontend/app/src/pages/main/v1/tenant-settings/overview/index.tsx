@@ -145,7 +145,7 @@ const TenantRegion: React.FC = () => {
       <ReadOnlyValue
         value={
           statusPageName
-            ? `${tenant.region} (${statusPageName})`
+            ? `${tenant.region} / ${statusPageName.toLowerCase()}`
             : tenant.region
         }
       />
