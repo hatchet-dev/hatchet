@@ -21,7 +21,7 @@ func TestShutdown_DatabaseUnreachable_ReturnsNoError(t *testing.T) {
 
 	l := zerolog.Nop()
 
-	stop, err := New(repov2.NewRepository(db, db, 24*time.Hour, &l), &l).Start()
+	stop, err := New(repov2.NewRepository(db, db, 24*time.Hour, nil, &l), nil, &l).Start()
 	require.NoError(t, err)
 
 	require.NoError(t, stop(), "invariant: a failed delete does not stop the rest of the engine's shutdown")

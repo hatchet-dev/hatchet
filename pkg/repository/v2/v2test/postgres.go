@@ -177,3 +177,20 @@ func Assign(ctx context.Context, pool *pgxpool.Pool, tenantID, taskID, workerID 
 
 	return nil
 }
+
+// CreateTenant inserts a v2_tenant row. Session replication role replica skips the trigger that
+// refuses direct writes: the v1 table that is copied into v2_tenant is not in this schema.
+func CreateTenant(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+
+		_, err := tx.Exec(ctx, `
+			INSERT INTO v2_tenant (id, name, slug)
+			VALUES ($1, 'tenant', $2)
+			ON CONFLICT DO NOTHING`, tenantID, tenantID.String())
+
+		return err
+	})
+}

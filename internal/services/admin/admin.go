@@ -16,6 +16,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/validator"
 )
 
@@ -48,6 +49,7 @@ type AdminServiceOpt func(*AdminServiceOpts)
 
 type AdminServiceOpts struct {
 	repov1                      v1.Repository
+	repov2                      repov2.Repository
 	mqv1                        msgqueue.MessageQueue
 	pubsub                      msgqueue.PubSub
 	v                           validator.Validator
@@ -75,6 +77,13 @@ func defaultAdminServiceOpts() *AdminServiceOpts {
 func WithRepositoryV1(r v1.Repository) AdminServiceOpt {
 	return func(opts *AdminServiceOpts) {
 		opts.repov1 = r
+	}
+}
+
+// WithRepositoryV2 sets the repository that serves tenants on the v2 engine.
+func WithRepositoryV2(r repov2.Repository) AdminServiceOpt {
+	return func(opts *AdminServiceOpts) {
+		opts.repov2 = r
 	}
 }
 
@@ -155,6 +164,10 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		return nil, fmt.Errorf("repository v1 is required. use WithRepositoryV1")
 	}
 
+	if opts.repov2 == nil {
+		return nil, fmt.Errorf("repository v2 is required. use WithRepositoryV2")
+	}
+
 	if opts.mqv1 == nil {
 		return nil, fmt.Errorf("task queue v1 is required. use WithMessageQueueV1")
 	}
@@ -189,7 +202,7 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		tw:                  tw,
 		pubBuffer:           pubBuffer,
 		grpcTriggersEnabled: opts.grpcTriggersEnabled,
-		v2:                  &adminv2.WorkflowService{},
+		v2:                  adminv2.NewWorkflowService(opts.repov1, opts.repov2),
 	}, nil
 }
 

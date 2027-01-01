@@ -433,7 +433,9 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("grpc") {
 		cacheInstance := cache.New(10 * time.Second)
 
-		dv2 := dispatcherv2.New(sc.V2, sc.Logger)
+		dv2 := dispatcherv2.New(sc.V2, sc.PubSubV1, sc.Logger)
+		dv2.SetStartLinger(sc.Runtime.V2StartLinger)
+		dv2.SetVersion(sc.Version)
 
 		dispatcherV2Cleanup, err := dv2.Start()
 
@@ -473,6 +475,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			ingestor.WithMessageQueueV1(sc.MessageQueueV1),
 			ingestor.WithPubSub(sc.PubSubV1),
 			ingestor.WithRepositoryV1(sc.V1),
+			ingestor.WithRepositoryV2(sc.V2),
 			ingestor.WithLogIngestionEnabled(sc.Runtime.LogIngestionEnabled),
 			ingestor.WithLocalScheduler(localScheduler),
 			ingestor.WithLocalDispatcher(d),
@@ -490,6 +493,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		adminSvc, err := admin.NewAdminService(
 			admin.WithRepositoryV1(sc.V1),
+			admin.WithRepositoryV2(sc.V2),
 			admin.WithMessageQueueV1(sc.MessageQueueV1),
 			admin.WithPubSub(sc.PubSubV1),
 			admin.WithLocalScheduler(localScheduler),
@@ -1016,7 +1020,9 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("all") || sc.HasService("grpc-api") {
 		cacheInstance := cache.New(10 * time.Second)
 
-		dv2 := dispatcherv2.New(sc.V2, sc.Logger)
+		dv2 := dispatcherv2.New(sc.V2, sc.PubSubV1, sc.Logger)
+		dv2.SetStartLinger(sc.Runtime.V2StartLinger)
+		dv2.SetVersion(sc.Version)
 
 		dispatcherV2Cleanup, err := dv2.Start()
 
@@ -1057,6 +1063,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			ingestor.WithMessageQueueV1(sc.MessageQueueV1),
 			ingestor.WithPubSub(sc.PubSubV1),
 			ingestor.WithRepositoryV1(sc.V1),
+			ingestor.WithRepositoryV2(sc.V2),
 			ingestor.WithLogIngestionEnabled(sc.Runtime.LogIngestionEnabled),
 			ingestor.WithLocalScheduler(localScheduler),
 			ingestor.WithLocalDispatcher(d),
@@ -1074,6 +1081,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		adminSvc, err := admin.NewAdminService(
 			admin.WithRepositoryV1(sc.V1),
+			admin.WithRepositoryV2(sc.V2),
 			admin.WithMessageQueueV1(sc.MessageQueueV1),
 			admin.WithPubSub(sc.PubSubV1),
 			admin.WithLocalScheduler(localScheduler),

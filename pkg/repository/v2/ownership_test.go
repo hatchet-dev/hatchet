@@ -36,7 +36,7 @@ func newTestRepository(t testing.TB, pool *pgxpool.Pool) Repository {
 
 	l := zerolog.Nop()
 
-	return NewRepository(pool, pool, 30*24*time.Hour, &l)
+	return NewRepository(pool, pool, 30*24*time.Hour, nil, &l)
 }
 
 func mustExec(t testing.TB, db sqlcv2.DBTX, sql string, args ...any) {

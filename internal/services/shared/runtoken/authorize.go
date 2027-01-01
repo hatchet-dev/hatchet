@@ -12,6 +12,7 @@ import (
 
 	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 var ErrRunEnded = errors.New("the run that owns this token has ended")
@@ -57,6 +58,48 @@ func tokenUsable(ctx context.Context, repo v1.Repository, tenantId, tokenId, run
 }
 
 func Authorize(ctx context.Context, repo v1.Repository, tenantId uuid.UUID, workflowName string, isChild bool) ([]byte, error) {
+	return authorize(ctx, repo, tenantId, workflowName, isChild, func() (bool, error) {
+		workflow, err := repo.Workflows().GetWorkflowByName(ctx, tenantId, workflowName)
+
+		if err != nil {
+			return false, workflowError(workflowName, err)
+		}
+
+		version, err := repo.Workflows().GetLatestWorkflowVersion(ctx, tenantId, workflow.ID)
+
+		if err != nil {
+			return false, fmt.Errorf("could not get workflow version: %w", err)
+		}
+
+		return version.WorkflowVersion.RequiresAuth, nil
+	})
+}
+
+// AuthorizeV2 is Authorize for a tenant on the v2 engine, whose definitions are in v2 tables. The
+// token and its run count are in v1 tables for every tenant.
+func AuthorizeV2(ctx context.Context, repo v1.Repository, configs repov2.ConfigRepository, tenantId uuid.UUID, workflowName string, isChild bool) error {
+	_, err := authorize(ctx, repo, tenantId, workflowName, isChild, func() (bool, error) {
+		cfg, err := configs.GetLatest(ctx, tenantId, repov2.DefaultNamespace, workflowName)
+
+		if err != nil {
+			return false, workflowError(workflowName, err)
+		}
+
+		return cfg.RequiresAuth, nil
+	})
+
+	return err
+}
+
+func workflowError(workflowName string, err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return connect.NewError(connect.CodeNotFound, fmt.Errorf("workflow %s not found", workflowName))
+	}
+
+	return fmt.Errorf("could not get workflow: %w", err)
+}
+
+func authorize(ctx context.Context, repo v1.Repository, tenantId uuid.UUID, workflowName string, isChild bool, requiresAuth func() (bool, error)) ([]byte, error) {
 	principal, ok := pkgauthz.PrincipalFrom(ctx).(pkgauthz.TokenPrincipal)
 
 	if !ok || principal.Kind != pkgauthz.RunToken {
@@ -77,23 +120,13 @@ func Authorize(ctx context.Context, repo v1.Repository, tenantId uuid.UUID, work
 		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("this sandbox was not granted workflow %s", workflowName))
 	}
 
-	workflow, err := repo.Workflows().GetWorkflowByName(ctx, tenantId, workflowName)
+	allowed, err := requiresAuth()
 
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("workflow %s not found", workflowName))
-		}
-
-		return nil, fmt.Errorf("could not get workflow: %w", err)
+		return nil, err
 	}
 
-	version, err := repo.Workflows().GetLatestWorkflowVersion(ctx, tenantId, workflow.ID)
-
-	if err != nil {
-		return nil, fmt.Errorf("could not get workflow version: %w", err)
-	}
-
-	if !version.WorkflowVersion.RequiresAuth {
+	if !allowed {
 		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("workflow %s is not registered with requires_auth, so a sandbox cannot trigger it", workflowName))
 	}
 
