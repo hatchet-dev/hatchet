@@ -1,8 +1,8 @@
+import { isMfaChallenge, isTerminalClaimError } from './claim-errors';
 import { SetupCard, SetupScreen } from '@/components/layout/setup-card';
 import { Alert, AlertDescription } from '@/components/v1/ui/alert';
 import { Button } from '@/components/v1/ui/button';
 import { Spinner } from '@/components/v1/ui/loading';
-import { getApiErrorStatus } from '@/lib/api/api';
 import { useUserApi } from '@/lib/api/user-wrapper';
 import {
   useYCDealApi,
@@ -25,24 +25,6 @@ import { useMutation } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-
-// Codes the control plane uses for a link that will never work again. Anything
-// else (a network failure, a 5xx, a rate limit) is worth another attempt with
-// the token still in memory: an outage between the browser and the control
-// plane must not read as a dead link. The disabled code already covers a deal
-// flow that is deliberately switched off.
-const TERMINAL_CODES = new Set(['invalid_link', 'expired_link', 'disabled']);
-
-function isTerminalClaimError(error: unknown): boolean {
-  const code = getYCErrorCode(error);
-  if (code) {
-    return TERMINAL_CODES.has(code);
-  }
-
-  const status = getApiErrorStatus(error);
-
-  return status === 400 || status === 403;
-}
 
 // The landing page for the link YC redeemers get by email. The token arrives in
 // the fragment and is captured at startup, so by the time this renders it is
@@ -112,6 +94,13 @@ export default function YCDealLink() {
       await navigate({ to: appRoutes.ycOnboardingRoute.to, replace: true });
     },
     onError: (claimError) => {
+      // An enrolled account is sent to the MFA challenge by the shared
+      // interceptor. The deal is waiting on the other side, so leave the
+      // resume marker and the page alone while the browser navigates.
+      if (isMfaChallenge(claimError)) {
+        return;
+      }
+
       const isTerminal = isTerminalClaimError(claimError);
 
       if (isTerminal) {
