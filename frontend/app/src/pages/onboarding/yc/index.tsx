@@ -88,7 +88,7 @@ export default function YCOnboarding() {
       clearYCDealPending();
       await invalidateUniverse();
     },
-    onError: async (error, organizationId) => {
+    onError: async (error, { organization: organizationId }) => {
       const code = getYCErrorCode(error);
 
       // No code means the response never arrived: a timeout, a dropped
@@ -172,6 +172,7 @@ export default function YCOnboarding() {
   // starting before it lands leaves the page with no deal to render, so a
   // card_required answer would have nowhere to show itself.
   const redemptionLoaded = onboarding.isSuccess;
+  const redemptionId = onboarding.data?.redemption.id ?? '';
 
   useEffect(() => {
     if (
@@ -183,8 +184,11 @@ export default function YCOnboarding() {
     }
 
     resumedApplies.add(resumeOrganizationId);
-    applyMutate(resumeOrganizationId);
-  }, [applyMutate, redemptionLoaded, resumeOrganizationId]);
+    applyMutate({
+      organization: resumeOrganizationId,
+      redemption: redemptionId,
+    });
+  }, [applyMutate, redemptionId, redemptionLoaded, resumeOrganizationId]);
 
   const data = onboarding.data;
   const organizations = data?.organizations ?? [];
@@ -374,7 +378,12 @@ export default function YCOnboarding() {
                 </Button>
               ) : (
                 <Button
-                  onClick={() => apply.mutate(cardRequired.organizationId)}
+                  onClick={() =>
+                    apply.mutate({
+                      organization: cardRequired.organizationId,
+                      redemption: redemption.id,
+                    })
+                  }
                   disabled={apply.isPending}
                 >
                   {apply.isPending ? 'Applying…' : 'Try again'}
@@ -411,7 +420,12 @@ export default function YCOnboarding() {
                 Go to Hatchet
               </Button>
               <Button
-                onClick={() => apply.mutate(resumeOrganizationId)}
+                onClick={() =>
+                  apply.mutate({
+                    organization: resumeOrganizationId,
+                    redemption: redemption.id,
+                  })
+                }
                 disabled={apply.isPending}
               >
                 {apply.isPending ? 'Applying…' : 'Try again'}
@@ -435,7 +449,12 @@ export default function YCOnboarding() {
           description="Your organization and tenant are ready. One step left: applying the deal to them."
           footer={
             <Button
-              onClick={() => apply.mutate(createdOrganizationId)}
+              onClick={() =>
+                apply.mutate({
+                  organization: createdOrganizationId,
+                  redemption: redemption.id,
+                })
+              }
               disabled={apply.isPending}
             >
               {apply.isPending ? 'Applying…' : 'Apply deal'}
@@ -486,10 +505,15 @@ export default function YCOnboarding() {
               // Returning the promise keeps the form in its saving state until
               // the deal is applied, so there is no gap where the organization
               // exists without it.
-              return apply.mutateAsync(organization.metadata.id).then(
-                () => undefined,
-                () => undefined,
-              );
+              return apply
+                .mutateAsync({
+                  organization: organization.metadata.id,
+                  redemption: redemption.id,
+                })
+                .then(
+                  () => undefined,
+                  () => undefined,
+                );
             }}
           />
           {errors.length > 0 ? (
@@ -517,7 +541,7 @@ export default function YCOnboarding() {
                 return;
               }
 
-              apply.mutate(choice);
+              apply.mutate({ organization: choice, redemption: redemption.id });
             }}
             disabled={apply.isPending}
           >

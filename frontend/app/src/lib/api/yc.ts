@@ -51,6 +51,13 @@ export type YCOnboarding = {
   requiresSso?: boolean;
 };
 
+// What an apply is for: the organization chosen, and the deal the page was
+// showing when it was chosen.
+export type YCApplyInput = {
+  organization: string;
+  redemption: string;
+};
+
 export type YCErrorCode =
   | 'disabled'
   | 'invalid_link'
@@ -64,6 +71,7 @@ export type YCErrorCode =
   | 'organization_has_deal'
   | 'already_applied'
   | 'apply_in_progress'
+  | 'stale_deal'
   | 'card_required'
   | 'credits_exist'
   | 'grant_failed';
@@ -81,6 +89,7 @@ const YC_ERROR_CODES = [
   'organization_has_deal',
   'already_applied',
   'apply_in_progress',
+  'stale_deal',
   'card_required',
   'credits_exist',
   'grant_failed',
@@ -200,13 +209,19 @@ export function useYCDealApi() {
           ).data,
       }),
 
+      // The redemption is sent with the organization: a tab left open across a
+      // second redemption would otherwise apply whichever deal this browser is
+      // carrying now to the organization it picked then.
       ycApplyMutation: () => ({
         mutationKey: ['yc-deal:apply'] as const,
-        mutationFn: async (organization: string): Promise<YCOnboarding> =>
+        mutationFn: async ({
+          organization,
+          redemption,
+        }: YCApplyInput): Promise<YCOnboarding> =>
           (
             await controlPlaneApi.instance.post<YCOnboarding>(
               `${BASE}/redemption/apply`,
-              { organization },
+              { organization, redemption },
               { headers: CSRF_HEADERS },
             )
           ).data,
