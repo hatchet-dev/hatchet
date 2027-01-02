@@ -3,7 +3,6 @@ package cel
 import (
 	"context"
 	"fmt"
-	"hash/fnv"
 
 	celgo "github.com/google/cel-go/cel"
 	lru "github.com/hashicorp/golang-lru/v2"
@@ -11,7 +10,7 @@ import (
 
 type BoolExprEvaluator struct {
 	env   *celgo.Env
-	cache *lru.Cache[uint64, celgo.Program]
+	cache *lru.Cache[string, celgo.Program]
 }
 
 func NewBoolExprEvaluator() (*BoolExprEvaluator, error) {
@@ -23,7 +22,7 @@ func NewBoolExprEvaluator() (*BoolExprEvaluator, error) {
 		return nil, fmt.Errorf("failed to create CEL environment: %w", err)
 	}
 
-	cache, err := lru.New[uint64, celgo.Program](50000)
+	cache, err := lru.New[string, celgo.Program](50000)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create CEL program cache: %w", err)
 	}
@@ -36,11 +35,7 @@ func (e *BoolExprEvaluator) Compile(expr string) (celgo.Program, error) {
 		expr = "true"
 	}
 
-	hasher := fnv.New64a()
-	hasher.Write([]byte(expr))
-	exprHash := hasher.Sum64()
-
-	if program, ok := e.cache.Get(exprHash); ok {
+	if program, ok := e.cache.Get(expr); ok {
 		return program, nil
 	}
 
@@ -54,7 +49,7 @@ func (e *BoolExprEvaluator) Compile(expr string) (celgo.Program, error) {
 		return nil, fmt.Errorf("failed to create CEL program for %q: %w", expr, err)
 	}
 
-	e.cache.Add(exprHash, program)
+	e.cache.Add(expr, program)
 	return program, nil
 }
 
