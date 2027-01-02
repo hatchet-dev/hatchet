@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -912,48 +913,250 @@ func TestSendTriggerRunsRequestAppliesDefaultAckCeiling(t *testing.T) {
 	})
 }
 
+// An event that reached its ack ceiling without an answer leaves the engine's log possibly
+// ahead of the task, so nothing else may be recorded under that invocation. A stream reset
+// is not such a case: the event is sent again, which
+// TestPendingEventIsResentAfterStreamReset covers.
 func TestNoEventIsSentAfterAnUnacknowledgedOne(t *testing.T) {
 	children := []*v1.TriggerWorkflowRequest{{Name: "child"}}
 
-	for name, loseAck := range map[string]func(stream *mockDurableTaskStream){
-		"timeout": func(*mockDurableTaskStream) {},
-		"disconnect": func(stream *mockDurableTaskStream) {
-			close(stream.recvCh)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	h := newTestHarness()
+	h.listener.triggerAckTTL = 50 * time.Millisecond
+	firstStream := h.addHangingStream(ctx)
+	h.addHangingStream(ctx)
+	h.listener.Start(ctx)
+	defer h.listener.Stop()
+	require.NotNil(t, awaitRequest(t, firstStream).GetRegisterWorker())
+
+	spawnErr := make(chan error, 1)
+	go func() {
+		_, err := h.listener.SendTriggerRunsRequest(ctx, "task1", 1, children)
+		spawnErr <- err
+	}()
+	require.NotNil(t, awaitRequest(t, firstStream).GetTriggerRuns())
+	require.Error(t, <-spawnErr)
+
+	sendCtx, cancelSend := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancelSend()
+
+	_, err := h.listener.SendWaitForRequest(sendCtx, "task1", 1, nil, "")
+	require.ErrorContains(t, err, "never acknowledged")
+	_, err = h.listener.SendMemoRequest(sendCtx, "task1", 1, []byte("key"))
+	require.ErrorContains(t, err, "never acknowledged")
+	_, err = h.listener.SendTriggerRunsRequest(sendCtx, "task1", 1, children)
+	require.ErrorContains(t, err, "never acknowledged")
+
+	_, err = h.listener.SendMemoRequest(sendCtx, "task1", 2, []byte("key"))
+	require.ErrorIs(t, err, context.DeadlineExceeded, "the next invocation can still send events")
+}
+
+// A durable wait reports the context's cancellation cause, so a task body can tell an
+// eviction (the run resumes on a worker later) from a genuine cancellation or failure. The
+// error still matches ctx.Err(), which callers check for context.Canceled.
+func TestDurableWaitReturnsContextCause(t *testing.T) {
+	errCause := errors.New("wait interrupted")
+
+	testCases := []struct {
+		name string
+		// sendsRequest is true when the call queues a request before waiting for an ack,
+		// so the test must drain the queue before cancelling.
+		sendsRequest bool
+		// fillQueue leaves no room in the request queue, so the call blocks on the send
+		// rather than on an ack.
+		fillQueue bool
+		call      func(ctx context.Context, listener *DurableTaskListener) error
+	}{
+		{
+			name: "WaitForCallback",
+			call: func(ctx context.Context, listener *DurableTaskListener) error {
+				_, err := listener.WaitForCallback(ctx, "task1", 1, 0, 3)
+				return err
+			},
 		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+		{
+			name:         "SendWaitForRequest",
+			sendsRequest: true,
+			call: func(ctx context.Context, listener *DurableTaskListener) error {
+				_, err := listener.SendWaitForRequest(ctx, "task1", 1, &v1.DurableEventListenerConditions{}, "")
+				return err
+			},
+		},
+		{
+			name:         "SendMemoRequest",
+			sendsRequest: true,
+			call: func(ctx context.Context, listener *DurableTaskListener) error {
+				_, err := listener.SendMemoRequest(ctx, "task1", 1, []byte("key"))
+				return err
+			},
+		},
+		{
+			name:      "SendRequest",
+			fillQueue: true,
+			call: func(ctx context.Context, listener *DurableTaskListener) error {
+				return listener.SendRequest(ctx, &v1.DurableTaskRequest{Message: &v1.DurableTaskRequest_Memo{
+					Memo: &v1.DurableTaskMemoRequest{DurableTaskExternalId: "task1"},
+				}})
+			},
+		},
+		{
+			name:         "SendTriggerRunsRequest",
+			sendsRequest: true,
+			call: func(ctx context.Context, listener *DurableTaskListener) error {
+				_, err := listener.SendTriggerRunsRequest(ctx, "task1", 1, []*v1.TriggerWorkflowRequest{{Name: "child"}})
+				return err
+			},
+		},
+	}
 
-			h := newTestHarness()
-			h.listener.triggerAckTTL = 50 * time.Millisecond
-			firstStream := h.addHangingStream(ctx)
-			h.addHangingStream(ctx)
-			h.listener.Start(ctx)
-			defer h.listener.Stop()
-			require.NotNil(t, awaitRequest(t, firstStream).GetRegisterWorker())
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := zerolog.Nop()
+			listener := NewDurableTaskListener(
+				"test-worker",
+				func(context.Context) (v1.V1Dispatcher_DurableTaskClient, error) { return nil, io.EOF },
+				&l,
+			)
 
-			spawnErr := make(chan error, 1)
-			go func() {
-				_, err := h.listener.SendTriggerRunsRequest(ctx, "task1", 1, children)
-				spawnErr <- err
-			}()
-			require.NotNil(t, awaitRequest(t, firstStream).GetTriggerRuns())
-			loseAck(firstStream)
-			require.Error(t, <-spawnErr)
+			if tc.fillQueue {
+				req := &v1.DurableTaskRequest{Message: &v1.DurableTaskRequest_Memo{Memo: &v1.DurableTaskMemoRequest{}}}
+				for len(listener.requestQueue) < cap(listener.requestQueue) {
+					require.NoError(t, listener.SendRequest(context.Background(), req))
+				}
+			}
 
-			sendCtx, cancelSend := context.WithTimeout(ctx, 200*time.Millisecond)
-			defer cancelSend()
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
 
-			_, err := h.listener.SendWaitForRequest(sendCtx, "task1", 1, nil, "")
-			require.ErrorContains(t, err, "never acknowledged")
-			_, err = h.listener.SendMemoRequest(sendCtx, "task1", 1, []byte("key"))
-			require.ErrorContains(t, err, "never acknowledged")
-			_, err = h.listener.SendTriggerRunsRequest(sendCtx, "task1", 1, children)
-			require.ErrorContains(t, err, "never acknowledged")
+			errCh := make(chan error, 1)
+			go func() { errCh <- tc.call(ctx, listener) }()
 
-			_, err = h.listener.SendMemoRequest(sendCtx, "task1", 2, []byte("key"))
-			require.ErrorIs(t, err, context.DeadlineExceeded, "the next invocation can still send events")
+			if tc.sendsRequest {
+				// the listener is not started, so the request stays queued; receiving it
+				// means the send has returned and only the ack wait is left to cancel
+				select {
+				case <-listener.requestQueue:
+				case <-time.After(time.Second):
+					t.Fatal("request was never queued")
+				}
+			}
+
+			cancel(errCause)
+
+			select {
+			case err := <-errCh:
+				require.ErrorIs(t, err, errCause)
+				require.ErrorIs(t, err, context.Canceled, "callers still match on context.Canceled")
+			case <-time.After(time.Second):
+				t.Fatal("durable wait did not return after cancellation")
+			}
 		})
 	}
+}
+
+// awaitEventRequest returns the next request on the stream that is not a worker status,
+// which the listener sends of its own accord whenever a callback becomes pending.
+func awaitEventRequest(t *testing.T, stream *mockDurableTaskStream) *v1.DurableTaskRequest {
+	t.Helper()
+
+	for {
+		if req := awaitRequest(t, stream); req.GetWorkerStatus() == nil {
+			return req
+		}
+	}
+}
+
+// A registration that was in flight when the stream reset is sent again on the next stream,
+// so the wait survives a reconnect instead of failing the task.
+func TestPendingEventIsResentAfterStreamReset(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	h := newTestHarness()
+	first := h.addHangingStream(ctx)
+	second := h.addHangingStream(ctx)
+	h.listener.Start(ctx)
+	defer h.listener.Stop()
+
+	require.NotNil(t, awaitRequest(t, first).GetRegisterWorker())
+
+	type waitResult struct {
+		payload []byte
+		err     error
+	}
+	results := make(chan waitResult, 1)
+	go func() {
+		payload, err := h.listener.SendWaitForRequest(ctx, "task1", 1, nil, "")
+		results <- waitResult{payload: payload, err: err}
+	}()
+
+	require.NotNil(t, awaitEventRequest(t, first).GetWaitFor())
+
+	// the stream resets with the ack still outstanding
+	close(first.recvCh)
+
+	require.NotNil(t, awaitRequest(t, second).GetRegisterWorker())
+	require.NotNil(t, awaitEventRequest(t, second).GetWaitFor(), "the registration is sent again")
+
+	ref := &v1.DurableEventLogEntryRef{
+		DurableTaskExternalId: "task1",
+		InvocationCount:       1,
+		BranchId:              2,
+		NodeId:                3,
+	}
+	second.recvCh <- &v1.DurableTaskResponse{
+		Message: &v1.DurableTaskResponse_WaitForAck{
+			WaitForAck: &v1.DurableTaskEventWaitForAckResponse{Ref: ref},
+		},
+	}
+	second.recvCh <- &v1.DurableTaskResponse{
+		Message: &v1.DurableTaskResponse_EntryCompleted{
+			EntryCompleted: &v1.DurableTaskEventLogEntryCompletedResponse{Ref: ref, Payload: []byte("completed")},
+		},
+	}
+
+	select {
+	case res := <-results:
+		require.NoError(t, res.err)
+		assert.Equal(t, []byte("completed"), res.payload)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the durable wait never completed after the reconnect")
+	}
+}
+
+// A pending event that cannot be queued again on a reset still fails its caller, and its
+// invocation stays closed to further events.
+func TestPendingEventFailsWhenItCannotBeResentAfterStreamReset(t *testing.T) {
+	l := zerolog.Nop()
+	listener := NewDurableTaskListener("test-worker", func(context.Context) (v1.V1Dispatcher_DurableTaskClient, error) {
+		return nil, io.EOF
+	}, &l)
+
+	req := &v1.DurableTaskRequest{Message: &v1.DurableTaskRequest_WaitFor{WaitFor: &v1.DurableTaskWaitForRequest{
+		DurableTaskExternalId: "task1",
+		InvocationCount:       1,
+	}}}
+
+	key := PendingAckKey{TaskID: "task1", SignalKey: 1}
+	ackCh := listener.AddPendingEventAck(key)
+	require.NoError(t, listener.sendEventRequest(context.Background(), key, req))
+
+	// the listener is not started, so nothing drains the queue and the reset finds no room
+	for len(listener.requestQueue) < cap(listener.requestQueue) {
+		require.NoError(t, listener.SendRequest(context.Background(), req))
+	}
+
+	resetErr := errors.New("connection reset: stream ended")
+	listener.resendPendingEventsAfterReset(resetErr)
+
+	select {
+	case res := <-ackCh:
+		require.ErrorIs(t, res.Err, resetErr)
+	default:
+		t.Fatal("expected the pending event to fail when it could not be sent again")
+	}
+
+	require.ErrorContains(t, listener.errorIfEarlierEventUnacknowledged(key), "never acknowledged")
 }

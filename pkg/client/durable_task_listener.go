@@ -142,6 +142,9 @@ type DurableTaskListener struct {
 	// ahead of what the task knows about. Recording anything else in that invocation could
 	// leave a history that no replay can follow.
 	invocationsWithUnackedEvent map[PendingAckKey]struct{}
+	// the request behind each pending event ack, kept so that a stream reset can send it
+	// again on the next stream instead of failing the wait
+	pendingEventRequests map[PendingAckKey]*v1.DurableTaskRequest
 }
 
 // DurableTaskListenerOpt configures a DurableTaskListener.
@@ -182,6 +185,7 @@ func NewDurableTaskListener(
 		connectFn:                      connectFn,
 		pendingEventAcks:               make(map[PendingAckKey]chan EventAckResult),
 		invocationsWithUnackedEvent:    make(map[PendingAckKey]struct{}),
+		pendingEventRequests:           make(map[PendingAckKey]*v1.DurableTaskRequest),
 		pendingEvictionAcks:            make(map[PendingAckKey]chan error),
 		pendingCallbacks:               make(map[PendingCallbackKey]chan CallbackResult),
 		newlyPendingCallbackKeys:       make(map[PendingCallbackKey]struct{}),
@@ -293,6 +297,20 @@ func (l *DurableTaskListener) StreamSeq() int {
 	return l.streamSeq
 }
 
+// contextEndedErr reports why ctx ended. It carries the cancellation cause, so a durable
+// task body can tell an eviction (hatchet.ErrTaskEvicted: the run resumes on a worker later)
+// from a cancellation or a failure, wrapped together with ctx.Err() so that callers checking
+// for context.Canceled still match. The cause is ctx.Err() itself when none was set.
+func contextEndedErr(ctx context.Context) error {
+	cause := context.Cause(ctx)
+
+	if err := ctx.Err(); err != nil && !errors.Is(cause, err) {
+		return fmt.Errorf("%w (%w)", cause, err)
+	}
+
+	return cause
+}
+
 // SendRequest queues a DurableTaskRequest for sending on the stream. The queue is bounded,
 // so the call blocks while the engine is unreachable; it returns once the request is queued,
 // when ctx ends, or when the listener is stopped, so no caller stays blocked on a stopped
@@ -313,7 +331,7 @@ func (l *DurableTaskListener) SendRequest(ctx context.Context, req *v1.DurableTa
 	case l.requestQueue <- req:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return contextEndedErr(ctx)
 	case <-stopCh:
 		return errDurableTaskListenerStopped
 	case <-done:
@@ -434,6 +452,7 @@ func (l *DurableTaskListener) CleanupTaskState(taskExternalID string, invocation
 	for k, ch := range l.pendingEventAcks {
 		if k.TaskID == taskExternalID && k.SignalKey <= int64(invocationCount) {
 			delete(l.pendingEventAcks, k)
+			delete(l.pendingEventRequests, k)
 			eventAcks = append(eventAcks, ch)
 		}
 	}
@@ -477,7 +496,7 @@ func (l *DurableTaskListener) receiveLoop(ctx context.Context, done chan struct{
 			if result.err != nil {
 				resetErr = fmt.Errorf("connection reset: %w", result.err)
 			}
-			l.failPendingAcks(resetErr)
+			l.resendPendingEventsAfterReset(resetErr)
 		}
 		if result.err != nil {
 			l.l.Warn().Err(result.err).Msg("DurableTaskListener: stream ended, reconnecting")
@@ -660,13 +679,27 @@ func (l *DurableTaskListener) removePendingEventAck(key PendingAckKey) {
 	l.pendingEventAcksMu.Lock()
 	defer l.pendingEventAcksMu.Unlock()
 	delete(l.pendingEventAcks, key)
+	delete(l.pendingEventRequests, key)
 }
 
 func (l *DurableTaskListener) markPendingEventUnacknowledged(key PendingAckKey) {
 	l.pendingEventAcksMu.Lock()
 	defer l.pendingEventAcksMu.Unlock()
 	delete(l.pendingEventAcks, key)
+	delete(l.pendingEventRequests, key)
 	l.invocationsWithUnackedEvent[key] = struct{}{}
+}
+
+// sendEventRequest queues an event request and remembers it for as long as its ack is
+// pending, so that a stream reset can send it again instead of failing the waiting task.
+func (l *DurableTaskListener) sendEventRequest(ctx context.Context, key PendingAckKey, req *v1.DurableTaskRequest) error {
+	l.pendingEventAcksMu.Lock()
+	if _, stillPending := l.pendingEventAcks[key]; stillPending {
+		l.pendingEventRequests[key] = req
+	}
+	l.pendingEventAcksMu.Unlock()
+
+	return l.SendRequest(ctx, req)
 }
 
 func (l *DurableTaskListener) errorIfEarlierEventUnacknowledged(key PendingAckKey) error {
@@ -742,7 +775,7 @@ func (l *DurableTaskListener) sendSingleTriggerRunsRequest(
 		Int("children", len(triggerOpts)).
 		Msg("DurableTaskListener: sending trigger_runs request")
 
-	if err := l.SendRequest(ctx, &v1.DurableTaskRequest{
+	if err := l.sendEventRequest(ctx, ackKey, &v1.DurableTaskRequest{
 		Message: &v1.DurableTaskRequest_TriggerRuns{
 			TriggerRuns: &v1.DurableTaskTriggerRunsRequest{
 				InvocationCount:       invocationCount,
@@ -758,7 +791,7 @@ func (l *DurableTaskListener) sendSingleTriggerRunsRequest(
 	select {
 	case <-ctx.Done():
 		l.markPendingEventUnacknowledged(ackKey)
-		return nil, ctx.Err()
+		return nil, contextEndedErr(ctx)
 	case ack := <-ackCh:
 		if ack.Err != nil {
 			return nil, ack.Err
@@ -803,7 +836,7 @@ func (l *DurableTaskListener) WaitForCallback(
 	select {
 	case <-ctx.Done():
 		l.removePendingCallback(cbKey)
-		return nil, ctx.Err()
+		return nil, contextEndedErr(ctx)
 	case result := <-cbCh:
 		if result.Err != nil {
 			return nil, result.Err
@@ -848,7 +881,7 @@ func (l *DurableTaskListener) SendWaitForRequest(
 		Int32("invocation_count", invocationCount).
 		Msg("DurableTaskListener: sending wait_for request")
 
-	if err := l.SendRequest(ctx, &v1.DurableTaskRequest{
+	if err := l.sendEventRequest(ctx, ackKey, &v1.DurableTaskRequest{
 		Message: &v1.DurableTaskRequest_WaitFor{
 			WaitFor: &v1.DurableTaskWaitForRequest{
 				InvocationCount:       invocationCount,
@@ -866,7 +899,7 @@ func (l *DurableTaskListener) SendWaitForRequest(
 	select {
 	case <-ctx.Done():
 		l.markPendingEventUnacknowledged(ackKey)
-		return nil, ctx.Err()
+		return nil, contextEndedErr(ctx)
 	case ack := <-ackCh:
 		if ack.Err != nil {
 			return nil, ack.Err
@@ -905,7 +938,7 @@ func (l *DurableTaskListener) SendMemoRequest(
 	}
 	ackCh := l.AddPendingEventAck(ackKey)
 
-	if err := l.SendRequest(ctx, &v1.DurableTaskRequest{
+	if err := l.sendEventRequest(ctx, ackKey, &v1.DurableTaskRequest{
 		Message: &v1.DurableTaskRequest_Memo{
 			Memo: &v1.DurableTaskMemoRequest{
 				InvocationCount:       invocationCount,
@@ -921,7 +954,7 @@ func (l *DurableTaskListener) SendMemoRequest(
 	select {
 	case <-ctx.Done():
 		l.markPendingEventUnacknowledged(ackKey)
-		return nil, ctx.Err()
+		return nil, contextEndedErr(ctx)
 	case ack := <-ackCh:
 		if ack.Err != nil {
 			return nil, ack.Err
@@ -1063,6 +1096,7 @@ func (l *DurableTaskListener) deliverEventAck(key PendingAckKey, resp *v1.Durabl
 	ch, ok := l.pendingEventAcks[key]
 	if ok {
 		delete(l.pendingEventAcks, key)
+		delete(l.pendingEventRequests, key)
 	}
 	l.pendingEventAcksMu.Unlock()
 
@@ -1294,7 +1328,9 @@ func (l *DurableTaskListener) pruneExpiredCompletionsLocked(now time.Time) {
 	}
 }
 
-// failPendingAcks fails all pending event acks and eviction acks on disconnect.
+// failPendingAcks fails all pending event acks and eviction acks. It is for a listener that
+// has stopped and will not send anything again; a stream that merely reset goes through
+// resendPendingEventsAfterReset instead.
 // Pending callbacks survive disconnect because the engine re-delivers them on
 // reconnection.
 func (l *DurableTaskListener) failPendingAcks(err error) {
@@ -1302,6 +1338,7 @@ func (l *DurableTaskListener) failPendingAcks(err error) {
 	acks := l.pendingEventAcks
 	l.pendingEventAcks = make(map[PendingAckKey]chan EventAckResult)
 	for key := range acks {
+		delete(l.pendingEventRequests, key)
 		l.invocationsWithUnackedEvent[key] = struct{}{}
 	}
 	l.pendingEventAcksMu.Unlock()
@@ -1313,6 +1350,54 @@ func (l *DurableTaskListener) failPendingAcks(err error) {
 		}
 	}
 
+	l.failPendingEvictionAcks(err)
+}
+
+// resendPendingEventsAfterReset queues every pending event request again so the next stream
+// sends it, leaving its caller waiting. Re-sending is safe: the engine records an event under
+// an idempotency key, so a request it already handled returns the entry it created the first
+// time rather than appending a second one. A request that cannot be queued again fails its
+// caller, and its invocation is marked unacknowledged so nothing else is recorded under it.
+func (l *DurableTaskListener) resendPendingEventsAfterReset(err error) {
+	var unresent []chan EventAckResult
+
+	l.pendingEventAcksMu.Lock()
+	for key, ch := range l.pendingEventAcks {
+		if req, ok := l.pendingEventRequests[key]; ok && l.queueRequestIfRoom(req) {
+			continue
+		}
+
+		delete(l.pendingEventAcks, key)
+		delete(l.pendingEventRequests, key)
+		l.invocationsWithUnackedEvent[key] = struct{}{}
+		unresent = append(unresent, ch)
+	}
+	l.pendingEventAcksMu.Unlock()
+
+	for _, ch := range unresent {
+		select {
+		case ch <- EventAckResult{Err: err}:
+		default:
+		}
+	}
+
+	l.failPendingEvictionAcks(err)
+}
+
+// queueRequestIfRoom queues req for the next stream, reporting whether there was room. It
+// never blocks, because its caller holds pendingEventAcksMu. A listener that stops instead
+// of reconnecting leaves the request queued and unsent, and failPendingAcks then fails the
+// caller still waiting on its ack.
+func (l *DurableTaskListener) queueRequestIfRoom(req *v1.DurableTaskRequest) bool {
+	select {
+	case l.requestQueue <- req:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *DurableTaskListener) failPendingEvictionAcks(err error) {
 	l.pendingEvictionAcksMu.Lock()
 	evictionAcks := l.pendingEvictionAcks
 	l.pendingEvictionAcks = make(map[PendingAckKey]chan error)
