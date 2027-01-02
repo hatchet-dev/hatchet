@@ -92,6 +92,7 @@ export type YCErrorCode =
   | 'organization_has_deal'
   | 'already_applied'
   | 'apply_in_progress'
+  | 'plan_change_in_progress'
   | 'stale_deal'
   | 'card_required'
   | 'credits_exist'
@@ -111,6 +112,7 @@ const YC_ERROR_CODES = [
   'organization_has_deal',
   'already_applied',
   'apply_in_progress',
+  'plan_change_in_progress',
   'stale_deal',
   'card_required',
   'credits_exist',

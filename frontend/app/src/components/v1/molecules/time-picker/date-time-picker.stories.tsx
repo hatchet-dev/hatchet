@@ -89,7 +89,12 @@ export const WithRetention: Story = {
     const previous = page.getByRole('button', { name: /previous month/i });
     await userEvent.click(previous);
     await userEvent.click(previous);
-    const [firstDay] = page.getAllByRole('button', { name: /\b1st\b/ });
+
+    // Scoped to the calendar: the trigger button names the selected date, so
+    // on the second of a month it is itself a "1st" and matching the whole
+    // document clicks the trigger instead of a day.
+    const calendar = within(page.getByRole('grid'));
+    const [firstDay] = calendar.getAllByRole('button', { name: /\b1st\b/ });
     await userEvent.click(firstDay);
 
     await expect(args.onBlockedDate).toHaveBeenCalled();

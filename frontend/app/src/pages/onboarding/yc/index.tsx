@@ -1,4 +1,5 @@
 import { InviteTeamStep } from './invite-team-step';
+import { nextRetryDelay } from './plan-change-retry';
 import { NewOrganizationSaverForm } from '@/components/forms/new-organization-saver-form';
 import { SetupCard, SetupScreen } from '@/components/layout/setup-card';
 import { Alert, AlertDescription } from '@/components/v1/ui/alert';
@@ -34,7 +35,7 @@ import queryClient from '@/query-client';
 import { appRoutes } from '@/router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const CREATE_ORGANIZATION = 'create';
 
@@ -85,6 +86,29 @@ export default function YCOnboarding() {
   // An organization that already holds credits is a decision for a person, the
   // same cross-program block the startup program applies.
   const [blocked, setBlocked] = useState<string>();
+  // The billing provider is busy with another operation for this customer. The
+  // flow waits it out rather than reporting a failure for something that
+  // clears on its own.
+  const [isBillingBusy, setIsBillingBusy] = useState(false);
+  // The wait, across attempts: when it started, how many we have made, and the
+  // timer for the next one. Refs because a retry is scheduled from a callback
+  // and has to survive the renders in between.
+  const waitStartedAt = useRef<number>();
+  const waitAttempts = useRef(0);
+  const waitTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  const stopWaiting = useCallback(() => {
+    if (waitTimer.current !== undefined) {
+      clearTimeout(waitTimer.current);
+      waitTimer.current = undefined;
+    }
+
+    waitStartedAt.current = undefined;
+    waitAttempts.current = 0;
+  }, []);
+
+  // A flow left mid-wait does not keep applying in the background.
+  useEffect(() => stopWaiting, [stopWaiting]);
 
   // Finishing the flow is what drops the deal cookie. It deliberately outlives
   // the grant so the invite step keeps resolving the redemption across a
@@ -102,12 +126,54 @@ export default function YCOnboarding() {
       await queryClient.cancelQueries({ queryKey: ycRedemptionQueryKey });
     },
     onSuccess: async (result: YCOnboarding) => {
+      stopWaiting();
+      setIsBillingBusy(false);
       queryClient.setQueryData(ycRedemptionQueryKey, result);
       clearYCDealPending();
       await invalidateUniverse();
     },
-    onError: async (error, { organization: organizationId }) => {
+    onError: async (error, input) => {
+      const { organization: organizationId } = input;
       const code = getYCErrorCode(error);
+
+      // The billing provider is still busy with another operation for this
+      // customer. Keep waiting: the control plane already waited a few
+      // seconds, and this clears on its own.
+      if (code === 'plan_change_in_progress') {
+        const startedAt = waitStartedAt.current ?? Date.now();
+        waitStartedAt.current = startedAt;
+
+        const delay = nextRetryDelay(
+          waitAttempts.current,
+          Date.now() - startedAt,
+        );
+
+        if (delay !== undefined) {
+          waitAttempts.current += 1;
+          setIsBillingBusy(true);
+
+          waitTimer.current = setTimeout(() => {
+            waitTimer.current = undefined;
+            applyRef.current(input);
+          }, delay);
+
+          return;
+        }
+
+        // Out of patience rather than out of hope: say so, and leave the
+        // retry to them.
+        stopWaiting();
+        setIsBillingBusy(false);
+        setErrors([
+          getYCErrorMessage(error) ??
+            "This organization's billing is being changed. Please try again.",
+        ]);
+
+        return;
+      }
+
+      stopWaiting();
+      setIsBillingBusy(false);
 
       // No code means the response never arrived: a timeout, a dropped
       // connection, a 5xx. The grant may well have landed, so ask rather than
@@ -182,6 +248,14 @@ export default function YCOnboarding() {
     [],
   );
   const applyMutate = apply.mutate;
+
+  // The scheduled retry calls through this, so a wait that outlives a render
+  // still applies with the mutation the page is using now.
+  const applyRef = useRef(applyMutate);
+
+  useEffect(() => {
+    applyRef.current = applyMutate;
+  }, [applyMutate]);
 
   // Waits for the redemption to load first: applying cancels that read, and
   // starting before it lands leaves the page with no deal to render, so a
@@ -345,6 +419,32 @@ export default function YCOnboarding() {
         applied={appliedSummary(redemption)}
         onFinish={() => finish(organizationId)}
       />
+    );
+  }
+
+  // Waiting on the billing provider rather than failing in front of them. The
+  // flow keeps applying in the background until it lands or the window closes.
+  if (isBillingBusy) {
+    return (
+      <SetupScreen>
+        <SetupCard
+          title="Finishing your billing setup"
+          description="This organization's billing is being updated, and your deal is applied as soon as that finishes."
+          footer={
+            <Button variant="ghost" onClick={leave}>
+              Go to Hatchet
+            </Button>
+          }
+        >
+          <div className="flex flex-col items-center gap-3 py-2">
+            <Spinner />
+            <p className="text-sm text-muted-foreground">
+              This usually takes a few seconds. Nothing is lost if you wait
+              here, and nothing is lost if you leave.
+            </p>
+          </div>
+        </SetupCard>
+      </SetupScreen>
     );
   }
 
