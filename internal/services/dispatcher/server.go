@@ -2,6 +2,7 @@ package dispatcher
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1745,6 +1746,51 @@ func (s *DispatcherImpl) newOutputPayloadReferenceId(output string) *uuid.UUID {
 	return &referenceId
 }
 
+const maxPublishedOutputBytes = 4 * 1024 * 1024
+
+func (s *DispatcherImpl) shouldStoreOutputBeforePublishing(output []byte, payloadReferenceId *uuid.UUID) bool {
+	return payloadReferenceId != nil && len(output) > maxPublishedOutputBytes && s.repov1.Payloads().PublishTaskOutputsByPayloadReferenceEnabled()
+}
+
+func (s *DispatcherImpl) storeCompletedTaskOutput(
+	ctx context.Context,
+	tenantId uuid.UUID,
+	task *sqlcv1.FlattenExternalIdsRow,
+	retryCount int32,
+	workerId string,
+	output []byte,
+	payloadReferenceId *uuid.UUID,
+) error {
+	event := &v1.TaskOutputEvent{
+		EventType:         sqlcv1.V1TaskEventTypeCOMPLETED,
+		TaskExternalId:    task.ExternalID,
+		TaskId:            task.ID,
+		RetryCount:        retryCount,
+		Output:            output,
+		StepReadableID:    task.StepReadableID,
+		IsDagOrchestrator: task.IsDagOrchestrator,
+	}
+
+	if parsedWorkerId, err := uuid.Parse(workerId); err == nil {
+		event.WorkerId = &parsedWorkerId
+	}
+
+	ref := v1.PayloadRef[v1.TaskCompletionEventShape]{
+		TenantId: tenantId,
+		// The row's key only keeps the reference id's millisecond, so the task id would make two reports
+		// of the same task collide and the second one's output would silently not be stored.
+		Id:                 int64(binary.BigEndian.Uint64(payloadReferenceId[8:]) >> 1), // nolint: gosec
+		InsertedAt:         task.InsertedAt,
+		PayloadReferenceId: payloadReferenceId,
+	}
+
+	if err := s.repov1.Payloads().Store(ctx, nil, ref.StoreOpts(v1.NewPayload[v1.TaskCompletionEventShape](event.Bytes()))); err != nil {
+		return fmt.Errorf("could not store output of task %s: %w", task.ExternalID, err)
+	}
+
+	return nil
+}
+
 func (s *DispatcherImpl) handleTaskCompleted(inputCtx context.Context, task *sqlcv1.FlattenExternalIdsRow, retryCount int32, durableInvocationCount int32, request *contracts.StepActionEvent) (*contracts.ActionEventResponse, error) {
 	ctx := inputCtx
 	tenant := inputCtx.Value("tenant").(*sqlcv1.Tenant)
@@ -1755,6 +1801,15 @@ func (s *DispatcherImpl) handleTaskCompleted(inputCtx context.Context, task *sql
 	// }
 
 	outputPayloadReferenceId := s.newOutputPayloadReferenceId(request.EventPayload)
+	output := []byte(request.EventPayload)
+
+	if s.shouldStoreOutputBeforePublishing(output, outputPayloadReferenceId) {
+		if err := s.storeCompletedTaskOutput(ctx, tenantId, task, retryCount, request.WorkerId, output, outputPayloadReferenceId); err != nil {
+			return nil, err
+		}
+
+		output = nil
+	}
 
 	msg, err := tasktypes.CompletedTaskMessage(
 		tenantId,
@@ -1763,7 +1818,7 @@ func (s *DispatcherImpl) handleTaskCompleted(inputCtx context.Context, task *sql
 		task.ExternalID,
 		task.WorkflowRunID,
 		retryCount,
-		[]byte(request.EventPayload),
+		output,
 		outputPayloadReferenceId,
 	)
 
@@ -2129,6 +2184,15 @@ func (s *DispatcherImpl) handleBatchTaskCompleted(
 			})
 		} else {
 			outputPayloadReferenceId = s.newOutputPayloadReferenceId(item.EventPayload)
+			output := []byte(item.EventPayload)
+
+			if s.shouldStoreOutputBeforePublishing(output, outputPayloadReferenceId) {
+				if err := s.storeCompletedTaskOutput(inputCtx, tenantId, task, retryCount, request.WorkerId, output, outputPayloadReferenceId); err != nil {
+					return nil, err
+				}
+
+				output = nil
+			}
 
 			if outputPayloadReferenceId != nil {
 				eventPayload = ""
@@ -2140,7 +2204,7 @@ func (s *DispatcherImpl) handleBatchTaskCompleted(
 				ExternalId:         task.ExternalID,
 				WorkflowRunId:      task.WorkflowRunID,
 				RetryCount:         retryCount,
-				Output:             []byte(item.EventPayload),
+				Output:             output,
 				PayloadReferenceId: outputPayloadReferenceId,
 			})
 		}
