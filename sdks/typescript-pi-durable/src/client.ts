@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { HatchetClient } from '@hatchet-dev/typescript-sdk/v1';
 import {
   ClientMessage,
+  DEFAULT_TASK_NAME,
   type InboxMessage,
   SessionId,
   type SessionView,
@@ -24,7 +25,7 @@ export class SessionClient {
     private readonly hatchet: HatchetClient,
     options: SessionClientOptions = {}
   ) {
-    this.taskName = options.taskName ?? 'pi-session';
+    this.taskName = options.taskName ?? DEFAULT_TASK_NAME;
   }
 
   /** Starts a session under a new id, and returns the id. */
@@ -61,7 +62,7 @@ export class SessionClient {
     const topic = sessionTopics(this.taskName, sessionId, this.hatchet.config.namespace).view;
     while (!signal?.aborted) {
       try {
-        for await (const event of this.hatchet.streams.events(topic, { signal })) {
+        for await (const event of this.hatchet.streams.subscribe(topic, { signal })) {
           yield JSON.parse(decoder.decode(event.payload)) as SessionView;
         }
       } catch (error) {

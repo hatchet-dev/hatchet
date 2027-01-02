@@ -116,3 +116,37 @@ describe('SandboxEnv on a stopped sandbox', () => {
     expect(connects).toEqual(['sb']);
   });
 });
+
+describe('SandboxEnv paths', () => {
+  function readingEnv() {
+    const read: string[] = [];
+    const hatchet = {
+      sandbox: {
+        connect: async () => ({
+          files: {
+            read: async (path: string) => {
+              read.push(path);
+              return 'content';
+            },
+          },
+        }),
+      },
+    } as unknown as HatchetClient;
+    return { env: new SandboxEnv(hatchet, 'sb', { template: 'node:24-alpine' }), read };
+  }
+
+  it('reads a name starting with two dots inside the workspace', async () => {
+    const { env, read } = readingEnv();
+    expect((await env.readTextFile('/workspace/..notes', BACKGROUND_CONTEXT)).ok).toBe(true);
+    expect(read).toEqual(['..notes']);
+  });
+
+  it('refuses paths outside the workspace', async () => {
+    const { env, read } = readingEnv();
+    for (const path of ['/workspace/..', '/workspace/../etc/passwd', '/etc/passwd']) {
+      const result = await env.readTextFile(path, BACKGROUND_CONTEXT);
+      expect(!result.ok && result.error.code).toBe('permission_denied');
+    }
+    expect(read).toEqual([]);
+  });
+});

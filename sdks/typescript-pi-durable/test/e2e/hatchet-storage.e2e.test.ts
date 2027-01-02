@@ -2,7 +2,7 @@
 // the suite can't see from one open storage: reopening from the topic, and the topics it must refuse to open.
 // Run with PI_E2E=1 and a client configured for the engine (HATCHET_CLIENT_TOKEN and friends).
 import { randomUUID } from 'node:crypto';
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import type { ConversationId, EntryId, StorageWrite, TaskId } from '@earendil-works/pi-durable';
 import { commitWrites, registerStorageConformance } from '@earendil-works/pi-durable/testing';
