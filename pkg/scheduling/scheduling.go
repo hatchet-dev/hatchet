@@ -50,6 +50,11 @@ type Pool interface {
 	AddExtension(ext SchedulerExtension)
 
 	SetTenants(tenants []*sqlcv1.Tenant)
+	// DrainResults stops the pool's scheduling runs from committing further assignments and
+	// waits until the runs already committing have sent their results, so that nothing more
+	// arrives on the results channel once it returns nil. It returns ctx's error when ctx
+	// ends first; runs may then still send.
+	DrainResults(ctx context.Context) error
 	Replenish(ctx context.Context, tenantId uuid.UUID)
 
 	NotifyQueues(ctx context.Context, tenantId uuid.UUID, queueNames []string)

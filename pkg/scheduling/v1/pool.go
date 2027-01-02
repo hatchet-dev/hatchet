@@ -41,6 +41,9 @@ type sharedConfig struct {
 	schedulerAdvisoryLockTimeout time.Duration
 
 	concurrencyInMemoryIndexEnabled bool
+
+	// shutdownGuard admits and counts the runs that may still send to resultsCh
+	shutdownGuard *shutdownGuard
 }
 
 // SchedulingPool is responsible for managing a pool of tenantManagers.
@@ -103,6 +106,7 @@ func NewSchedulingPool(
 			schedulerAdvisoryLockTimeout:           schedulerAdvisoryLockTimeout,
 			concurrencyInMemoryIndexEnabled:        concurrencyInMemoryIndexEnabled,
 			taskRepo:                               taskRepo,
+			shutdownGuard:                          newShutdownGuard(),
 		},
 		resultsCh:                   resultsCh,
 		concurrencyResultsCh:        concurrencyResultsCh,
@@ -213,6 +217,14 @@ func (p *SchedulingPool) cleanupTenants(toCleanup []*tenantManager) {
 	wg.Wait()
 }
 
+// DrainResults refuses every scheduling run that would commit from now on (queuer flushes,
+// optimistic runs, batch ticks) and waits until the runs already registered have sent their
+// results, so that nothing more arrives on the results channel once it returns nil. When ctx
+// ends first it returns ctx's error, and the runs still registered may send after it.
+func (p *SchedulingPool) DrainResults(ctx context.Context) error {
+	return p.cf.shutdownGuard.drain(ctx)
+}
+
 func (p *SchedulingPool) Replenish(ctx context.Context, tenantId uuid.UUID) {
 	if tm := p.getTenantManager(tenantId, false); tm != nil {
 		tm.replenish(ctx)
@@ -304,6 +316,13 @@ func (p *SchedulingPool) RunOptimisticScheduling(ctx context.Context, tenantId u
 		return nil, nil, nil, nil, ErrTenantNotFound
 	}
 
+	// a draining pool admits no run that would commit; the caller falls back to the queue
+	if !p.cf.shutdownGuard.register() {
+		return nil, nil, nil, nil, ErrNoOptimisticSlots
+	}
+
+	defer p.cf.shutdownGuard.unregister()
+
 	return tm.runOptimisticScheduling(ctx, opts, localWorkerIds)
 }
 
@@ -329,6 +348,13 @@ func (p *SchedulingPool) RunOptimisticSchedulingFromEvents(ctx context.Context, 
 	if tm == nil {
 		return nil, nil, ErrTenantNotFound
 	}
+
+	// a draining pool admits no run that would commit; the caller falls back to the queue
+	if !p.cf.shutdownGuard.register() {
+		return nil, nil, ErrNoOptimisticSlots
+	}
+
+	defer p.cf.shutdownGuard.unregister()
 
 	return tm.runOptimisticSchedulingFromEvents(ctx, opts, localWorkerIds)
 }
