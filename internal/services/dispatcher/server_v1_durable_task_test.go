@@ -430,3 +430,35 @@ func TestDurableTaskStopsStartingHandlersWhenStreamBudgetIsHeld(t *testing.T) {
 
 	require.NoError(t, <-done)
 }
+
+type fakeTriggerIngest struct {
+	fakeFoundTask
+	v1.TriggerRepository
+	v1.DurableEventsRepository
+	ingested *v1.IngestDurableTaskEventOpts
+}
+
+func (f *fakeTriggerIngest) Triggers() v1.TriggerRepository            { return f }
+func (f *fakeTriggerIngest) DurableEvents() v1.DurableEventsRepository { return f }
+
+func (f *fakeTriggerIngest) NewTriggerTaskData(_ context.Context, _ uuid.UUID, req *contracts.TriggerWorkflowRequest, _ *sqlcv1.FlattenExternalIdsRow) (*v1.TriggerTaskData, error) {
+	return &v1.TriggerTaskData{WorkflowName: req.Name}, nil
+}
+
+func (f *fakeTriggerIngest) IngestDurableTaskEvent(_ context.Context, opts v1.IngestDurableTaskEventOpts) (*v1.IngestDurableTaskEventResult, error) {
+	f.ingested = &opts
+	return nil, errors.New("stop after ingest")
+}
+
+func TestDurableTaskTriggersAreRecordedAsTriggeredByAWorker(t *testing.T) {
+	repo := &fakeTriggerIngest{}
+	d := newTestDispatcher()
+	d.repo = repo
+
+	err := d.handleTriggerRuns(context.Background(), &durableTaskInvocation{}, &contracts.DurableTaskTriggerRunsRequest{
+		DurableTaskExternalId: uuid.NewString(),
+		TriggerOpts:           []*contracts.TriggerWorkflowRequest{{Name: "wf"}},
+	})
+	require.ErrorContains(t, err, "stop after ingest")
+	require.True(t, repo.ingested.TriggerRuns.TriggerOpts[0].TriggeredByWorker)
+}

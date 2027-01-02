@@ -57,6 +57,8 @@ type TriggerTaskData struct {
 
 	AuthContext []byte `json:"auth_context,omitempty"`
 
+	TriggeredByWorker bool `json:"triggered_by_worker,omitempty"`
+
 	// (optional) the desired worker id
 	DesiredWorkerId *uuid.UUID `json:"desired_worker_id"`
 
@@ -755,6 +757,7 @@ type triggerTuple struct {
 	isPaused                  bool
 	additionalMetadata        []byte
 	authContext               []byte
+	triggeredByWorker         bool
 	filterPayload             []byte
 	input                     []byte
 	desiredWorkerLabels       []*sqlcv1.GetDesiredLabelsRow
@@ -1511,6 +1514,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 						PayloadReferenceId:        r.sharedRunInputPayloadReferenceId(tuple.runInputPayloadReferenceId()),
 						AdditionalMetadata:        tuple.additionalMetadata,
 						AuthContext:               tuple.authContext,
+						TriggeredByWorker:         tuple.triggeredByWorker,
 						InitialState:              initialState,
 						InitialStateReason:        tuple.failureReason,
 						DesiredWorkerId:           tuple.desiredWorkerId,
@@ -3172,6 +3176,7 @@ func (r *sharedRepository) prepareTriggerFromWorkflowNames(ctx context.Context, 
 				input:                     opt.Data,
 				additionalMetadata:        opt.AdditionalMetadata,
 				authContext:               opt.AuthContext,
+				triggeredByWorker:         opt.TriggeredByWorker,
 				desiredWorkerId:           opt.DesiredWorkerId,
 				parentExternalId:          opt.ParentExternalId,
 				parentTaskId:              opt.ParentTaskId,

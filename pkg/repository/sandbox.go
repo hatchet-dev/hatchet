@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatchet-dev/hatchet/pkg/constants"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -18,9 +19,42 @@ import (
 
 const SandboxApiKeyEncryptionDataID = "sandbox_provider_api_key"
 
+const (
+	SandboxWorkflowName = "hatchet-sandbox"
+	SandboxActionId     = SandboxWorkflowName + ":" + SandboxWorkflowName
+)
+
 var ErrSandboxNotFound = errors.New("not found")
 
 var ErrSandboxLimit = errors.New("sandbox limit reached")
+
+func markSandboxTurn(additionalMetadata []byte, triggeredByWorker bool) ([]byte, error) {
+	var meta map[string]json.RawMessage
+
+	if err := json.Unmarshal(additionalMetadata, &meta); err != nil || meta == nil {
+		meta = map[string]json.RawMessage{}
+	}
+
+	key := constants.TriggeredByWorkerKey.String()
+
+	if _, sent := meta[key]; !sent && !triggeredByWorker {
+		return additionalMetadata, nil
+	}
+
+	delete(meta, key)
+
+	if triggeredByWorker {
+		meta[key] = json.RawMessage(`"true"`)
+	}
+
+	return json.Marshal(meta)
+}
+
+func SandboxTurnTriggeredByWorker(additionalMetadata []byte) bool {
+	var meta map[string]any
+
+	return json.Unmarshal(additionalMetadata, &meta) == nil && meta[constants.TriggeredByWorkerKey.String()] == "true"
+}
 
 type SandboxRepository interface {
 	LeaseRepo() ServerlessRepository

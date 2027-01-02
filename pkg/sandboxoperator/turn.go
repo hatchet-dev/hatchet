@@ -558,7 +558,7 @@ func (r *turnRunner) ensureInstance(ctx context.Context, provider *providerEntry
 
 const runTokenExpiry = 10 * 365 * 24 * time.Hour
 
-var errNoOwningRun = errors.New("grant needs sandbox.create to be called from inside a task run, the sandbox's access ends with that run")
+var errNoOwningRun = errors.New("grant needs sandbox.create to be called from inside a task run, with a token that has the worker capability; the sandbox's access ends with that run")
 
 func (r *turnRunner) issueRunToken(ctx context.Context, sb *sqlcv1.V1Sandbox, parentRunID string, rc authz.RunContext) (string, error) {
 	if r.jwt == nil || r.tokens == nil {

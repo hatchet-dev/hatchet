@@ -82,6 +82,8 @@ type CreateTaskOpts struct {
 
 	AuthContext []byte
 
+	TriggeredByWorker bool
+
 	// (optional) the desired worker id
 	DesiredWorkerId *uuid.UUID
 
@@ -2911,6 +2913,15 @@ func (r *sharedRepository) insertTasks(
 
 		if len(task.AdditionalMetadata) > 0 {
 			additionalMetadatas[i] = task.AdditionalMetadata
+		}
+
+		if stepConfig.ActionId == SandboxActionId {
+			// any workflow can name the sandbox action, but only the sandbox workflow is a request for a turn
+			additionalMetadatas[i], err = markSandboxTurn(additionalMetadatas[i], task.TriggeredByWorker && stepConfig.WorkflowName == SandboxWorkflowName)
+
+			if err != nil {
+				return nil, fmt.Errorf("could not mark sandbox turn: %w", err)
+			}
 		}
 
 		if len(task.AuthContext) > 0 {

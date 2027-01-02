@@ -12,9 +12,10 @@ import (
 	"time"
 
 	"github.com/hatchet-dev/hatchet/pkg/auth/authz"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 )
 
-const TaskName = "hatchet-sandbox"
+const TaskName = repository.SandboxWorkflowName
 
 const (
 	CreateFn  = "$create"

@@ -19,6 +19,7 @@ import (
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	runtoken "github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
+	"github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/constants"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	grpcmiddleware "github.com/hatchet-dev/hatchet/pkg/grpc/middleware"
@@ -282,6 +283,8 @@ func (i *AdminServiceImpl) newTriggerOpt(
 
 		return nil, fmt.Errorf("could not create trigger opt: %w", err)
 	}
+
+	t.TriggeredByWorker = authz.IsWorker(authz.PrincipalFrom(ctx))
 
 	return &v1.WorkflowNameTriggerOpts{
 		TriggerTaskData: t,

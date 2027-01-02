@@ -1378,6 +1378,9 @@ func (d *DispatcherServiceImpl) handleTriggerRuns(
 			return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid trigger for workflow %s: %w", triggerReq.Name, err))
 		}
 
+		// only a worker or an operator can open a durable task stream
+		triggerTaskData.TriggeredByWorker = true
+
 		triggerOpts = append(triggerOpts, &v1.WorkflowNameTriggerOpts{
 			TriggerTaskData: triggerTaskData,
 		})
