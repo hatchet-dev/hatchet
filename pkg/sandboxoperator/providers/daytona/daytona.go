@@ -36,6 +36,7 @@ const (
 	pollInterval    = time.Second
 	waitTimeout     = 5 * time.Minute
 	snapshotTimeout = 10 * time.Minute
+	toolboxTimeout  = time.Minute
 )
 
 type config struct {
@@ -45,13 +46,14 @@ type config struct {
 
 type Provider struct {
 	client *daytona.Client
+	http   *http.Client
 	cfg    config
 	l      *zerolog.Logger
 	mu     sync.Mutex
 	cache  map[string]*daytona.Sandbox
 }
 
-func New(apiKey string, raw json.RawMessage, _ safeclient.Dialer, l *zerolog.Logger) (sandboxoperator.Provider, error) {
+func New(apiKey string, raw json.RawMessage, dialer safeclient.Dialer, l *zerolog.Logger) (sandboxoperator.Provider, error) {
 	if apiKey == "" {
 		return nil, errors.New("daytona: api key is required")
 	}
@@ -72,10 +74,12 @@ func New(apiKey string, raw json.RawMessage, _ safeclient.Dialer, l *zerolog.Log
 	if err != nil {
 		return nil, fmt.Errorf("daytona: %w", err)
 	}
-	return &Provider{client: client, cfg: cfg, l: l, cache: map[string]*daytona.Sandbox{}}, nil
+	return &Provider{client: client, http: sandboxoperator.NewHTTPClient(dialer, toolboxTimeout), cfg: cfg, l: l, cache: map[string]*daytona.Sandbox{}}, nil
 }
 
 func (d *Provider) Workdir() string { return d.cfg.Workdir }
+
+func (d *Provider) CloseIdleConnections() { d.http.CloseIdleConnections() }
 
 func isNotFound(err error) bool {
 	var nf *dterrors.DaytonaNotFoundError
@@ -100,7 +104,9 @@ func (d *Provider) handle(ctx context.Context, id string) (*daytona.Sandbox, err
 	return sb, nil
 }
 
+// The SDK has no option for the toolbox HTTP client, so remember must run before a handle's first toolbox call.
 func (d *Provider) remember(sb *daytona.Sandbox) {
+	sb.ToolboxClient.GetConfig().HTTPClient = d.http
 	d.mu.Lock()
 	d.cache[sb.ID] = sb
 	d.mu.Unlock()
